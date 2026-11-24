@@ -25,6 +25,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Derivations
+import CabalSandstone.LockFile
 import CabalSandstone.Project (packageSourceLines)
 import CabalSandstone.Tools
 
@@ -33,6 +34,7 @@ data BuildOptions = BuildOptions
   , daemonSocket :: FilePath
   , nixStore :: Maybe String
   , packageIndexPath :: Maybe Text
+  , lockFilePath :: Maybe FilePath
   , outLink :: Maybe FilePath
   , projectDirectory :: FilePath
   }
@@ -43,6 +45,7 @@ defaultBuildOptions = BuildOptions
   , daemonSocket = "/nix/var/nix/daemon-socket/socket"
   , nixStore = Nothing
   , packageIndexPath = Nothing
+  , lockFilePath = Nothing
   , outLink = Just "result"
   , projectDirectory = "."
   }
@@ -54,6 +57,8 @@ usage = unlines
   , "  --ghc DERIVING_PATH    ghc as a store path or as DERIVATION^OUTPUT"
   , "  --package-index DERIVING_PATH"
   , "                         an all-cabal-hashes archive, for dependencies from Hackage"
+  , "  --lock-file PATH       the hashes of the project's source-repository-packages"
+  , "                         (default: cabal-sandstone.lock.json in the project directory)"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
@@ -67,6 +72,7 @@ parseBuildOptions = go defaultBuildOptions
       [] -> Right options
       "--ghc" : value : rest -> go options{ghcDerivingPath = Just (T.pack value)} rest
       "--package-index" : value : rest -> go options{packageIndexPath = Just (T.pack value)} rest
+      "--lock-file" : value : rest -> go options{lockFilePath = Just value} rest
       "--daemon-socket" : value : rest -> go options{daemonSocket = value} rest
       "--store" : value : rest -> go options{nixStore = Just value} rest
       "--out-link" : value : rest -> go options{outLink = Just value} rest
@@ -127,6 +133,15 @@ buildCommand arguments = do
   unless (not (null packageDirectories)) $
     fail $ "there is no .cabal file in " <> root
 
+  lockedRepositories <- case lockFilePath options of
+    Just path -> readLockFile path
+    Nothing -> do
+      let defaultLockFile = root </> "cabal-sandstone.lock.json"
+      exists <- doesFileExist defaultLockFile
+      if exists then readLockFile defaultLockFile else pure []
+
+  gitTools <- if null lockedRepositories then pure Nothing else Just <$> gitToolsFromEnvironment
+
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporary -> do
     let descriptionCopy = temporary </> "description"
     createDirectory descriptionCopy
@@ -166,18 +181,24 @@ buildCommand arguments = do
               [("allCabalHashes", rendered archive)]
           )
 
+      repositories <- for [(repository, fetchTools) | repository <- lockedRepositories, Just fetchTools <- [gitTools]] $ \(repository, fetchTools) -> do
+        derivation <- either fail pure (repositoryDerivation tools fetchTools repository)
+        (,) repository . built . opaque <$> insertBuilder derivation
+      let sourceRepositories = repositoryLines [(repository, rendered source) | (repository, source) <- repositories]
+
       plan <- insertBuilder $
         builderDerivation program tools "project-plan" ValueOutput ["builder", "project-plan"]
-          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex)
+          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex <> map snd repositories)
           [ ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
           , ("packageIndex", maybe "" rendered packageIndex)
+          , ("sourceRepositories", sourceRepositories)
           ]
       let planOutput = built (opaque plan)
 
       insertBuilder $
         builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
-          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources)
+          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources <> map snd repositories)
           [ ("plan", rendered planOutput)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)

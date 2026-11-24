@@ -5,6 +5,7 @@ module CabalSandstone.Tools
   , toolsFromEnvironment
   , toolEnvironment
   , parseStorePath
+  , storeObjectOf
   , renderStorePath
   ) where
 
@@ -47,3 +48,8 @@ toolEnvironment tools =
   , ("coreutils", renderStorePath (coreutils tools))
   , ("lndir", renderStorePath (lndir tools))
   ]
+
+storeObjectOf :: Text -> Either String StorePath
+storeObjectOf path = case T.splitOn "/" path of
+  "" : "nix" : "store" : object : _ -> parseStorePath ("/nix/store/" <> object)
+  _ -> Left $ T.unpack path <> " is not in the Nix store"

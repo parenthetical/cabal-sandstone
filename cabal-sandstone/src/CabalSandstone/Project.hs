@@ -26,7 +26,8 @@ import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageName, packageVersion)
-import Distribution.Types.ComponentName (ComponentName (CLibName))
+import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
+import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
 import Distribution.Types.MungedPackageName (MungedPackageName (..))
 import Distribution.Client.Types.ConfiguredId (ConfiguredId (confInstId))
@@ -109,17 +110,24 @@ projectBuilder = do
             Nothing -> []
             Just unit -> filter (`Map.member` configuredUnits) (elabOrderLibDependencies unit <> elabOrderExeDependencies unit)
 
+      -- A unit's source directory, and the store object or derivation
+      -- output that it is in.
       sourceOf unit = case elabPkgSourceLocation unit of
-        LocalUnpackedPackage directory ->
-          let relative = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
-          in case Map.lookup relative packageSources of
-            Just source -> pure (opaque source)
-            Nothing -> fail $ "the project description does not have the source of the package in " <> relative
+        LocalUnpackedPackage directory
+          | projectRoot `List.isPrefixOf` directory ->
+              let relative = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
+              in case Map.lookup relative packageSources of
+                Just source -> pure (opaque source, renderStorePath source)
+                Nothing -> fail $ "the project description does not have the source of the package in " <> relative
+          -- A package of a locked source-repository-package.
+          | otherwise -> do
+              repository <- either fail pure (storeObjectOf (T.pack directory))
+              pure (opaque repository, T.pack (dropTrailingPathSeparator (normalise directory)))
         RepoTarballPackage _ packageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
             Nothing -> fail $ "the plan does not have the hash of the source of " <> prettyShow packageId
-          (tarball, tarballPath) <- either fail pure $
+          (tarball, _) <- either fail pure $
             tarballDerivation (T.pack (prettyShow packageId) <> ".tar.gz") (T.pack (hackageTarballUrl packageId)) sha256
           Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
           cabalFile <- case elabPkgDescriptionOverride unit of
@@ -132,9 +140,28 @@ projectBuilder = do
           Right unpackDerivation <- insertDerivation remoteStoreOps $
             builderDerivation program tools (T.pack (prettyShow packageId) <> "-source") ValueOutput ["builder", "unpack-source"]
               ([built (opaque fetchTarballDerivation)] <> maybe [] (pure . opaque) cabalFile)
-              (unpackSourceEnvironment (renderStorePath tarballPath) (renderStorePath <$> cabalFile))
-          pure (built (opaque unpackDerivation))
+              (unpackSourceEnvironment (rendered (built (opaque fetchTarballDerivation))) (renderStorePath <$> cabalFile))
+          let unpacked = built (opaque unpackDerivation)
+          pure (unpacked, rendered unpacked)
         _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
+
+      -- What @cabal build all@ builds: the libraries and executables of
+      -- the packages in the project's directory, and their test suites
+      -- and benchmarks when the project turns those on. The plan also
+      -- has the test suites that are not turned on.
+      isProjectTarget unit =
+        elabLocalToProject unit
+          && isInProjectDirectory unit
+          && case componentNameOf unit of
+            Just (CTestName _) -> optStanzaLookup TestStanzas (elabStanzasRequested unit) == Just True
+            Just (CBenchName _) -> optStanzaLookup BenchStanzas (elabStanzasRequested unit) == Just True
+            _ -> True
+      isInProjectDirectory unit = case elabPkgSourceLocation unit of
+        LocalUnpackedPackage directory -> projectRoot `List.isPrefixOf` directory
+        _ -> False
+      componentNameOf unit = case elabPkgOrComp unit of
+        ElabComponent component -> compComponentName component
+        ElabPackage _ -> Nothing
 
       unitPlanDerivation :: UnitId -> StateT UnitPlanDerivations BuilderRpcM StorePath
       unitPlanDerivation unitId = do
@@ -154,7 +181,7 @@ projectBuilder = do
             -- to wait for them.
             buildToolDerivations <- traverse unitPlanDerivation
               (filter (`Map.member` configuredUnits) (elabOrderExeDependencies unit))
-            source <- lift $ sourceOf unit
+            (source, sourceDirectory) <- lift $ sourceOf unit
             let unitName = unitText unitId
                 planOutput outputName derivation = builtOutput outputName (opaque derivation)
                 dependencies =
@@ -181,7 +208,7 @@ projectBuilder = do
                 )
                 (unitPlanEnvironment
                   (renderStorePath ghc)
-                  (rendered source)
+                  sourceDirectory
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
                   dependencies
                   (map rendered installedBuildTools)
@@ -192,7 +219,7 @@ projectBuilder = do
 
   socketPath <- builderSocketPath
   linksDerivationOrError <- runBuilderRpc socketPath $ do
-    let projectUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, elabLocalToProject unit]
+    let projectUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
     unitDerivations <- flip evalStateT Map.empty $
       traverse (\unitId -> (,) unitId <$> unitPlanDerivation unitId) projectUnits
 

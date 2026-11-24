@@ -96,7 +96,9 @@ rec {
       makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone \
         --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
         --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
-        --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir}
+        --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
+        --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
+        --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
     '';
 
   nix = (builtins.getFlake "github:NixOS/nix/88907193c54fcd5184cf59d14b693188e2875168").packages.${system}.nix;

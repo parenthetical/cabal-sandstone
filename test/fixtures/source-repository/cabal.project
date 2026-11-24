@@ -1,0 +1,6 @@
+packages: .
+
+source-repository-package
+  type: git
+  location: https://github.com/byorgey/split
+  tag: 4e8d5049012bacf906129645fea16809709e019c

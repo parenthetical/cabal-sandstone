@@ -22,10 +22,12 @@ build_logged() {
 
 # The install derivations link the compiled modules. A "Compiling" line
 # for anything but Setup.hs means ghc rejected a module's interface and
-# recompiled it.
+# recompiled it. A package's Paths module is compiled again: Cabal
+# generates it with the install prefix, which only the install
+# derivation has.
 expect_only_linking() {
   local log=$1 recompiled
-  recompiled=$(grep '\] Compiling ' "$log" | grep -v 'Setup\.l\?hs\|NormalizeInterface\.hs' || true)
+  recompiled=$(grep '\] Compiling ' "$log" | grep -v 'Setup\.l\?hs\|NormalizeInterface\.hs\|autogen/Paths_' || true)
   if [ -n "$recompiled" ]; then
     echo "FAIL: an install derivation compiled modules again:" >&2
     echo "$recompiled" >&2

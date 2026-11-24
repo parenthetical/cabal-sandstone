@@ -113,7 +113,10 @@ unitPlanBuilder = do
   let storePathFromEnvironment variable = either fail pure . parseStorePath . T.pack =<< getEnv variable
 
   ghc <- storePathFromEnvironment "ghc"
-  source <- storePathFromEnvironment "source"
+  -- A package of a repository can be in a directory of the store
+  -- object with the repository's source.
+  sourceDirectory <- T.pack <$> getEnv "source"
+  source <- either fail pure (storeObjectOf sourceDirectory)
   tools <- toolsFromEnvironment id
   platform <- T.pack <$> getEnv "system"
   planName <- T.pack <$> getEnv "name"
@@ -150,7 +153,7 @@ unitPlanBuilder = do
           <> ["--package-db=clear", "--package-db=global"]
           <> map ("--package-db=" <>) packageDbs
 
-  callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (renderStorePath source), work]
+  callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
 
   -- Setup runs preprocessors, and ghc runs the programs that a module
   -- names with -pgmF.
@@ -378,7 +381,7 @@ unitPlanBuilder = do
           [ "-c"
           , T.intercalate ";" $
             [ "set -eu"
-            , "cp -r --no-preserve=mode " <> renderStorePath source <> " " <> T.pack workingDirectoryName
+            , "cp -r --no-preserve=mode " <> shellQuote sourceDirectory <> " " <> T.pack workingDirectoryName
             , "cd " <> T.pack workingDirectoryName
             , T.unwords $
                 [setupText, "configure"]

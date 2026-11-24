@@ -1,0 +1,9 @@
+{
+  "source-repository-packages": [
+    {
+      "location": "https://github.com/byorgey/split",
+      "tag": "4e8d5049012bacf906129645fea16809709e019c",
+      "sha256": "0yzsndv6p8b31pimnr1kdvdfxahq3lkd3pynp5ifdjklpskrzil5"
+    }
+  ]
+}

@@ -10,6 +10,9 @@ module CabalSandstone.ProjectPlan
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Data.Map qualified as Map
+import Data.Text qualified as T
+import Data.Traversable (for)
+import Distribution.Client.Types.SourceRepo (SourceRepositoryPackage (..))
 import Distribution.Client.DistDirLayout (defaultDistDirLayout, defaultStoreDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
 import Distribution.Client.ProjectConfig
@@ -28,6 +31,7 @@ import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
 
 import CabalSandstone.CompilerDescription
+import CabalSandstone.LockFile (parseRepositoryLines)
 import CabalSandstone.PackageIndex
 
 data ProjectPlan = ProjectPlan
@@ -57,13 +61,31 @@ projectPlanBuilder = do
   httpTransport <- configureTransport verbosity [] Nothing
   skeleton <- runRebuild projectRoot $
     readProjectConfig verbosity defaultProjectFileParser httpTransport mempty mempty distDirLayout
-  let projectConfig =
+  let unlockedProjectConfig =
         instantiateProjectConfigSkeletonWithCompiler
           operatingSystem
           architecture
           (compilerInfo (compiler description))
           mempty
           skeleton
+
+  -- cabal would clone a source-repository-package. The lock file's
+  -- hash makes its source the output of a derivation, so it is a
+  -- package in a directory here.
+  lockedRepositories <- either fail pure . parseRepositoryLines . T.pack =<< getEnv "sourceRepositories"
+  repositoryDirectories <- fmap concat $ for (projectPackagesRepo unlockedProjectConfig) $ \repository ->
+    case srpTag repository >>= \tag -> Map.lookup (srpLocation repository, tag) lockedRepositories of
+      Nothing -> fail $
+        "the lock file does not have the source-repository-package "
+          <> T.unpack (srpLocation repository)
+          <> maybe " (which has no tag)" (\tag -> " at " <> T.unpack tag) (srpTag repository)
+      Just directory -> pure $ case srpSubdir repository of
+        [] -> [T.pack directory]
+        subdirectories -> [T.pack (directory </> subdirectory) | subdirectory <- subdirectories]
+  let projectConfig = unlockedProjectConfig
+        { projectPackages = projectPackages unlockedProjectConfig <> repositoryDirectories
+        , projectPackagesRepo = []
+        }
 
   localPackages <- runRebuild projectRoot $ do
     locations <- findProjectPackages distDirLayout projectConfig
