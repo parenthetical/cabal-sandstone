@@ -34,7 +34,7 @@ import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 import System.Directory
-import System.Environment (getEnv)
+import System.Environment (getEnv, setEnv)
 import System.Exit (ExitCode)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.Nix.Derivation
@@ -74,11 +74,14 @@ unitPlanEnvironment
   -- ^ The arguments of @Setup configure@ from cabal's plan, without the
   -- compiler, the package databases and the install directories.
   -> [DependencyUnit]
+  -> [Text]
+  -- ^ The store paths of the installed executables that the unit needs
+  -- to be built, such as a preprocessor.
   -> Maybe Text
   -- ^ For a library: the fields of its package database entry that the
   -- plan states, which are all but its modules.
   -> [(Text, Text)]
-unitPlanEnvironment ghc source configureArguments dependencies registrationFields =
+unitPlanEnvironment ghc source configureArguments dependencies buildTools registrationFields =
   [ ("ghc", ghc)
   , ("source", source)
   , ("configureArguments", argumentLines configureArguments)
@@ -93,6 +96,7 @@ unitPlanEnvironment ghc source configureArguments dependencies registrationField
         | dependency <- dependencies
         ]
     )
+  , ("buildTools", argumentLines buildTools)
   , ("registrationFields", maybe "" id registrationFields)
   ]
 
@@ -120,6 +124,7 @@ unitPlanBuilder = do
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   registrationFields <- T.pack <$> getEnv "registrationFields"
+  buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   let isRegistered = not (T.null registrationFields)
 
   dependencyMaps <- fmap Map.fromList $ for dependencies $ \dependency -> do
@@ -146,6 +151,12 @@ unitPlanBuilder = do
           <> map ("--package-db=" <>) packageDbs
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (renderStorePath source), work]
+
+  -- Setup runs preprocessors, and ghc runs the programs that a module
+  -- names with -pgmF.
+  let searchPath = T.intercalate ":" $ map (<> "/bin") $
+        renderStorePath (coreutils tools) : map renderStorePath buildTools
+  setEnv "PATH" (T.unpack searchPath)
 
   -- A dependency is not built yet. Its entry in a package database
   -- lets Cabal configure against it, and an empty file for each of its
@@ -331,6 +342,7 @@ unitPlanBuilder = do
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
           , flagInputs = []
+          , toolPaths = map opaque buildTools
           , workingDirectoryEntries =
               [WorkingDirectoryEntry "dist" (opaque configuredTreePath) ""]
                 <> extraFileEntries
@@ -359,6 +371,7 @@ unitPlanBuilder = do
           , builtDerivation moduleTree
           ]
           <> installedDependencies
+          <> map opaque buildTools
       , platform = platform
       , builder = renderStorePath (bash tools) <> "/bin/bash"
       , args = V.fromList
@@ -393,7 +406,7 @@ unitPlanBuilder = do
           ]
       , env = Map.fromList
           [ ("out", renderPlaceholder $ createPlaceholder out)
-          , ("PATH", renderStorePath (coreutils tools) <> "/bin")
+          , ("PATH", searchPath)
           , ("LANG", "C.UTF-8")
           ]
       }

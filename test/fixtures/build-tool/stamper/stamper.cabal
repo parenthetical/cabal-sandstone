@@ -1,0 +1,10 @@
+cabal-version: 3.0
+name:          stamper
+version:       0.1
+build-type:    Simple
+
+executable stamper
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    base
+  default-language: Haskell2010

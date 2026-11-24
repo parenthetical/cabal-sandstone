@@ -150,6 +150,10 @@ projectBuilder = do
                   , elabRequiresRegistration dependencyUnit
                   ]
             dependencyDerivations <- traverse unitPlanDerivation libraryDependencies
+            -- The unit's plan derivation runs these tools too, so it has
+            -- to wait for them.
+            buildToolDerivations <- traverse unitPlanDerivation
+              (filter (`Map.member` configuredUnits) (elabOrderExeDependencies unit))
             source <- lift $ sourceOf unit
             let unitName = unitText unitId
                 planOutput outputName derivation = builtOutput outputName (opaque derivation)
@@ -163,6 +167,7 @@ projectBuilder = do
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = elabRequiresRegistration unit
+                installedBuildTools = map (built . built . opaque) buildToolDerivations
             Right derivation <- lift $ insertDerivation remoteStoreOps $
               builderDerivation program tools (unitName <> ".drv")
                 (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
@@ -172,12 +177,14 @@ projectBuilder = do
                       [ [planOutput registrationOutput dependency, planOutput modulesOutput dependency]
                       | dependency <- dependencyDerivations
                       ]
+                    <> installedBuildTools
                 )
                 (unitPlanEnvironment
                   (renderStorePath ghc)
                   (rendered source)
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
                   dependencies
+                  (map rendered installedBuildTools)
                   (if isLibrary then Just (registrationFields unit) else Nothing))
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath derivation
             modify $ Map.insert unitId derivation
