@@ -66,7 +66,6 @@ rec {
             ./sandstone/CHANGELOG.md
             ./sandstone/LICENSE
             ./sandstone/sandstone.cabal
-            ./sandstone/data
             ./sandstone/src
             ./sandstone/src-bin
           ])
@@ -97,7 +96,6 @@ rec {
         --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
         --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
         --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
-        --set-default CABAL_SANDSTONE_SED ${pkgs.gnused} \
         --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
         --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
     '';
@@ -113,5 +111,5 @@ rec {
   testPackageIndex = pkgs.all-cabal-hashes;
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path.
-  testGhc = pkgs.ghc;
+  testGhc = pkgs.haskell.compiler.ghc9141;
 }

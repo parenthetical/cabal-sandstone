@@ -17,7 +17,6 @@ import System.Exit (exitFailure)
 import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Nix.DerivedPath
 import System.Process hiding (env)
 
 import Sandstone.CompileModules (storeNameify)
@@ -86,13 +85,6 @@ parseBuildOptions = go defaultBuildOptions
       "--no-link" : rest -> go options{outLink = Nothing} rest
       flag@('-' : _) : _ -> Left $ "unknown option: " <> flag
       directory : rest -> go options{projectDirectory = directory} rest
-
--- | A deriving path as the Nix command line writes it, with @^@
--- between a derivation and its output.
-parseDerivingPath :: Text -> Either String SingleDerivedPath
-parseDerivingPath text =
-  either (\invalid -> Left $ "not a deriving path: " <> T.unpack text <> ": " <> show invalid) Right $
-    parseSingleDerivedPath storeDir (T.replace "^" "!" text)
 
 -- | Build output and version control directories, which are not part
 -- of a package's source.

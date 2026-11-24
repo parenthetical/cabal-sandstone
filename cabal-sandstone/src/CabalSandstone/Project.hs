@@ -1,7 +1,12 @@
 -- | The builder of the project derivation. It reads cabal's plan and
--- writes one unit plan derivation per unit, and a derivation that
--- links the installed units of the project's packages into one
--- directory. That last derivation is its output.
+-- writes a derivation per unit, and a derivation that links the
+-- installed units of the project's packages into one directory. That
+-- last derivation is its output.
+--
+-- A component of a package with @build-type: Simple@ gets a unit plan
+-- derivation, which compiles the unit per module. Any other unit gets an
+-- install derivation that builds it whole with the package's @Setup.hs@,
+-- because that program can do anything when it builds.
 module CabalSandstone.Project
   ( projectBuilder
   , packageSourceLines
@@ -26,6 +31,7 @@ import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageName, packageVersion)
+import Distribution.PackageDescription (BuildType (Simple), buildType)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -42,6 +48,7 @@ import Distribution.Version (Version)
 import System.Environment (getEnv)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.Derivation
+import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
@@ -55,7 +62,8 @@ import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
-import CabalSandstone.UnitPlan (DependencyUnit (..), SetupDependencies (..), unitPlanEnvironment)
+import CabalSandstone.InstallUnit
+import CabalSandstone.UnitPlan (DependencyAvailability (..), DependencyUnit (..), UnitPlanInputs (..), unitPlanEnvironment)
 
 -- | The source directory in the store of each package of the project,
 -- by the package's directory relative to the project root, as the
@@ -71,7 +79,28 @@ parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLine
       [directory, source] -> (,) (T.unpack directory) <$> parseStorePath source
       _ -> Left $ "not a package source: " <> T.unpack line
 
-type UnitPlanDerivations = Map UnitId StorePath
+data UnitDerivation
+  = -- | A unit plan derivation. Its output is the unit's install
+    -- derivation.
+    UnitPlanDerivation StorePath
+  | InstallDerivation StorePath
+
+installedUnit :: UnitDerivation -> SingleDerivedPath
+installedUnit = \case
+  UnitPlanDerivation plan -> built (built (opaque plan))
+  InstallDerivation install -> built (opaque install)
+
+unitDerivationPath :: UnitDerivation -> StorePath
+unitDerivationPath = \case
+  UnitPlanDerivation plan -> plan
+  InstallDerivation install -> install
+
+type UnitDerivations = Map UnitId UnitDerivation
+
+isBuiltWhole :: ElaboratedConfiguredPackage -> Bool
+isBuiltWhole unit = case elabPkgOrComp unit of
+  ElabPackage _ -> True
+  ElabComponent _ -> buildType (elabPkgDescription unit) /= Simple
 
 projectBuilder :: IO ()
 projectBuilder = do
@@ -89,10 +118,10 @@ projectBuilder = do
     Nothing -> fail $ "the name of a project derivation must end in .drv, because its output is a derivation: " <> show projectDerivationName
     Just name -> pure name
 
-  -- The Setup programs are compiled against the Cabal library that
-  -- comes with the compiler, which can be older than the one that made
-  -- the plan.
-  setupCabalVersion <- case lookupPackageName (installedPackages description) (mkPackageName "Cabal") of
+  -- A Setup.hs without setup-depends is compiled against the Cabal
+  -- library that comes with the compiler, which can be older than the
+  -- one that made the plan.
+  compilerCabalVersion <- case lookupPackageName (installedPackages description) (mkPackageName "Cabal") of
     [] -> fail "the compiler's package database does not have the Cabal library"
     versions -> pure $ maximum $ map fst versions
 
@@ -164,8 +193,8 @@ projectBuilder = do
         ElabComponent component -> compComponentName component
         ElabPackage _ -> Nothing
 
-      unitPlanDerivation :: UnitId -> StateT UnitPlanDerivations BuilderRpcM StorePath
-      unitPlanDerivation unitId = do
+      unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
+      unitDerivation unitId = do
         known <- gets (Map.lookup unitId)
         case (known, Map.lookup unitId configuredUnits) of
           (Just derivation, _) -> pure derivation
@@ -177,10 +206,10 @@ projectBuilder = do
                   , Just dependencyUnit <- [Map.lookup dependency configuredUnits]
                   , elabRequiresRegistration dependencyUnit
                   ]
-            dependencyDerivations <- traverse unitPlanDerivation libraryDependencies
+            dependencyDerivations <- traverse unitDerivation libraryDependencies
             -- The unit's plan derivation runs these tools too, so it has
             -- to wait for them.
-            buildToolDerivations <- traverse unitPlanDerivation
+            buildToolDerivations <- traverse unitDerivation
               (filter (`Map.member` configuredUnits) (elabOrderExeDependencies unit))
             -- The packages of a custom Setup.hs's setup-depends, and what
             -- they depend on, are installed before it is compiled.
@@ -192,48 +221,99 @@ projectBuilder = do
                   , Just neededUnit <- [Map.lookup needed configuredUnits]
                   , elabRequiresRegistration neededUnit
                   ]
-            setupDerivations <- traverse unitPlanDerivation setupUnits
+            setupDerivations <- traverse unitDerivation setupUnits
             (source, sourceDirectory) <- lift $ sourceOf unit
             let unitName = unitText unitId
-                planOutput outputName derivation = builtOutput outputName (opaque derivation)
+                ghcText = renderStorePath ghc
+                planOutput outputName plan = builtOutput outputName (opaque plan)
+                -- A library that is built whole has no module map, so the
+                -- unit can't tell which of the interfaces of that
+                -- library's own dependencies its modules read. The unit
+                -- waits for all of them to be installed.
+                librariesToWaitFor = List.nub
+                  [ needed
+                  | wholeDependency <- libraryDependencies
+                  , maybe False isBuiltWhole (Map.lookup wholeDependency configuredUnits)
+                  , needed <- wholeDependency : dependencyClosure wholeDependency
+                  ]
                 dependencies =
                   [ DependencyUnit
                       { dependencyName = unitText dependency
-                      , dependencyRegistrationPath = rendered (planOutput registrationOutput derivation)
-                      , dependencyModuleMapPath = rendered (planOutput modulesOutput derivation)
-                      , dependencyPlan = derivation
+                      , dependencyInstalledUnit = installedUnit derivation
+                      , dependencyAvailability = case derivation of
+                          UnitPlanDerivation plan
+                            | dependency `notElem` librariesToWaitFor ->
+                                PlannedModules
+                                  (rendered (planOutput registrationOutput plan))
+                                  (rendered (planOutput modulesOutput plan))
+                          _ -> InstalledUnit (rendered (installedUnit derivation))
                       }
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = elabRequiresRegistration unit
-                installedBuildTools = map (built . built . opaque) buildToolDerivations
-                installedSetupPackages = map (built . built . opaque) setupDerivations
-            Right derivation <- lift $ insertDerivation remoteStoreOps $
-              builderDerivation program tools (unitName <> ".drv")
-                (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
-                ["builder", "unit-plan"]
-                ( [opaque ghc, source]
-                    <> map opaque systemDependencies
-                    <> concat
-                      [ [planOutput registrationOutput dependency, planOutput modulesOutput dependency]
-                      | dependency <- dependencyDerivations
-                      ]
-                    <> installedBuildTools
-                    <> installedSetupPackages
-                )
-                (unitPlanEnvironment
-                  (renderStorePath ghc)
-                  sourceDirectory
-                  (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
-                  dependencies
-                  (map rendered installedBuildTools)
-                  (map renderStorePath systemDependencies)
-                  SetupDependencies
-                    { setupPackageIds = map unitText setupUnitIds
-                    , setupInstalledPackages = map rendered installedSetupPackages
-                    }
-                  (if isLibrary then Just (registrationFields unit) else Nothing))
-            liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath derivation
+                installedBuildTools = map installedUnit buildToolDerivations
+                installedSetupPackages = map installedUnit setupDerivations
+                planArguments compatibility = map T.pack $ configureArguments compatibility installPlan sharedConfig unit
+            derivation <-
+              if isBuiltWhole unit
+                then do
+                  let installedDependencies = map installedUnit dependencyDerivations
+                  Right install <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation program tools unitName ValueOutput ["builder", "install-unit"]
+                      ( [opaque ghc, source]
+                          <> map opaque systemDependencies
+                          <> installedDependencies
+                          <> installedBuildTools
+                          <> installedSetupPackages
+                      )
+                      ( installEnvironment InstallInputs
+                          { installGhc = ghcText
+                          , installSource = sourceDirectory
+                          , installConfigureArguments =
+                              configureArgumentsFor unitName ghcText
+                                (planArguments (UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit)))
+                                [rendered installed <> "/package.conf.d" | installed <- installedDependencies]
+                          , installCompiledModules = Nothing
+                          , installSetupDependencies = SetupDependencies
+                              { setupPackageIds = map unitText setupUnitIds
+                              , setupInstalledPackages = map rendered installedSetupPackages
+                              }
+                          , installBuildTools = map rendered installedBuildTools
+                          , installSystemDependencies = map renderStorePath systemDependencies
+                          , installIsRegistered = isLibrary
+                          , installName = unitName
+                          }
+                      )
+                  pure (InstallDerivation install)
+                else do
+                  Right plan <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation program tools (unitName <> ".drv")
+                      (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
+                      ["builder", "unit-plan"]
+                      ( [opaque ghc, source]
+                          <> map opaque systemDependencies
+                          <> concat
+                            [ case dependencyDerivation of
+                                UnitPlanDerivation dependencyPlan
+                                  | dependency `notElem` librariesToWaitFor ->
+                                      [planOutput registrationOutput dependencyPlan, planOutput modulesOutput dependencyPlan]
+                                _ -> [installedUnit dependencyDerivation]
+                            | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
+                            ]
+                          <> installedBuildTools
+                      )
+                      ( unitPlanEnvironment UnitPlanInputs
+                          { unitGhc = ghcText
+                          , unitSource = sourceDirectory
+                          , unitConfigureArguments = planArguments UnderstoodByThisProgram
+                          , unitDependencies = dependencies
+                          , unitBuildTools = map rendered installedBuildTools
+                          , unitSystemDependencies = map renderStorePath systemDependencies
+                          , unitRegistrationFields = if isLibrary then Just (registrationFields unit) else Nothing
+                          }
+                      )
+                  pure (UnitPlanDerivation plan)
+            liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath (unitDerivationPath derivation)
             modify $ Map.insert unitId derivation
             pure derivation
 
@@ -241,9 +321,9 @@ projectBuilder = do
   linksDerivationOrError <- runBuilderRpc socketPath $ do
     let projectUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
     unitDerivations <- flip evalStateT Map.empty $
-      traverse (\unitId -> (,) unitId <$> unitPlanDerivation unitId) projectUnits
+      traverse (\unitId -> (,) unitId <$> unitDerivation unitId) projectUnits
 
-    let installedUnits = [(unitId, built (built (opaque derivation))) | (unitId, derivation) <- unitDerivations]
+    let installedUnits = [(unitId, installedUnit derivation) | (unitId, derivation) <- unitDerivations]
     Right linksDerivation <- insertDerivation remoteStoreOps $ Derivation
       { name = bad linksName
       , outputs = outputsFromList [out]
@@ -270,14 +350,33 @@ projectBuilder = do
   linksDerivation <- either (fail . show) pure linksDerivationOrError
   T.putStrLn $ "project: " <> renderStorePath linksDerivation
 
--- | The arguments of @Setup configure@ for a unit, from cabal's plan.
--- The package databases, the install directories and the build
--- directory are left out: the unit plan derivation chooses them.
-configureArguments :: Version -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> [String]
-configureArguments compilerCabalVersion plan shared unit =
-  commandShowOptions (configureCommand defaultProgramDb) (filterConfigureFlags withoutPaths setupCabalVersion)
+-- | Which program reads a unit's configure arguments.
+data ConfigureArgumentCompatibility
+  = -- | The Cabal library that this program is linked with, which made
+    -- the plan too.
+    UnderstoodByThisProgram
+  | -- | A @Setup.hs@ compiled against the given version of the Cabal
+    -- library, which doesn't have the options of later versions.
+    UnderstoodByCabalVersion Version
+
+-- | A Setup.hs with setup-depends is compiled against the Cabal library
+-- that the plan chose for it, the others against the compiler's.
+setupCabalVersionOf :: Version -> ElaboratedConfiguredPackage -> Version
+setupCabalVersionOf compilerCabalVersion unit = case elabSetupScriptStyle unit of
+  SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion unit)
+  _ -> compilerCabalVersion
+
+-- | The arguments of the configure command for a unit, from cabal's
+-- plan. The package databases, the install directories and the build
+-- directory are left out: the unit's derivations choose them.
+configureArguments :: ConfigureArgumentCompatibility -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> [String]
+configureArguments compatibility plan shared unit =
+  commandShowOptions (configureCommand defaultProgramDb) compatibleFlags
     <> setupHsConfigureArgs unit
   where
+    compatibleFlags = case compatibility of
+      UnderstoodByThisProgram -> withoutPaths
+      UnderstoodByCabalVersion version -> filterConfigureFlags withoutPaths version
     planFlags = runIdentity $
       setupHsConfigureFlags
         (pure . makeSymbolicPath)
@@ -285,11 +384,6 @@ configureArguments compilerCabalVersion plan shared unit =
         (ReadyPackage unit)
         shared
         (setupHsCommonFlags builderVerbosity Nothing (makeSymbolicPath "dist") [] False)
-    -- A Setup.hs with setup-depends is compiled against the Cabal library
-    -- that the plan chose for it, the others against the compiler's.
-    setupCabalVersion = case elabSetupScriptStyle unit of
-      SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion unit)
-      _ -> compilerCabalVersion
     withoutPaths = planFlags
       { configPackageDBs = []
       , configInstallDirs = mempty

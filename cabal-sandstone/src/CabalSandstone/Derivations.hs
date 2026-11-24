@@ -10,6 +10,8 @@ module CabalSandstone.Derivations
   , registrationOutput
   , modulesOutput
   , rendered
+  , parseDerivingPath
+  , renderDerivingPath
   , argumentLines
   , fromArgumentLines
   ) where
@@ -69,6 +71,16 @@ built derivation = SingleDerivedPath_Built derivation out
 rendered :: SingleDerivedPath -> Text
 rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
 
+-- | A deriving path as the Nix command line writes it, with @^@
+-- between a derivation and its output.
+parseDerivingPath :: Text -> Either String SingleDerivedPath
+parseDerivingPath text =
+  either (\invalid -> Left $ "not a deriving path: " <> T.unpack text <> ": " <> show invalid) Right $
+    parseSingleDerivedPath storeDir (T.replace "^" "!" text)
+
+renderDerivingPath :: SingleDerivedPath -> Text
+renderDerivingPath = T.replace "!" "^" . singleDerivedPathToText storeDir
+
 -- | A list of command line arguments or paths as the value of one
 -- environment variable.
 argumentLines :: [Text] -> Text
@@ -119,7 +131,6 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
       , opaque (bash tools)
       , opaque (coreutils tools)
       , opaque (lndir tools)
-      , opaque (sed tools)
       ] <> inputPaths
   , platform = "x86_64-linux"
   , builder = T.pack (executable program)

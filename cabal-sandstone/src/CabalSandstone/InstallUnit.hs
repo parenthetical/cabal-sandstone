@@ -1,0 +1,231 @@
+-- | The builder of an install derivation: it configures a unit, links
+-- it and installs it to the derivation's output.
+--
+-- A unit of a package with @build-type: Simple@ is built with the Cabal
+-- library that this program is linked with. Its Haskell modules come
+-- from compile derivations, so Cabal only compiles the other sources and
+-- links. A unit of any other package is built whole by the package's own
+-- @Setup.hs@.
+module CabalSandstone.InstallUnit
+  ( installUnitBuilder
+  , InstallInputs (..)
+  , SetupDependencies (..)
+  , installEnvironment
+  , runCabal
+  , configureArgumentsFor
+  , useProgramsAndSystemDependencies
+  ) where
+
+import Control.Monad (forM_, unless, when)
+import Data.ByteString qualified as BS
+import Data.Text (Text)
+import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
+import Distribution.Simple (defaultMainArgs)
+import System.Directory
+import System.Environment (getEnv, setEnv)
+import System.FilePath ((</>))
+import System.Process (callProcess)
+
+import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
+import CabalSandstone.SystemDependencies
+
+-- | What a package's own @Setup.hs@ is compiled against, when it states
+-- that with @setup-depends@.
+data SetupDependencies = SetupDependencies
+  { setupPackageIds :: [Text]
+  -- ^ The unit ids of the packages that @Setup.hs@ imports from.
+  , setupInstalledPackages :: [Text]
+  -- ^ The store paths of the installed packages among those and the
+  -- packages that they depend on, which are not the compiler's.
+  }
+
+data InstallInputs = InstallInputs
+  { installGhc :: Text
+  , installSource :: Text
+  -- ^ The source directory of the unit's package.
+  , installConfigureArguments :: [Text]
+  , installCompiledModules :: Maybe (Text, Text)
+  -- ^ For a unit that is built per module: the directory tree with the
+  -- objects and interfaces of its modules, and the directory of the
+  -- build tree that they belong in. 'Nothing' for a unit that its
+  -- package's @Setup.hs@ builds whole.
+  , installSetupDependencies :: SetupDependencies
+  , installBuildTools :: [Text]
+  -- ^ The store paths of the installed executables that the unit needs
+  -- to be built, such as a preprocessor.
+  , installSystemDependencies :: [Text]
+  , installIsRegistered :: Bool
+  -- ^ Whether the unit is a library, which gets an entry in a package
+  -- database.
+  , installName :: Text
+  }
+
+-- | The variables that the builder reads, next to those that every
+-- builder gets.
+installEnvironment :: InstallInputs -> [(Text, Text)]
+installEnvironment inputs =
+  [ ("ghc", installGhc inputs)
+  , ("source", installSource inputs)
+  , ("configureArguments", argumentLines (installConfigureArguments inputs))
+  , ("compiledModules", maybe "" fst (installCompiledModules inputs))
+  , ("outputDirectory", maybe "" snd (installCompiledModules inputs))
+  , ("buildTools", argumentLines (installBuildTools inputs))
+  , ("systemDependencies", argumentLines (installSystemDependencies inputs))
+  , ("setupPackageIds", argumentLines (setupPackageIds (installSetupDependencies inputs)))
+  , ("setupPackageDbs", argumentLines (setupInstalledPackages (installSetupDependencies inputs)))
+  , ("isRegistered", if installIsRegistered inputs then "1" else "")
+  , ("installName", installName inputs)
+  ]
+
+-- | Cabal writes the prefix into the Paths module before the install
+-- derivation's output path is known, so configure gets this same-length
+-- prefix and the install derivation replaces it in the installed files.
+placeholderPrefix :: Text -> Text
+placeholderPrefix name = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> name
+
+-- | The arguments of a configure call of a unit: those from cabal's
+-- plan, then the prefix, the package databases and the compiler. The
+-- plan's arguments name a compiler too, and the last one counts.
+configureArgumentsFor
+  :: Text
+  -- ^ The name of the unit's install derivation.
+  -> Text
+  -- ^ The store path of @ghc@.
+  -> [Text]
+  -- ^ The arguments from cabal's plan.
+  -> [Text]
+  -- ^ The package databases of the unit's dependencies.
+  -> [Text]
+configureArgumentsFor name ghc planArguments packageDbs =
+  planArguments
+    <> ["--prefix=" <> placeholderPrefix name, "--package-db=clear", "--package-db=global"]
+    <> map ("--package-db=" <>) packageDbs
+    <> ["--with-ghc=" <> ghc <> "/bin/ghc", "--with-ghc-pkg=" <> ghc <> "/bin/ghc-pkg"]
+
+-- | Put the build tools and the programs of the system dependencies on
+-- @PATH@, after the given directories, and set the variables that make
+-- @pkg-config@ and the C compiler find the system dependencies.
+useProgramsAndSystemDependencies :: [Text] -> [Text] -> [Text] -> IO ()
+useProgramsAndSystemDependencies firstDirectories buildTools systemDependencies = do
+  setEnv "PATH" $ T.unpack $ T.intercalate ":" $
+    firstDirectories <> programDirectories (buildTools <> systemDependencies)
+  forM_ (searchPathVariables systemDependencies) $ \(variable, value) ->
+    setEnv (T.unpack variable) (T.unpack value)
+
+-- | Run a command of the Cabal library on the package in the current
+-- directory, as the @Setup.hs@ of a package with @build-type: Simple@
+-- does.
+runCabal :: [Text] -> IO ()
+runCabal = defaultMainArgs . map T.unpack
+
+defaultSetupScript :: String
+defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
+
+installUnitBuilder :: IO ()
+installUnitBuilder = do
+  ghc <- getEnv "ghc"
+  source <- getEnv "source"
+  configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
+  compiledModules <- getEnv "compiledModules"
+  outputDirectory <- getEnv "outputDirectory"
+  buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
+  systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
+  coreutils <- T.pack <$> getEnv "coreutils"
+  setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
+  setupInstalled <- fromArgumentLines . T.pack <$> getEnv "setupPackageDbs"
+  isRegistered <- not . null <$> getEnv "isRegistered"
+  name <- T.pack <$> getEnv "installName"
+  outputPath <- getEnv "out"
+  buildTop <- getEnv "NIX_BUILD_TOP"
+
+  let ghcBin = ghc </> "bin"
+      work = buildTop </> "work"
+      destination = buildTop </> "destination"
+      registration = buildTop </> "package-registration"
+      prefix = T.unpack (placeholderPrefix name)
+      isBuiltPerModule = not (null compiledModules)
+
+  useProgramsAndSystemDependencies [coreutils <> "/bin"] buildTools systemDependencies
+  callProcess "cp" ["-r", "--no-preserve=mode", source, work]
+  setCurrentDirectory work
+
+  runSetup <-
+    if isBuiltPerModule
+      then pure runCabal
+      else do
+        hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
+        unless hasSetup $ writeFile "Setup.hs" defaultSetupScript
+        setupSource <- (\isLiterate -> if isLiterate then "Setup.lhs" else "Setup.hs") <$> doesFileExist "Setup.lhs"
+        -- A Setup.hs with setup-depends sees those packages only, as it
+        -- does when cabal compiles it.
+        let setupPackageArguments
+              | null setupPackageIdArguments = []
+              | otherwise =
+                  ["-hide-all-packages"]
+                    <> concat [["-package-db", T.unpack installed </> "package.conf.d"] | installed <- setupInstalled]
+                    <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
+            setupExecutable = buildTop </> "Setup"
+        callProcess (ghcBin </> "ghc") $
+          ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
+            <> setupPackageArguments
+        pure (callProcess setupExecutable . map T.unpack)
+
+  runSetup ("configure" : configureArguments)
+  when isBuiltPerModule $ do
+    createDirectoryIfMissing True outputDirectory
+    callProcess "cp" ["-r", "--no-preserve=mode", compiledModules </> ".", outputDirectory </> "."]
+  runSetup (["build"] <> ["--haskell-modules-are-built" | isBuiltPerModule])
+  runSetup ["copy", "--destdir=" <> T.pack destination]
+
+  createDirectoryIfMissing True outputPath
+  hasInstalledFiles <- doesDirectoryExist (destination <> prefix)
+  when hasInstalledFiles $
+    callProcess "cp" ["-r", destination <> prefix </> ".", outputPath </> "."]
+
+  when isRegistered $ do
+    runSetup ["register", "--gen-pkg-config=" <> T.pack registration]
+    let packageDb = outputPath </> "package.conf.d"
+    createDirectoryIfMissing True packageDb
+    -- Cabal writes a directory of entries for a package with more than
+    -- one library.
+    isDirectory <- doesDirectoryExist registration
+    if isDirectory
+      then do
+        entries <- listDirectory registration
+        forM_ entries $ \entry -> copyFile (registration </> entry) (packageDb </> entry)
+      else copyFile registration (packageDb </> T.unpack name <> ".conf")
+
+  replaceInFiles (T.encodeUtf8 (T.pack prefix)) (T.encodeUtf8 (T.pack outputPath)) outputPath
+
+  when isRegistered $
+    callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> outputPath </> "package.conf.d"]
+
+-- | Replace every occurrence of a byte string in the regular files of
+-- a directory tree. The replacement has the same length, so offsets in
+-- binary files stay valid.
+replaceInFiles :: BS.ByteString -> BS.ByteString -> FilePath -> IO ()
+replaceInFiles old new directory = do
+  entries <- listDirectory directory
+  forM_ entries $ \entry -> do
+    let path = directory </> entry
+    isLink <- pathIsSymbolicLink path
+    isDirectory <- doesDirectoryExist path
+    if isLink
+      then pure ()
+      else if isDirectory
+        then replaceInFiles old new path
+        else do
+          contents <- BS.readFile path
+          let replaced = replaceAll contents
+          when (replaced /= contents) $ do
+            permissions <- getPermissions path
+            setPermissions path (setOwnerWritable True permissions)
+            BS.writeFile path replaced
+            setPermissions path permissions
+  where
+    replaceAll contents =
+      let (before, match) = BS.breakSubstring old contents
+      in if BS.null match
+        then before
+        else before <> new <> replaceAll (BS.drop (BS.length old) match)

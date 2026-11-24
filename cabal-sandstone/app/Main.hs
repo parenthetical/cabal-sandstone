@@ -4,6 +4,7 @@ import System.Environment (getArgs)
 
 import CabalSandstone.Build (buildCommand)
 import CabalSandstone.CompilerDescription (compilerDescriptionBuilder)
+import CabalSandstone.InstallUnit (installUnitBuilder)
 import CabalSandstone.PackageIndex (packageIndexBuilder)
 import CabalSandstone.PackageSource (unpackSourceBuilder)
 import CabalSandstone.Project (projectBuilder)
@@ -20,6 +21,7 @@ main = do
     ["builder", "project-plan"] -> projectPlanBuilder
     ["builder", "project"] -> projectBuilder
     ["builder", "unit-plan"] -> unitPlanBuilder
+    ["builder", "install-unit"] -> installUnitBuilder
     -- Older versions of cabal pass the name of an external command as
     -- its first argument.
     "sandstone" : rest -> buildCommand rest
