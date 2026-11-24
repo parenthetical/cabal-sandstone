@@ -1,0 +1,14 @@
+cabal-version: 3.0
+name:          motd
+version:       0.1
+build-type:    Simple
+data-dir:      data
+data-files:    message.txt
+
+executable motd
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  other-modules:    Paths_motd
+  autogen-modules:  Paths_motd
+  build-depends:    base
+  default-language: Haskell2010

@@ -97,6 +97,7 @@ rec {
         --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
         --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
         --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
+        --set-default CABAL_SANDSTONE_SED ${pkgs.gnused} \
         --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
         --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
     '';

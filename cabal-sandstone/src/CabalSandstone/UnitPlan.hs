@@ -146,11 +146,16 @@ unitPlanBuilder = do
       configuredTree = buildTop </> "configured-dist"
       extraFilesTree = buildTop </> "extra-files"
       packageDbOf dependency = dependencyDirectory (dependencyName dependency) <> "/package.conf.d"
+      -- The install derivation's output path isn't known when the plan
+      -- configures, so both Setup configure calls use this placeholder
+      -- of the same length, and the install derivation replaces it in
+      -- the installed files.
+      placeholderPrefix = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> installName
       -- The plan's and the install derivation's Setup configure get the
       -- same arguments, so they compute the same @ghc@ flags.
       configureArgumentsWith packageDbs =
         planConfigureArguments
-          <> ["--package-db=clear", "--package-db=global"]
+          <> ["--prefix=" <> placeholderPrefix, "--package-db=clear", "--package-db=global"]
           <> map ("--package-db=" <>) packageDbs
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
@@ -371,6 +376,7 @@ unitPlanBuilder = do
           , opaque setup
           , opaque (bash tools)
           , opaque (coreutils tools)
+          , opaque (sed tools)
           , builtDerivation moduleTree
           ]
           <> installedDependencies
@@ -388,7 +394,6 @@ unitPlanBuilder = do
                   <> map shellQuote (configureArgumentsWith installedPackageDbs)
                   <> [ "--with-ghc=" <> ghcText <> "/bin/ghc"
                      , "--with-ghc-pkg=" <> ghcText <> "/bin/ghc-pkg"
-                     , "\"--prefix=$out\""
                      ]
             , "mkdir -p " <> shellQuote outputDirectory
             -- ghc compiles a module again when its dynamic object is older
@@ -396,21 +401,28 @@ unitPlanBuilder = do
             -- which are all equal.
             , "cp -r --no-preserve=mode --preserve=timestamps " <> rendered (builtDerivation moduleTree) <> "/. " <> shellQuote outputDirectory <> "/"
             , setupText <> " build"
-            , setupText <> " copy"
+            , setupText <> " copy --destdir=\"$NIX_BUILD_TOP/destination\""
+            , "mkdir -p \"$out\""
+            , "if [ -d \"$NIX_BUILD_TOP/destination" <> placeholderPrefix <> "\" ]; then cp -r \"$NIX_BUILD_TOP/destination" <> placeholderPrefix <> "/.\" \"$out/\"; fi"
             ]
             <> (if isRegistered
                   then
                     [ setupText <> " register --gen-pkg-config=\"$NIX_BUILD_TOP/package-registration\""
                     , "mkdir -p $out/package.conf.d"
                     , "if [ -d \"$NIX_BUILD_TOP/package-registration\" ]; then cp \"$NIX_BUILD_TOP\"/package-registration/* $out/package.conf.d/; else cp \"$NIX_BUILD_TOP/package-registration\" $out/package.conf.d/" <> installName <> ".conf; fi"
-                    , ghcText <> "/bin/ghc-pkg recache --package-db=$out/package.conf.d"
                     ]
-                  else ["mkdir -p $out"])
+                  else [])
+            <> [ "shopt -s globstar nullglob dotglob"
+               , "for installed in \"$out\"/**; do if [ -f \"$installed\" ] && [ ! -L \"$installed\" ]; then sed -i \"s|" <> placeholderPrefix <> "|$out|g\" \"$installed\"; fi; done"
+               ]
+            <> [ghcText <> "/bin/ghc-pkg recache --package-db=$out/package.conf.d" | isRegistered]
           ]
       , env = Map.fromList
           [ ("out", renderPlaceholder $ createPlaceholder out)
-          , ("PATH", searchPath)
+          , ("PATH", searchPath <> ":" <> renderStorePath (sed tools) <> "/bin")
           , ("LANG", "C.UTF-8")
+          -- sed replaces bytes in binary files too.
+          , ("LC_ALL", "C")
           ]
       }
     registerOutput installDrv out

@@ -20,6 +20,7 @@ data Tools = Tools
   { bash :: StorePath
   , coreutils :: StorePath
   , lndir :: StorePath
+  , sed :: StorePath
   }
 
 parseStorePath :: Text -> Either String StorePath
@@ -33,7 +34,7 @@ renderStorePath = storePathToText storeDir
 -- | Read the tools from the variables named by the given function,
 -- which differ between the command line program and a builder.
 toolsFromEnvironment :: (String -> String) -> IO Tools
-toolsFromEnvironment variableName = Tools <$> tool "bash" <*> tool "coreutils" <*> tool "lndir"
+toolsFromEnvironment variableName = Tools <$> tool "bash" <*> tool "coreutils" <*> tool "lndir" <*> tool "sed"
   where
     tool name = do
       let variable = variableName name
@@ -47,6 +48,7 @@ toolEnvironment tools =
   [ ("bash", renderStorePath (bash tools))
   , ("coreutils", renderStorePath (coreutils tools))
   , ("lndir", renderStorePath (lndir tools))
+  , ("sed", renderStorePath (sed tools))
   ]
 
 storeObjectOf :: Text -> Either String StorePath
