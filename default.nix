@@ -66,6 +66,7 @@ rec {
             ./sandstone/CHANGELOG.md
             ./sandstone/LICENSE
             ./sandstone/sandstone.cabal
+            ./sandstone/data
             ./sandstone/src
             ./sandstone/src-bin
           ])

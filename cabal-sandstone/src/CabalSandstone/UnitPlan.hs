@@ -192,6 +192,9 @@ unitPlanBuilder = do
       inserted <- insert (work </> relative) (storeNameify $ T.pack $ takeFileName relative)
       pure $ WorkingDirectoryEntry (T.pack relative) (opaque inserted)
 
+    interfaceNormalizer <- writeInterfaceNormalizerDerivation storeDir remoteStoreOps
+      (opaque ghc) (opaque (bash tools)) (opaque (coreutils tools)) platform
+
     let options = CompileOptions
           { ghcPath = opaque ghc
           , bashPath = opaque (bash tools)
@@ -202,6 +205,7 @@ unitPlanBuilder = do
           , outputDirectory = outputDirectory
           , flagInputs = map opaque dependencies
           , workingDirectoryEntries = configuredDirectories <> extraFileEntries
+          , interfaceNormalizer = builtDerivation interfaceNormalizer
           }
 
     moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf graph lookupVertex
