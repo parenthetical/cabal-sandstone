@@ -10,7 +10,7 @@ module CabalSandstone.ProjectPlan
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Data.Map qualified as Map
-import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout, defaultStoreDirLayout)
+import Distribution.Client.DistDirLayout (defaultDistDirLayout, defaultStoreDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Legacy (instantiateProjectConfigSkeletonWithCompiler)
@@ -28,6 +28,7 @@ import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
 
 import CabalSandstone.CompilerDescription
+import CabalSandstone.PackageIndex
 
 data ProjectPlan = ProjectPlan
   { installPlan :: ElaboratedInstallPlan
@@ -41,6 +42,8 @@ projectPlanBuilder :: IO ()
 projectPlanBuilder = do
   description <- readCompilerDescription =<< getEnv "compilerDescription"
   projectRoot <- getEnv "projectDescription"
+  indexDirectory <- getEnv "packageIndex"
+  index <- if null indexDirectory then pure Nothing else Just <$> readPackageIndex indexDirectory
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
   -- cabal reads its global configuration from the home directory, and
@@ -82,7 +85,7 @@ projectPlanBuilder = do
         (compiler description)
         (platform description)
         (installedPackages description)
-        SourcePackageDb{packageIndex = mempty, packagePreferences = mempty}
+        (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
         Nothing
         projectConfig
         localPackages
@@ -101,7 +104,7 @@ projectPlanBuilder = do
         (platform description)
         (programDb description)
         Nothing
-        Map.empty
+        (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan
         localPackages

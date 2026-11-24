@@ -78,7 +78,7 @@ rec {
             ./cabal-sandstone/app
             ./cabal-sandstone/src
           ])
-          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver; });
+          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver hackage-security; });
 
         hnix-store-json = pkgs.haskell.lib.dontCheck super.hnix-store-json;
 
@@ -105,6 +105,9 @@ rec {
   shell = haskellPackages.shellFor {
     packages = p: [ p.cabal-sandstone-unwrapped ];
   };
+
+  # The package index that the tests pass to cabal-sandstone.
+  testPackageIndex = pkgs.all-cabal-hashes;
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path.
   testGhc = pkgs.ghc;

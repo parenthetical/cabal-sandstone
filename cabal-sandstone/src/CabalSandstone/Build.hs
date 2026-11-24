@@ -11,6 +11,7 @@ import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
+import Data.Traversable (for)
 import System.Directory
 import System.Exit (exitFailure)
 import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
@@ -31,6 +32,7 @@ data BuildOptions = BuildOptions
   { ghcDerivingPath :: Maybe Text
   , daemonSocket :: FilePath
   , nixStore :: Maybe String
+  , packageIndexPath :: Maybe Text
   , outLink :: Maybe FilePath
   , projectDirectory :: FilePath
   }
@@ -40,6 +42,7 @@ defaultBuildOptions = BuildOptions
   { ghcDerivingPath = Nothing
   , daemonSocket = "/nix/var/nix/daemon-socket/socket"
   , nixStore = Nothing
+  , packageIndexPath = Nothing
   , outLink = Just "result"
   , projectDirectory = "."
   }
@@ -49,6 +52,8 @@ usage = unlines
   [ "Usage: cabal sandstone --ghc DERIVING_PATH [OPTIONS] [PROJECT_DIRECTORY]"
   , ""
   , "  --ghc DERIVING_PATH    ghc as a store path or as DERIVATION^OUTPUT"
+  , "  --package-index DERIVING_PATH"
+  , "                         an all-cabal-hashes archive, for dependencies from Hackage"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
@@ -61,6 +66,7 @@ parseBuildOptions = go defaultBuildOptions
     go options = \case
       [] -> Right options
       "--ghc" : value : rest -> go options{ghcDerivingPath = Just (T.pack value)} rest
+      "--package-index" : value : rest -> go options{packageIndexPath = Just (T.pack value)} rest
       "--daemon-socket" : value : rest -> go options{daemonSocket = value} rest
       "--store" : value : rest -> go options{nixStore = Just value} rest
       "--out-link" : value : rest -> go options{outLink = Just value} rest
@@ -110,6 +116,7 @@ buildCommand arguments = do
   ghc <- case ghcDerivingPath options of
     Nothing -> hPutStrLn stderr usage >> exitFailure
     Just text -> either fail pure $ parseDerivingPath text
+  allCabalHashes <- traverse (either fail pure . parseDerivingPath) (packageIndexPath options)
   tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
   program <- builderProgramFromExecutable
 
@@ -152,11 +159,19 @@ buildCommand arguments = do
           [("ghc", rendered ghc)]
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
+      packageIndex <- for allCabalHashes $ \archive ->
+        built . opaque <$> insertBuilder
+          ( builderDerivation program tools "package-index" ValueOutput ["builder", "package-index"]
+              [archive]
+              [("allCabalHashes", rendered archive)]
+          )
+
       plan <- insertBuilder $
         builderDerivation program tools "project-plan" ValueOutput ["builder", "project-plan"]
-          [compilerDescriptionOutput, opaque description]
+          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex)
           [ ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
+          , ("packageIndex", maybe "" rendered packageIndex)
           ]
       let planOutput = built (opaque plan)
 

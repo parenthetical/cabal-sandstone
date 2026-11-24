@@ -22,13 +22,7 @@ expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
 expect_only_linking "$scratch/first.log"
 
 project=$(tail -1 "$scratch/first.log")
-output=$(nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
-  --store "$TEST_STORE_ROOT" shell "$project" -c "$project/report-0.1-inplace-report/bin/report")
-if [ "$output" != "total area: 16" ]; then
-  echo "FAIL: the executable printed '$output'" >&2
-  exit 1
-fi
-echo "ok: the executable printed '$output'"
+expect_output "$(run_built "$project" report-0.1-inplace-report/bin/report)" "total area: 16"
 
 echo "-- an edit that does not change the interface of Shapes.Area" >> "$scratch/project/shapes/src/Shapes/Area.hs"
 build_logged "$scratch/project" "$scratch/edited.log"

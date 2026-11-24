@@ -68,8 +68,8 @@ data DependencyUnit = DependencyUnit
 unitPlanEnvironment
   :: Text
   -- ^ The store path of @ghc@.
-  -> StorePath
-  -- ^ The source directory of the unit's package.
+  -> Text
+  -- ^ The store path of the source directory of the unit's package.
   -> [Text]
   -- ^ The arguments of @Setup configure@ from cabal's plan, without the
   -- compiler, the package databases and the install directories.
@@ -80,7 +80,7 @@ unitPlanEnvironment
   -> [(Text, Text)]
 unitPlanEnvironment ghc source configureArguments dependencies registrationFields =
   [ ("ghc", ghc)
-  , ("source", renderStorePath source)
+  , ("source", source)
   , ("configureArguments", argumentLines configureArguments)
   , ( "dependencyUnits"
     , argumentLines

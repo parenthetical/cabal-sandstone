@@ -33,3 +33,19 @@ expect_only_linking() {
   fi
   echo "ok: the install derivations only linked"
 }
+
+# Runs an executable of a built project inside the test store.
+run_built() {
+  local project=$1 executable=$2
+  nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
+    --store "$TEST_STORE_ROOT" shell "$project" -c "$project/$executable"
+}
+
+expect_output() {
+  local actual=$1 expected=$2
+  if [ "$actual" != "$expected" ]; then
+    echo "FAIL: the executable printed '$actual', expected '$expected'" >&2
+    exit 1
+  fi
+  echo "ok: the executable printed '$actual'"
+}

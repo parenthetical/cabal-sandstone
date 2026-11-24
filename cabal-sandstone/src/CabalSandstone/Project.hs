@@ -10,7 +10,9 @@ module CabalSandstone.Project
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State (StateT, evalStateT, gets, modify)
+import Data.ByteString.Lazy qualified as LBS
 import Data.Functor.Identity (runIdentity)
+import Distribution.Client.HashValue (showHashValue)
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -22,7 +24,7 @@ import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
-import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (LocalUnpackedPackage))
+import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageName, packageVersion)
 import Distribution.Types.ComponentName (ComponentName (CLibName))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -37,7 +39,7 @@ import Distribution.Types.UnitId (UnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
 import System.Environment (getEnv)
-import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise)
+import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.Derivation
 import System.Nix.StorePath
 
@@ -48,6 +50,8 @@ import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
+import CabalSandstone.PackageIndex (hackageTarballUrl)
+import CabalSandstone.PackageSource
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 import CabalSandstone.UnitPlan (DependencyUnit (..), unitPlanEnvironment)
@@ -77,6 +81,7 @@ projectBuilder = do
   ghc <- either fail pure . parseStorePath . T.pack =<< getEnv "ghc"
   tools <- toolsFromEnvironment id
   program <- builderProgramFromExecutable
+  scratchDirectory <- getEnv "NIX_BUILD_TOP"
   projectDerivationName <- T.pack <$> getEnv "name"
   linksName <- case T.stripSuffix ".drv" projectDerivationName of
     Nothing -> fail $ "the name of a project derivation must end in .drv, because its output is a derivation: " <> show projectDerivationName
@@ -108,9 +113,28 @@ projectBuilder = do
         LocalUnpackedPackage directory ->
           let relative = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
           in case Map.lookup relative packageSources of
-            Just source -> pure source
+            Just source -> pure (opaque source)
             Nothing -> fail $ "the project description does not have the source of the package in " <> relative
-        _ -> fail $ "packages that are not in the project's directory are not supported yet: " <> prettyShow (elabUnitId unit)
+        RepoTarballPackage _ packageId _ -> do
+          sha256 <- case elabPkgSourceHash unit of
+            Just hash -> pure (T.pack (showHashValue hash))
+            Nothing -> fail $ "the plan does not have the hash of the source of " <> prettyShow packageId
+          (tarball, tarballPath) <- either fail pure $
+            tarballDerivation (T.pack (prettyShow packageId) <> ".tar.gz") (T.pack (hackageTarballUrl packageId)) sha256
+          Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
+          cabalFile <- case elabPkgDescriptionOverride unit of
+            Nothing -> pure Nothing
+            Just contents -> do
+              let file = scratchDirectory </> prettyShow packageId <> ".cabal"
+              liftIO $ LBS.writeFile file contents
+              Right inserted <- insertFileFromPath remoteStoreOps file (T.pack (prettyShow packageId) <> ".cabal")
+              pure (Just inserted)
+          Right unpackDerivation <- insertDerivation remoteStoreOps $
+            builderDerivation program tools (T.pack (prettyShow packageId) <> "-source") ValueOutput ["builder", "unpack-source"]
+              ([built (opaque fetchTarballDerivation)] <> maybe [] (pure . opaque) cabalFile)
+              (unpackSourceEnvironment (renderStorePath tarballPath) (renderStorePath <$> cabalFile))
+          pure (built (opaque unpackDerivation))
+        _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
 
       unitPlanDerivation :: UnitId -> StateT UnitPlanDerivations BuilderRpcM StorePath
       unitPlanDerivation unitId = do
@@ -143,7 +167,7 @@ projectBuilder = do
               builderDerivation program tools (unitName <> ".drv")
                 (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
                 ["builder", "unit-plan"]
-                ( [opaque ghc, opaque source]
+                ( [opaque ghc, source]
                     <> concat
                       [ [planOutput registrationOutput dependency, planOutput modulesOutput dependency]
                       | dependency <- dependencyDerivations
@@ -151,7 +175,7 @@ projectBuilder = do
                 )
                 (unitPlanEnvironment
                   (renderStorePath ghc)
-                  source
+                  (rendered source)
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
                   dependencies
                   (if isLibrary then Just (registrationFields unit) else Nothing))

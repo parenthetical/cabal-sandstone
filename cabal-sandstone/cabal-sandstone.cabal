@@ -21,6 +21,8 @@ library
     CabalSandstone.Derivations
     CabalSandstone.GhcArguments
     CabalSandstone.ModuleMap
+    CabalSandstone.PackageIndex
+    CabalSandstone.PackageSource
     CabalSandstone.Project
     CabalSandstone.ProjectPlan
     CabalSandstone.Tools
@@ -34,19 +36,23 @@ library
     , cabal-install-solver
     , Cabal-syntax
     , containers
+    , crypton
     , dependent-sum
     , directory
     , filepath
+    , hackage-security
     , hnix-store-core
     , hnix-store-remote
     , process
     , sandstone
+    , tar
     , some
     , temporary
     , text
     , transformers
     , validation
     , vector
+    , zlib
 
 executable cabal-sandstone
   import:           common
