@@ -19,3 +19,17 @@ build_logged() {
   local project=$1 log=$2
   "$repository/test/build-fixture.sh" "$project" > "$log" 2>&1 || { cat "$log"; exit 1; }
 }
+
+# The install derivations link the compiled modules. A "Compiling" line
+# for anything but Setup.hs means ghc rejected a module's interface and
+# recompiled it.
+expect_only_linking() {
+  local log=$1 recompiled
+  recompiled=$(grep '\] Compiling ' "$log" | grep -v 'Setup\.l\?hs\|NormalizeInterface\.hs' || true)
+  if [ -n "$recompiled" ]; then
+    echo "FAIL: an install derivation compiled modules again:" >&2
+    echo "$recompiled" >&2
+    exit 1
+  fi
+  echo "ok: the install derivations only linked"
+}

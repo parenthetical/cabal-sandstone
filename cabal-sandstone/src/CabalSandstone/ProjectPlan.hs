@@ -10,7 +10,7 @@ module CabalSandstone.ProjectPlan
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Data.Map qualified as Map
-import Distribution.Client.DistDirLayout (ProjectRoot (ProjectRootImplicit), defaultDistDirLayout, defaultStoreDirLayout)
+import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout, defaultStoreDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Legacy (instantiateProjectConfigSkeletonWithCompiler)

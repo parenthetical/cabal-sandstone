@@ -25,6 +25,7 @@ done
 
 build_logged "$scratch/first" "$scratch/first.log"
 expect_compiled "$scratch/first.log" "A B Nested.C "
+expect_only_linking "$scratch/first.log"
 
 build_logged "$scratch/second" "$scratch/second.log"
 expect_compiled "$scratch/second.log" ""

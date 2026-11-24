@@ -6,6 +6,9 @@ module CabalSandstone.Derivations
   , builderDerivation
   , opaque
   , built
+  , builtOutput
+  , registrationOutput
+  , modulesOutput
   , rendered
   , argumentLines
   , fromArgumentLines
@@ -22,6 +25,7 @@ import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.DerivedPath
 import System.Nix.Hash
+import System.Nix.OutputName
 import System.Nix.Placeholder
 import System.Nix.StorePath
 
@@ -34,8 +38,9 @@ data OutputKind
   = -- | The builder writes a file or directory to @$out@.
     ValueOutput
   | -- | The builder adds derivations to the store through the builder
-    -- RPC and registers one of them as its output.
-    DerivationOutput
+    -- RPC and registers one of them as its @out@ output. It registers
+    -- a file or directory for each of the other outputs.
+    DerivationOutput [OutputName]
 
 -- | The cabal-sandstone executable as a store object.
 data BuilderProgram = BuilderProgram
@@ -72,11 +77,27 @@ argumentLines = T.intercalate "\n"
 fromArgumentLines :: Text -> [Text]
 fromArgumentLines = filter (not . T.null) . T.lines
 
+contentAddressed :: ContentAddressMethod -> ContentAddressedDerivationOutput
+contentAddressed method = ContentAddressedDerivationOutput
+  { caMethod = method
+  , caHashAlgo = Some HashAlgo_SHA256
+  }
+
+-- | The outputs of a library unit's plan derivation next to @out@:
+-- the unit's entry for a package database, written before the unit is
+-- built, and its module map.
+registrationOutput, modulesOutput :: OutputName
+registrationOutput = OutputName $ bad "registration"
+modulesOutput = OutputName $ bad "modules"
+
+builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
+builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName
+
 builderDerivation
   :: BuilderProgram
   -> Tools
   -> Text
-  -- ^ The derivation's name. For a 'DerivationOutput' it must end in
+  -- ^ The derivation's name. With a 'DerivationOutput' it must end in
   -- @.drv@.
   -> OutputKind
   -> [Text]
@@ -89,10 +110,10 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
   { name = bad derivationName
   , outputs = case outputKind of
       ValueOutput -> outputsFromList [out]
-      DerivationOutput -> DerivationType_ContentAddressing :=> Map.singleton out ContentAddressedDerivationOutput
-        { caMethod = ContentAddressMethod_Text
-        , caHashAlgo = Some HashAlgo_SHA256
-        }
+      DerivationOutput valueOutputs -> DerivationType_ContentAddressing :=> Map.fromList
+        ( (out, contentAddressed ContentAddressMethod_Text)
+            : [(valueOutput, contentAddressed ContentAddressMethod_NixArchive) | valueOutput <- valueOutputs]
+        )
   , inputs = foldMap derivationInputsFromSingleDerivedPath $
       [ opaque (executableStorePath program)
       , opaque (bash tools)
@@ -110,7 +131,7 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
       ]
       <> (case outputKind of
             ValueOutput -> [("out", renderPlaceholder $ createPlaceholder out)]
-            DerivationOutput -> [("requiredSystemFeatures", "builder-rpc-v0")])
+            DerivationOutput _ -> [("requiredSystemFeatures", "builder-rpc-v0")])
       <> toolEnvironment tools
       <> environment
   }

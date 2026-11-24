@@ -5,6 +5,8 @@ module CabalSandstone.GhcArguments
   ( dropParallelFlags
   , outputDirectoryOf
   , remapMakefile
+  , PackageImport (..)
+  , splitPackageImports
   , SourceFileByModule
   ) where
 
@@ -67,3 +69,35 @@ remapMakefile outputDirectory rawMakefile =
                   ( (target <> " : " <> withoutOutputPrefix prerequisite) : rewrittenLines
                   , sourceFiles
                   )
+
+-- | An import of a module of a dependency whose interfaces are under
+-- 'dependencyDirectory'.
+data PackageImport = PackageImport
+  { importingObject :: Text
+  -- ^ The makefile target of the importing module.
+  , importedUnit :: Text
+  , importedModulePath :: Text
+  } deriving (Eq, Show)
+
+-- | Drop the interface lines of other packages from a
+-- @ghc -M -include-pkg-deps@ makefile, returning those under
+-- @sandstone-dependencies@ as imports.
+splitPackageImports :: Text -> (Text, [PackageImport])
+splitPackageImports rawMakefile =
+  let (keptLines, imports) = foldr step ([], []) (T.lines rawMakefile)
+  in (T.unlines keptLines, imports)
+  where
+    marker = "sandstone-dependencies/"
+    isInterface path = any (`T.isSuffixOf` path) [".hi", ".dyn_hi", ".hi-boot", ".dyn_hi-boot"]
+    step line (keptLines, imports) =
+      let (target, rest) = T.breakOn " : " line
+      in case T.stripPrefix " : " rest of
+        Just prerequisite
+          | isInterface prerequisite
+          , (_, afterMarker) <- T.breakOn marker prerequisite
+          , Just unitAndPath <- T.stripPrefix marker afterMarker
+          , (unit, afterUnit) <- T.breakOn "/interfaces/" unitAndPath
+          , Just interfaceFile <- T.stripPrefix "/interfaces/" afterUnit ->
+              (keptLines, PackageImport target unit (fst (T.breakOn "." interfaceFile)) : imports)
+          | isInterface prerequisite && "/" `T.isPrefixOf` prerequisite -> (keptLines, imports)
+        _ -> (line : keptLines, imports)

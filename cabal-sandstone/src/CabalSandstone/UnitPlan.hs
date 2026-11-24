@@ -1,18 +1,26 @@
 -- | The builder of a unit plan derivation, for one unit of cabal's
 -- plan: a component of a package, or a whole package. Its output is a
 -- derivation that installs the unit from per-module compile derivations.
+--
+-- A library unit's plan derivation also writes a package database entry
+-- and a module map before the library is built, so dependent units
+-- don't wait for it.
 module CabalSandstone.UnitPlan
   ( unitPlanBuilder
   , unitPlanEnvironment
+  , DependencyUnit (..)
   ) where
 
-import Control.Monad (unless)
+import Control.Monad (forM_, unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
-import Data.Graph (vertices)
+import Data.Graph (reachable, vertices)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NEL
+import Data.Map (Map)
 import Data.Map qualified as Map
+import Data.Set (Set)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
@@ -28,21 +36,32 @@ import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 import System.Directory
 import System.Environment (getEnv)
 import System.Exit (ExitCode)
-import System.FilePath (normalise, takeFileName, (</>))
+import System.FilePath (normalise, takeDirectory, takeFileName, (</>))
 import System.Nix.Derivation
 import System.Nix.Placeholder
 import System.Nix.StorePath
 import System.Process hiding (env)
 
-import Sandstone.CompileModules
+import Sandstone.CompileModules hiding (compileDerivation)
 import Sandstone.GhcMakefile.Graph
 import Sandstone.GhcMakefile.Parse
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, out, outputsFromList)
 
-import CabalSandstone.Derivations (argumentLines, built, fromArgumentLines, opaque, rendered)
+import CabalSandstone.Derivations
 import CabalSandstone.GhcArguments
+import CabalSandstone.ModuleMap
 import CabalSandstone.Tools
+
+-- | A library unit that the unit depends on, directly or not.
+data DependencyUnit = DependencyUnit
+  { dependencyName :: Text
+  , dependencyRegistrationPath :: Text
+  , dependencyModuleMapPath :: Text
+  , dependencyPlan :: StorePath
+  -- ^ The plan derivation itself, whose output's output is the
+  -- installed library.
+  }
 
 -- | The variables that the builder reads, next to those that every
 -- builder gets.
@@ -54,19 +73,33 @@ unitPlanEnvironment
   -> [Text]
   -- ^ The arguments of @Setup configure@ from cabal's plan, without the
   -- compiler, the package databases and the install directories.
-  -> [Text]
-  -- ^ The installed units that this unit depends on, directly or not.
-  -> Bool
-  -- ^ Whether the unit is a library, which is registered in a package
-  -- database.
+  -> [DependencyUnit]
+  -> Maybe Text
+  -- ^ For a library: the fields of its package database entry that the
+  -- plan states, which are all but its modules.
   -> [(Text, Text)]
-unitPlanEnvironment ghc source configureArguments dependencies isRegistered =
+unitPlanEnvironment ghc source configureArguments dependencies registrationFields =
   [ ("ghc", ghc)
   , ("source", renderStorePath source)
   , ("configureArguments", argumentLines configureArguments)
-  , ("dependencies", argumentLines dependencies)
-  , ("isRegistered", if isRegistered then "1" else "")
+  , ( "dependencyUnits"
+    , argumentLines
+        [ T.intercalate "\t"
+            [ dependencyName dependency
+            , dependencyRegistrationPath dependency
+            , dependencyModuleMapPath dependency
+            , renderStorePath (dependencyPlan dependency)
+            ]
+        | dependency <- dependencies
+        ]
+    )
+  , ("registrationFields", maybe "" id registrationFields)
   ]
+
+parseDependencyUnit :: Text -> Either String DependencyUnit
+parseDependencyUnit line = case T.splitOn "\t" line of
+  [name, registration, modules, plan] -> DependencyUnit name registration modules <$> parseStorePath plan
+  _ -> Left $ "not a dependency unit: " <> T.unpack line
 
 defaultSetupScript :: String
 defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
@@ -85,29 +118,47 @@ unitPlanBuilder = do
     Just name -> pure name
   buildTop <- getEnv "NIX_BUILD_TOP"
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
-  dependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "dependencies"
-  isRegistered <- not . null <$> getEnv "isRegistered"
-  dependencyPackageDbs <- fmap concat $ for dependencies $ \dependency -> do
-    let packageDb = T.unpack (renderStorePath dependency) </> "package.conf.d"
-    exists <- doesDirectoryExist packageDb
-    pure [T.pack packageDb | exists]
-  -- Both the plan's configure and the install derivation's configure
-  -- pass these, so that both compute the same @ghc@ flags.
-  let sharedConfigureArguments =
-        planConfigureArguments
-          <> ["--package-db=clear", "--package-db=global"]
-          <> map ("--package-db=" <>) dependencyPackageDbs
+  dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
+  registrationFields <- T.pack <$> getEnv "registrationFields"
+  let isRegistered = not (T.null registrationFields)
+
+  dependencyMaps <- fmap Map.fromList $ for dependencies $ \dependency -> do
+    text <- T.readFile (T.unpack (dependencyModuleMapPath dependency))
+    moduleMap <- either fail pure (parseModuleMap text)
+    pure (dependencyName dependency, moduleMap)
 
   let ghcBin = T.unpack (renderStorePath ghc) </> "bin"
       bashExecutable = T.unpack (renderStorePath (bash tools)) </> "bin/bash"
-      work = buildTop </> "work"
+      workingDirectoryName = "work"
+      work = buildTop </> workingDirectoryName
       setupExecutable = buildTop </> "Setup"
       capturedArguments = buildTop </> "ghc-arguments"
       shimDirectory = buildTop </> "ghc-shim"
       shim = shimDirectory </> "ghc"
       configuredTree = buildTop </> "configured-dist"
+      packageDbOf dependency = dependencyDirectory (dependencyName dependency) <> "/package.conf.d"
+      -- The plan's and the install derivation's Setup configure get the
+      -- same arguments, so they compute the same @ghc@ flags.
+      configureArgumentsWith packageDbs =
+        planConfigureArguments
+          <> ["--package-db=clear", "--package-db=global"]
+          <> map ("--package-db=" <>) packageDbs
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (renderStorePath source), work]
+
+  -- A dependency is not built yet. Its entry in a package database
+  -- lets Cabal configure against it, and an empty file for each of its
+  -- interfaces lets @ghc -M@ find its modules.
+  forM_ dependencies $ \dependency -> do
+    let packageDb = work </> T.unpack (packageDbOf dependency)
+        interfaces = work </> T.unpack (interfaceDirectoryOf (dependencyName dependency))
+    createDirectoryIfMissing True (takeDirectory packageDb)
+    callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (dependencyRegistrationPath dependency), packageDb]
+    forM_ (maybe [] Map.keys (Map.lookup (dependencyName dependency) dependencyMaps)) $ \path ->
+      forM_ ["hi", "dyn_hi"] $ \extension -> do
+        let interfaceFile = interfaces </> T.unpack path <> "." <> extension
+        createDirectoryIfMissing True (takeDirectory interfaceFile)
+        writeFile interfaceFile ""
 
   -- The shim records the arguments of the first @ghc --make@ call and
   -- fails, which stops @Setup build@ before it compiles anything.
@@ -124,7 +175,7 @@ unitPlanBuilder = do
     ]
   setPermissions shim . setOwnerExecutable True =<< getPermissions shim
 
-  (graph, lookupVertex, moduleFlags, sourceFiles, outputDirectory, extraFiles) <- withCurrentDirectory work $ do
+  (graph, lookupVertex, moduleFlags, sourceFiles, outputDirectory, extraFiles, packageImports) <- withCurrentDirectory work $ do
     hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
     unless hasSetup $ writeFile "Setup.hs" defaultSetupScript
     setupSource <- (\isLiterate -> if isLiterate then "Setup.lhs" else "Setup.hs") <$> doesFileExist "Setup.lhs"
@@ -135,7 +186,7 @@ unitPlanBuilder = do
     -- counts.
     callProcess setupExecutable $
       ["configure"]
-        <> map T.unpack sharedConfigureArguments
+        <> map T.unpack (configureArgumentsWith (map packageDbOf dependencies))
         <> [ "--with-ghc=" <> shim
            , "--with-ghc-pkg=" <> ghcBin </> "ghc-pkg"
            ]
@@ -151,25 +202,54 @@ unitPlanBuilder = do
         outputDirectory = outputDirectoryOf flags
 
     callProcess (ghcBin </> "ghc") $
-      ["-M", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
+      ["-M", "-include-pkg-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
 
-    rawMakefile <- T.readFile (buildTop </> "module-graph.mk")
-    let (makefile, sourceFiles) = remapMakefile outputDirectory rawMakefile
+    (unitMakefile, packageImports) <- splitPackageImports <$> T.readFile (buildTop </> "module-graph.mk")
+    let (makefile, sourceFiles) = remapMakefile outputDirectory unitMakefile
     (graph, lookupVertex) <- case parseMakefile makefile of
       Failure errors -> fail $ show errors
       Success parsed -> pure parsed
 
     let moduleNames = dottedName . (\(module', _, _) -> module') . lookupVertex <$> vertices graph
     extraFiles <- packageExtraFiles work
-    pure (graph, lookupVertex, filter (`notElem` moduleNames) flags, sourceFiles, outputDirectory, extraFiles)
+    pure (graph, lookupVertex, filter (`notElem` moduleNames) flags, sourceFiles, outputDirectory, extraFiles, packageImports)
 
-  T.putStrLn $ "ghc flags of every module: " <> T.unwords moduleFlags
-
-  let sourcePathOf module' = Map.findWithDefault
+  let moduleOf = (\(module', _, _) -> module') . lookupVertex
+      sourcePathOf module' = Map.findWithDefault
         (pathNoExt module' <> "." <> T.unpack (sourceExt module'))
         (pathNoExt module', sourceExt module')
         sourceFiles
       builtDerivation = built . opaque
+      modulePathOf module' = T.pack (pathNoExt module')
+
+      -- The makefile names an importing module by its object file.
+      objectModulePath object =
+        let withoutDirectory = maybe object id (T.stripPrefix (outputDirectory <> "/") object)
+        in fst (T.breakOn "." withoutDirectory)
+
+  -- What each module imports from the dependencies itself.
+  importedByModule <- either fail pure $ fmap (Map.fromListWith Set.union) $
+    for packageImports $ \packageImport ->
+      (,) (objectModulePath (importingObject packageImport))
+        <$> neededInterfaces dependencyMaps (importedUnit packageImport) (importedModulePath packageImport)
+
+  let -- @ghc@ can read the interfaces of the modules that a module
+      -- imports, directly or not, so it gets those of the dependencies
+      -- that any of them imports.
+      dependencyInterfaces :: Map Module (Set InterfaceSource)
+      dependencyInterfaces = Map.fromList
+        [ ( moduleOf vertex
+          , Set.unions
+              [ Map.findWithDefault Set.empty (modulePathOf (moduleOf imported)) importedByModule
+              | imported <- reachable graph vertex
+              ]
+          )
+        | vertex <- vertices graph
+        ]
+      externalInterfacesOf module' =
+        [ ExternalInterface (interfaceDirectoryOf (unitName interface)) (compileDerivation interface)
+        | interface <- Set.toList (Map.findWithDefault Set.empty module' dependencyInterfaces)
+        ]
 
   socketPath <- builderSocketPath
   installDerivationOrError <- runBuilderRpc socketPath $ do
@@ -186,11 +266,14 @@ unitPlanBuilder = do
       removePathForcibly (configuredTree </> "setup-config")
       removePathForcibly (configuredTree </> "cache")
     configuredTreePath <- insert configuredTree "configured-dist"
-    let configuredDirectories = [WorkingDirectoryEntry "dist" (opaque configuredTreePath)]
 
     extraFileEntries <- for extraFiles $ \relative -> do
       inserted <- insert (work </> relative) (storeNameify $ T.pack $ takeFileName relative)
       pure $ WorkingDirectoryEntry (T.pack relative) (opaque inserted)
+
+    dependencyPackageDbs <- for dependencies $ \dependency -> do
+      registration <- either fail pure $ parseStorePath (dependencyRegistrationPath dependency)
+      pure $ WorkingDirectoryEntry (packageDbOf dependency) (opaque registration)
 
     interfaceNormalizer <- writeInterfaceNormalizerDerivation storeDir remoteStoreOps
       (opaque ghc) (opaque (bash tools)) (opaque (coreutils tools)) platform
@@ -202,17 +285,25 @@ unitPlanBuilder = do
           , lndirPath = opaque (lndir tools)
           , buildPlatform = platform
           , ghcFlags = moduleFlags
+          , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
-          , flagInputs = map opaque dependencies
-          , workingDirectoryEntries = configuredDirectories <> extraFileEntries
+          , flagInputs = []
+          , workingDirectoryEntries =
+              [WorkingDirectoryEntry "dist" (opaque configuredTreePath)]
+                <> extraFileEntries
+                <> dependencyPackageDbs
           , interfaceNormalizer = builtDerivation interfaceNormalizer
           }
 
-    moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf graph lookupVertex
+    moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf externalInterfacesOf graph lookupVertex
     moduleTree <- writeModuleTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-modules") moduleDrvs
     setup <- insert setupExecutable "Setup"
 
-    let ghcText = renderStorePath ghc
+    -- The installed dependencies, for linking and for the files that
+    -- the unit installs.
+    let installedDependencies = map (built . builtDerivation . dependencyPlan) dependencies
+        installedPackageDbs = map (\installed -> rendered installed <> "/package.conf.d") installedDependencies
+        ghcText = renderStorePath ghc
         setupText = renderStorePath setup
     Right installDrv <- insertDerivation remoteStoreOps $ Derivation
       { name = bad installName
@@ -225,18 +316,18 @@ unitPlanBuilder = do
           , opaque (coreutils tools)
           , builtDerivation moduleTree
           ]
-          <> map opaque dependencies
+          <> installedDependencies
       , platform = platform
       , builder = renderStorePath (bash tools) <> "/bin/bash"
       , args = V.fromList
           [ "-c"
           , T.intercalate ";" $
             [ "set -eu"
-            , "cp -r --no-preserve=mode " <> renderStorePath source <> " work"
-            , "cd work"
+            , "cp -r --no-preserve=mode " <> renderStorePath source <> " " <> T.pack workingDirectoryName
+            , "cd " <> T.pack workingDirectoryName
             , T.unwords $
                 [setupText, "configure"]
-                  <> map shellQuote sharedConfigureArguments
+                  <> map shellQuote (configureArgumentsWith installedPackageDbs)
                   <> [ "--with-ghc=" <> ghcText <> "/bin/ghc"
                      , "--with-ghc-pkg=" <> ghcText <> "/bin/ghc-pkg"
                      , "\"--prefix=$out\""
@@ -264,8 +355,53 @@ unitPlanBuilder = do
           , ("LANG", "C.UTF-8")
           ]
       }
-
     registerOutput installDrv out
+
+    if isRegistered
+      then do
+        let unitModules = [module' | module' <- Map.keys moduleDrvs, not (hsBoot module')]
+            registrationDirectory = buildTop </> "registration"
+            moduleMapFile = buildTop </> "modules"
+            moduleMap = Map.fromList
+              [ ( modulePathOf module'
+                , ModuleEntry
+                    { moduleDerivation = derivation
+                    , readWithModule = Set.union
+                        (Map.findWithDefault Set.empty module' dependencyInterfaces)
+                        (Set.fromList
+                          [ InterfaceSource installName (modulePathOf imported) importedDerivation
+                          | vertex <- vertices graph
+                          , moduleOf vertex == module'
+                          , imported <- map moduleOf (reachable graph vertex)
+                          , imported /= module'
+                          , not (hsBoot imported)
+                          , Just importedDerivation <- [Map.lookup imported moduleDrvs]
+                          ])
+                    }
+                )
+              | module' <- unitModules
+              , Just derivation <- [Map.lookup module' moduleDrvs]
+              ]
+        liftIO $ do
+          createDirectory registrationDirectory
+          T.writeFile (registrationDirectory </> T.unpack installName <> ".conf") $ T.unlines
+            [ T.stripEnd registrationFields
+            , "exposed: True"
+            , "exposed-modules: " <> T.unwords (map dottedName unitModules)
+            -- The directory next to the package database, where a
+            -- compile derivation links the interfaces that it needs.
+            , "import-dirs: ${pkgroot}/interfaces"
+            ]
+          callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> registrationDirectory]
+          T.writeFile moduleMapFile (renderModuleMap moduleMap)
+        -- Nix requires an output's store path to be named after the
+        -- derivation and the output.
+        registration <- insert registrationDirectory (planName <> "-registration")
+        modules <- insert moduleMapFile (planName <> "-modules")
+        registerOutput registration registrationOutput
+        registerOutput modules modulesOutput
+      else pure ()
+
     pure installDrv
 
   installDrv <- either (fail . show) pure installDerivationOrError

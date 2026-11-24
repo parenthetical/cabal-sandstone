@@ -1,7 +1,8 @@
 #!/usr/bin/env bash
 # Builds a project of two packages, where a library and an executable
 # of the second package depend on the library of the first, and runs the
-# executable. Then reports what an edit in the first package compiles.
+# executable. Then checks that an edit in the first package compiles
+# only the edited module.
 #
 # Usage: test/test-store.sh test/two-packages.sh
 set -euo pipefail
@@ -18,6 +19,7 @@ done
 
 build_logged "$scratch/project" "$scratch/first.log"
 expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
+expect_only_linking "$scratch/first.log"
 
 project=$(tail -1 "$scratch/first.log")
 output=$(nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
@@ -30,6 +32,4 @@ echo "ok: the executable printed '$output'"
 
 echo "-- an edit that does not change the interface of Shapes.Area" >> "$scratch/project/shapes/src/Shapes/Area.hs"
 build_logged "$scratch/project" "$scratch/edited.log"
-# The modules of report depend on the installed shapes library, whose
-# interface files change with every edit, so they are compiled again.
-echo "after an edit that does not change the interface of Shapes.Area: compiled '$(compiled_modules "$scratch/edited.log")'"
+expect_compiled "$scratch/edited.log" "Shapes.Area "

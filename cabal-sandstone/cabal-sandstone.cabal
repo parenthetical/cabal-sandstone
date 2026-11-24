@@ -20,6 +20,7 @@ library
     CabalSandstone.CompilerDescription
     CabalSandstone.Derivations
     CabalSandstone.GhcArguments
+    CabalSandstone.ModuleMap
     CabalSandstone.Project
     CabalSandstone.ProjectPlan
     CabalSandstone.Tools

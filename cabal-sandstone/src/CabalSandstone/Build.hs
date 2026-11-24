@@ -161,7 +161,7 @@ buildCommand arguments = do
       let planOutput = built (opaque plan)
 
       insertBuilder $
-        builderDerivation program tools "project.drv" DerivationOutput ["builder", "project"]
+        builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
           ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources)
           [ ("plan", rendered planOutput)
           , ("compilerDescription", rendered compilerDescriptionOutput)

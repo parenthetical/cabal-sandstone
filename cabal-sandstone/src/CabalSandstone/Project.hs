@@ -23,7 +23,11 @@ import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (LocalUnpackedPackage))
-import Distribution.Package (mkPackageName)
+import Distribution.Package (mkPackageName, packageName, packageVersion)
+import Distribution.Types.ComponentName (ComponentName (CLibName))
+import Distribution.Types.LibraryName (LibraryName (..))
+import Distribution.Types.MungedPackageName (MungedPackageName (..))
+import Distribution.Client.Types.ConfiguredId (ConfiguredId (confInstId))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Command (commandShowOptions)
 import Distribution.Simple.PackageIndex (lookupPackageName)
@@ -46,7 +50,7 @@ import CabalSandstone.CompilerDescription (CompilerDescription (installedPackage
 import CabalSandstone.Derivations
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
-import CabalSandstone.UnitPlan (unitPlanEnvironment)
+import CabalSandstone.UnitPlan (DependencyUnit (..), unitPlanEnvironment)
 
 -- | The source directory in the store of each package of the project,
 -- by the package's directory relative to the project root, as the
@@ -115,19 +119,42 @@ projectBuilder = do
           (Just derivation, _) -> pure derivation
           (Nothing, Nothing) -> fail $ "not a configured unit of the plan: " <> prettyShow unitId
           (Nothing, Just unit) -> do
-            dependencyDerivations <- traverse unitPlanDerivation (dependencyClosure unitId)
+            let libraryDependencies =
+                  [ dependency
+                  | dependency <- dependencyClosure unitId
+                  , Just dependencyUnit <- [Map.lookup dependency configuredUnits]
+                  , elabRequiresRegistration dependencyUnit
+                  ]
+            dependencyDerivations <- traverse unitPlanDerivation libraryDependencies
             source <- lift $ sourceOf unit
-            let installedDependencies = map (built . built . opaque) dependencyDerivations
-                unitName = storeNameify $ T.pack $ prettyShow unitId
+            let unitName = unitText unitId
+                planOutput outputName derivation = builtOutput outputName (opaque derivation)
+                dependencies =
+                  [ DependencyUnit
+                      { dependencyName = unitText dependency
+                      , dependencyRegistrationPath = rendered (planOutput registrationOutput derivation)
+                      , dependencyModuleMapPath = rendered (planOutput modulesOutput derivation)
+                      , dependencyPlan = derivation
+                      }
+                  | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
+                  ]
+                isLibrary = elabRequiresRegistration unit
             Right derivation <- lift $ insertDerivation remoteStoreOps $
-              builderDerivation program tools (unitName <> ".drv") DerivationOutput ["builder", "unit-plan"]
-                ([opaque ghc, opaque source] <> installedDependencies)
+              builderDerivation program tools (unitName <> ".drv")
+                (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
+                ["builder", "unit-plan"]
+                ( [opaque ghc, opaque source]
+                    <> concat
+                      [ [planOutput registrationOutput dependency, planOutput modulesOutput dependency]
+                      | dependency <- dependencyDerivations
+                      ]
+                )
                 (unitPlanEnvironment
                   (renderStorePath ghc)
                   source
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
-                  (map rendered installedDependencies)
-                  (elabRequiresRegistration unit))
+                  dependencies
+                  (if isLibrary then Just (registrationFields unit) else Nothing))
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath derivation
             modify $ Map.insert unitId derivation
             pure derivation
@@ -150,7 +177,7 @@ projectBuilder = do
           [ "-c"
           , T.intercalate ";" $
               ["set -eu", "mkdir -p $out"]
-                <> [ "ln -s " <> rendered installed <> " $out/" <> shellQuote (storeNameify $ T.pack $ prettyShow unitId)
+                <> [ "ln -s " <> rendered installed <> " $out/" <> shellQuote (unitText unitId)
                    | (unitId, installed) <- installedUnits
                    ]
           ]
@@ -188,3 +215,28 @@ configureArguments setupCabalVersion plan shared unit =
           , setupVerbosity = mempty
           }
       }
+
+unitText :: UnitId -> Text
+unitText = storeNameify . T.pack . prettyShow
+
+-- | The fields of a library unit's package database entry that the
+-- plan states. The unit plan derivation adds the modules.
+registrationFields :: ElaboratedConfiguredPackage -> Text
+registrationFields unit = T.unlines $
+  [ "name: " <> T.pack (prettyShow (MungedPackageName (packageName unit) libraryName))
+  , "version: " <> T.pack (prettyShow (packageVersion unit))
+  , "visibility: public"
+  , "id: " <> T.pack (prettyShow (elabUnitId unit))
+  , "key: " <> T.pack (prettyShow (elabUnitId unit))
+  , "depends: " <> T.unwords [T.pack (prettyShow (confInstId dependency)) | (dependency, _) <- elabLibDependencies unit]
+  ]
+    <> case libraryName of
+      LMainLibName -> []
+      LSubLibName name ->
+        [ "package-name: " <> T.pack (prettyShow (packageName unit))
+        , "lib-name: " <> T.pack (prettyShow name)
+        ]
+  where
+    libraryName = case elabPkgOrComp unit of
+      ElabComponent component | Just (CLibName name) <- compComponentName component -> name
+      _ -> LMainLibName
