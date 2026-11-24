@@ -28,6 +28,7 @@ nix daemon \
   --store "$store_root" \
   --extra-experimental-features "$features" \
   --extra-system-features builder-rpc-v0 \
+  --max-jobs 16 \
   --substituters 'daemon?trusted=1 https://cache.nixos.org' \
   &
 daemon_process=$!

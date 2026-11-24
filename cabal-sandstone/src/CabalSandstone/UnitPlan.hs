@@ -36,7 +36,7 @@ import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 import System.Directory
 import System.Environment (getEnv)
 import System.Exit (ExitCode)
-import System.FilePath (normalise, takeDirectory, takeFileName, (</>))
+import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.Nix.Derivation
 import System.Nix.Placeholder
 import System.Nix.StorePath
@@ -136,6 +136,7 @@ unitPlanBuilder = do
       shimDirectory = buildTop </> "ghc-shim"
       shim = shimDirectory </> "ghc"
       configuredTree = buildTop </> "configured-dist"
+      extraFilesTree = buildTop </> "extra-files"
       packageDbOf dependency = dependencyDirectory (dependencyName dependency) <> "/package.conf.d"
       -- The plan's and the install derivation's Setup configure get the
       -- same arguments, so they compute the same @ghc@ flags.
@@ -211,7 +212,9 @@ unitPlanBuilder = do
       Success parsed -> pure parsed
 
     let moduleNames = dottedName . (\(module', _, _) -> module') . lookupVertex <$> vertices graph
-    extraFiles <- packageExtraFiles work
+    statedFiles <- packageExtraFiles work
+    includedFiles <- includeDirectoryFiles flags
+    let extraFiles = List.nub (statedFiles <> includedFiles)
     pure (graph, lookupVertex, filter (`notElem` moduleNames) flags, sourceFiles, outputDirectory, extraFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
@@ -267,9 +270,17 @@ unitPlanBuilder = do
       removePathForcibly (configuredTree </> "cache")
     configuredTreePath <- insert configuredTree "configured-dist"
 
-    extraFileEntries <- for extraFiles $ \relative -> do
-      inserted <- insert (work </> relative) (storeNameify $ T.pack $ takeFileName relative)
-      pure $ WorkingDirectoryEntry (T.pack relative) (opaque inserted)
+    -- One directory with all of them, so that a compile derivation
+    -- copies them with one command. A package can state thousands.
+    extraFileEntries <-
+      if null extraFiles
+        then pure []
+        else do
+          liftIO $ forM_ extraFiles $ \relative -> do
+            createDirectoryIfMissing True (takeDirectory (extraFilesTree </> relative))
+            copyFile (work </> relative) (extraFilesTree </> relative)
+          inserted <- insert extraFilesTree "extra-files"
+          pure [WorkingDirectoryEntry "." (opaque inserted)]
 
     dependencyPackageDbs <- for dependencies $ \dependency -> do
       registration <- either fail pure $ parseStorePath (dependencyRegistrationPath dependency)
@@ -406,6 +417,34 @@ unitPlanBuilder = do
 
   installDrv <- either (fail . show) pure installDerivationOrError
   T.putStrLn $ "unit plan: " <> renderStorePath installDrv
+
+-- | The files in the package's include directories that are not
+-- Haskell sources, such as the headers that a module includes with
+-- CPP. The current directory is the package's.
+includeDirectoryFiles :: [Text] -> IO [FilePath]
+includeDirectoryFiles flags = fmap concat $ for includeDirectories $ \directory -> do
+  exists <- doesDirectoryExist directory
+  if exists then filter (not . isHaskellSource) <$> filesBelow directory else pure []
+  where
+    includeDirectories =
+      [ directory
+      | flag <- flags
+      , Just directory <- [T.unpack <$> T.stripPrefix "-I" flag]
+      , not (null directory)
+      , not ("/" `List.isPrefixOf` directory)
+      , not ("dist" `List.isPrefixOf` directory)
+      ]
+    isHaskellSource file = takeExtension file `elem` [".hs", ".lhs", ".hsc", ".chs", ".x", ".y", ".hs-boot", ".lhs-boot", ".hsig"]
+    filesBelow directory = do
+      entries <- listDirectory directory
+      fmap concat $ for entries $ \entry -> do
+        let path = normalise (directory </> entry)
+        isDirectory <- doesDirectoryExist path
+        if isDirectory
+          then if entry `elem` ["dist", "dist-newstyle", "sandstone-dependencies"] || "." `List.isPrefixOf` entry
+            then pure []
+            else filesBelow path
+          else pure [path]
 
 dottedName :: Module -> Text
 dottedName = T.intercalate "." . NEL.toList . moduleName
