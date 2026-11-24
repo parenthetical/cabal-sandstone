@@ -36,7 +36,7 @@ import Distribution.Simple.Command (commandShowOptions)
 import Distribution.Simple.PackageIndex (lookupPackageName)
 import Distribution.Simple.Program.Db (defaultProgramDb)
 import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), configureCommand)
-import Distribution.Types.UnitId (UnitId)
+import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
 import System.Environment (getEnv)
@@ -55,7 +55,7 @@ import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
-import CabalSandstone.UnitPlan (DependencyUnit (..), unitPlanEnvironment)
+import CabalSandstone.UnitPlan (DependencyUnit (..), SetupDependencies (..), unitPlanEnvironment)
 
 -- | The source directory in the store of each package of the project,
 -- by the package's directory relative to the project root, as the
@@ -181,6 +181,17 @@ projectBuilder = do
             -- to wait for them.
             buildToolDerivations <- traverse unitPlanDerivation
               (filter (`Map.member` configuredUnits) (elabOrderExeDependencies unit))
+            -- The packages of a custom Setup.hs's setup-depends, and what
+            -- they depend on, are installed before it is compiled.
+            let setupUnitIds = [newSimpleUnitId (confInstId dependency) | (dependency, _) <- elabSetupDependencies unit]
+                setupUnits = List.nub
+                  [ needed
+                  | direct <- filter (`Map.member` configuredUnits) setupUnitIds
+                  , needed <- direct : dependencyClosure direct
+                  , Just neededUnit <- [Map.lookup needed configuredUnits]
+                  , elabRequiresRegistration neededUnit
+                  ]
+            setupDerivations <- traverse unitPlanDerivation setupUnits
             (source, sourceDirectory) <- lift $ sourceOf unit
             let unitName = unitText unitId
                 planOutput outputName derivation = builtOutput outputName (opaque derivation)
@@ -195,6 +206,7 @@ projectBuilder = do
                   ]
                 isLibrary = elabRequiresRegistration unit
                 installedBuildTools = map (built . built . opaque) buildToolDerivations
+                installedSetupPackages = map (built . built . opaque) setupDerivations
             Right derivation <- lift $ insertDerivation remoteStoreOps $
               builderDerivation program tools (unitName <> ".drv")
                 (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
@@ -205,6 +217,7 @@ projectBuilder = do
                       | dependency <- dependencyDerivations
                       ]
                     <> installedBuildTools
+                    <> installedSetupPackages
                 )
                 (unitPlanEnvironment
                   (renderStorePath ghc)
@@ -212,6 +225,10 @@ projectBuilder = do
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
                   dependencies
                   (map rendered installedBuildTools)
+                  SetupDependencies
+                    { setupPackageIds = map unitText setupUnitIds
+                    , setupInstalledPackages = map rendered installedSetupPackages
+                    }
                   (if isLibrary then Just (registrationFields unit) else Nothing))
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath derivation
             modify $ Map.insert unitId derivation
@@ -254,7 +271,7 @@ projectBuilder = do
 -- The package databases, the install directories and the build
 -- directory are left out: the unit plan derivation chooses them.
 configureArguments :: Version -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> [String]
-configureArguments setupCabalVersion plan shared unit =
+configureArguments compilerCabalVersion plan shared unit =
   commandShowOptions (configureCommand defaultProgramDb) (filterConfigureFlags withoutPaths setupCabalVersion)
     <> setupHsConfigureArgs unit
   where
@@ -265,6 +282,11 @@ configureArguments setupCabalVersion plan shared unit =
         (ReadyPackage unit)
         shared
         (setupHsCommonFlags builderVerbosity Nothing (makeSymbolicPath "dist") [] False)
+    -- A Setup.hs with setup-depends is compiled against the Cabal library
+    -- that the plan chose for it, the others against the compiler's.
+    setupCabalVersion = case elabSetupScriptStyle unit of
+      SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion unit)
+      _ -> compilerCabalVersion
     withoutPaths = planFlags
       { configPackageDBs = []
       , configInstallDirs = mempty

@@ -9,6 +9,7 @@ module CabalSandstone.UnitPlan
   ( unitPlanBuilder
   , unitPlanEnvironment
   , DependencyUnit (..)
+  , SetupDependencies (..)
   ) where
 
 import Control.Monad (forM_, unless)
@@ -77,11 +78,12 @@ unitPlanEnvironment
   -> [Text]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
+  -> SetupDependencies
   -> Maybe Text
   -- ^ For a library: the fields of its package database entry that the
   -- plan states, which are all but its modules.
   -> [(Text, Text)]
-unitPlanEnvironment ghc source configureArguments dependencies buildTools registrationFields =
+unitPlanEnvironment ghc source configureArguments dependencies buildTools setupDependencies registrationFields =
   [ ("ghc", ghc)
   , ("source", source)
   , ("configureArguments", argumentLines configureArguments)
@@ -97,8 +99,20 @@ unitPlanEnvironment ghc source configureArguments dependencies buildTools regist
         ]
     )
   , ("buildTools", argumentLines buildTools)
+  , ("setupPackageIds", argumentLines (setupPackageIds setupDependencies))
+  , ("setupPackageDbs", argumentLines (setupInstalledPackages setupDependencies))
   , ("registrationFields", maybe "" id registrationFields)
   ]
+
+-- | What a package's own @Setup.hs@ is compiled against, when it states
+-- that with @setup-depends@.
+data SetupDependencies = SetupDependencies
+  { setupPackageIds :: [Text]
+  -- ^ The unit ids of the packages that @Setup.hs@ imports from.
+  , setupInstalledPackages :: [Text]
+  -- ^ The store paths of the installed packages among those and the
+  -- packages that they depend on, which are not the compiler's.
+  }
 
 parseDependencyUnit :: Text -> Either String DependencyUnit
 parseDependencyUnit line = case T.splitOn "\t" line of
@@ -128,6 +142,8 @@ unitPlanBuilder = do
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   registrationFields <- T.pack <$> getEnv "registrationFields"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
+  setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
+  setupInstalled <- fromArgumentLines . T.pack <$> getEnv "setupPackageDbs"
   let isRegistered = not (T.null registrationFields)
 
   dependencyMaps <- fmap Map.fromList $ for dependencies $ \dependency -> do
@@ -199,8 +215,17 @@ unitPlanBuilder = do
     hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
     unless hasSetup $ writeFile "Setup.hs" defaultSetupScript
     setupSource <- (\isLiterate -> if isLiterate then "Setup.lhs" else "Setup.hs") <$> doesFileExist "Setup.lhs"
-    callProcess (ghcBin </> "ghc")
+    -- A Setup.hs with setup-depends sees those packages only, as it
+    -- does when cabal compiles it.
+    let setupPackageArguments
+          | null setupPackageIdArguments = []
+          | otherwise =
+              ["-hide-all-packages"]
+                <> concat [["-package-db", T.unpack installed </> "package.conf.d"] | installed <- setupInstalled]
+                <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
+    callProcess (ghcBin </> "ghc") $
       ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
+        <> setupPackageArguments
 
     -- The plan's arguments name the compiler too, and the last one
     -- counts.

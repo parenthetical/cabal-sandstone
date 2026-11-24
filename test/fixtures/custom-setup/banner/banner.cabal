@@ -1,0 +1,10 @@
+cabal-version: 3.0
+name:          banner
+version:       0.1
+build-type:    Simple
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  Banner
+  build-depends:    base
+  default-language: Haskell2010
