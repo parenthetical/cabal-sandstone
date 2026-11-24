@@ -1,0 +1,9 @@
+[submodule "sandstone"]
+	path = sandstone
+	url = https://github.com/obsidiansystems/sandstone
+[submodule "cabal"]
+	path = cabal
+	url = https://github.com/haskell/cabal
+[submodule "hnix-store"]
+	path = hnix-store
+	url = https://github.com/haskell-nix/hnix-store

@@ -1,0 +1,48 @@
+cabal-version:      3.0
+name:               cabal-sandstone
+version:            0.1.0.0
+synopsis:           Build a Cabal project as per-module Nix derivations (the `cabal sandstone` external command)
+license:            BSD-3-Clause
+build-type:         Simple
+
+common common
+  ghc-options:        -Wall
+  default-language:   GHC2021
+  default-extensions:
+    LambdaCase
+    OverloadedStrings
+
+library
+  import:           common
+  hs-source-dirs:   src
+  exposed-modules:
+    CabalSandstone.Build
+    CabalSandstone.GhcArguments
+    CabalSandstone.PackagePlan
+    CabalSandstone.Tools
+  build-depends:
+    , base
+    , bytestring
+    , Cabal
+    , Cabal-syntax
+    , containers
+    , dependent-sum
+    , directory
+    , filepath
+    , hnix-store-core
+    , hnix-store-remote
+    , process
+    , sandstone
+    , some
+    , temporary
+    , text
+    , validation
+    , vector
+
+executable cabal-sandstone
+  import:           common
+  main-is:          Main.hs
+  hs-source-dirs:   app
+  build-depends:
+    , base
+    , cabal-sandstone
