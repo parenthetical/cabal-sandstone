@@ -1,0 +1,10 @@
+cabal-version: 3.0
+name:          generator
+version:       0.1
+build-type:    Simple
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  Generator
+  build-depends:    base, template-haskell
+  default-language: Haskell2010

@@ -215,7 +215,10 @@ unitPlanBuilder = do
     statedFiles <- packageExtraFiles work
     includedFiles <- includeDirectoryFiles flags
     let extraFiles = List.nub (statedFiles <> includedFiles)
-    pure (graph, lookupVertex, filter (`notElem` moduleNames) flags, sourceFiles, outputDirectory, extraFiles, packageImports)
+    -- Cabal names an executable's main module by its source file.
+    let sourceFileArguments = map T.pack (Map.elems sourceFiles)
+        isTarget flag = flag `elem` moduleNames || flag `elem` sourceFileArguments
+    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, outputDirectory, extraFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
       sourcePathOf module' = Map.findWithDefault
@@ -254,6 +257,17 @@ unitPlanBuilder = do
         | interface <- Set.toList (Map.findWithDefault Set.empty module' dependencyInterfaces)
         ]
 
+  let unitHasSplices = any (`elem` moduleFlags) ["-XTemplateHaskell", "-XQuasiQuotes"]
+  modulesWithSplices <- fmap (Set.fromList . concat) $ for (map moduleOf (vertices graph)) $ \module' -> do
+    source <- T.decodeUtf8Lenient <$> BS.readFile (work </> sourcePathOf module')
+    pure [module' | unitHasSplices || sourceEnablesSplices source]
+
+  -- A dynamically linked ghc loads dynamic objects for splices, and
+  -- Cabal doesn't build them for executables.
+  let dynamicObjectFlags
+        | Set.null modulesWithSplices || any (`elem` moduleFlags) ["-dynamic-too", "-dynamic"] = []
+        | otherwise = ["-dynamic-too", "-dynosuf", "dyn_o", "-dynhisuf", "dyn_hi"]
+
   socketPath <- builderSocketPath
   installDerivationOrError <- runBuilderRpc socketPath $ do
     let insert path name = do
@@ -280,11 +294,29 @@ unitPlanBuilder = do
             createDirectoryIfMissing True (takeDirectory (extraFilesTree </> relative))
             copyFile (work </> relative) (extraFilesTree </> relative)
           inserted <- insert extraFilesTree "extra-files"
-          pure [WorkingDirectoryEntry "." (opaque inserted)]
+          pure [WorkingDirectoryEntry "." (opaque inserted) ""]
 
-    dependencyPackageDbs <- for dependencies $ \dependency -> do
+    stubPackageDbs <- for dependencies $ \dependency -> do
       registration <- either fail pure $ parseStorePath (dependencyRegistrationPath dependency)
-      pure $ WorkingDirectoryEntry (packageDbOf dependency) (opaque registration)
+      pure $ WorkingDirectoryEntry (packageDbOf dependency) (opaque registration) ""
+    let installedOf = built . builtDerivation . dependencyPlan
+        installedPackageDbEntries =
+          [ WorkingDirectoryEntry (packageDbOf dependency) (installedOf dependency) "package.conf.d"
+          | dependency <- dependencies
+          ]
+        -- A splice runs code from its imports, so it needs installed
+        -- dependencies, not just interfaces.
+        moduleInputsOf module'
+          | module' `Set.member` modulesWithSplices = ModuleInputs
+              { externalInterfaces = []
+              , moduleEntries = installedPackageDbEntries
+              , runsImportedCode = True
+              }
+          | otherwise = ModuleInputs
+              { externalInterfaces = externalInterfacesOf module'
+              , moduleEntries = stubPackageDbs
+              , runsImportedCode = False
+              }
 
     interfaceNormalizer <- writeInterfaceNormalizerDerivation storeDir remoteStoreOps
       (opaque ghc) (opaque (bash tools)) (opaque (coreutils tools)) platform
@@ -295,24 +327,23 @@ unitPlanBuilder = do
           , coreutilsPath = opaque (coreutils tools)
           , lndirPath = opaque (lndir tools)
           , buildPlatform = platform
-          , ghcFlags = moduleFlags
+          , ghcFlags = moduleFlags <> dynamicObjectFlags
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
           , flagInputs = []
           , workingDirectoryEntries =
-              [WorkingDirectoryEntry "dist" (opaque configuredTreePath)]
+              [WorkingDirectoryEntry "dist" (opaque configuredTreePath) ""]
                 <> extraFileEntries
-                <> dependencyPackageDbs
           , interfaceNormalizer = builtDerivation interfaceNormalizer
           }
 
-    moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf externalInterfacesOf graph lookupVertex
+    moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf moduleInputsOf graph lookupVertex
     moduleTree <- writeModuleTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-modules") moduleDrvs
     setup <- insert setupExecutable "Setup"
 
     -- The installed dependencies, for linking and for the files that
     -- the unit installs.
-    let installedDependencies = map (built . builtDerivation . dependencyPlan) dependencies
+    let installedDependencies = map installedOf dependencies
         installedPackageDbs = map (\installed -> rendered installed <> "/package.conf.d") installedDependencies
         ghcText = renderStorePath ghc
         setupText = renderStorePath setup
@@ -445,6 +476,15 @@ includeDirectoryFiles flags = fmap concat $ for includeDirectories $ \directory 
             then pure []
             else filesBelow path
           else pure [path]
+
+-- | Whether a module's @LANGUAGE@ pragmas turn on an extension with
+-- splices. @TemplateHaskellQuotes@ has quotes only.
+sourceEnablesSplices :: Text -> Bool
+sourceEnablesSplices source = any enables (filter ("LANGUAGE" `T.isInfixOf`) (T.lines source))
+  where
+    enables line =
+      let withoutQuotesOnly = T.replace "TemplateHaskellQuotes" "" line
+      in "TemplateHaskell" `T.isInfixOf` withoutQuotesOnly || "QuasiQuotes" `T.isInfixOf` line
 
 dottedName :: Module -> Text
 dottedName = T.intercalate "." . NEL.toList . moduleName

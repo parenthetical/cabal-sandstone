@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          consumer
+version:       0.1
+build-type:    Simple
+
+executable consumer
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  other-modules:    Doubling
+  build-depends:    base, generator, template-haskell
+  default-language: Haskell2010
