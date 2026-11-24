@@ -52,6 +52,7 @@ import Sandstone.WriteDerivation (StoreOperations (..), bad, out, outputsFromLis
 import CabalSandstone.Derivations
 import CabalSandstone.GhcArguments
 import CabalSandstone.ModuleMap
+import CabalSandstone.SystemDependencies
 import CabalSandstone.Tools
 
 -- | A library unit that the unit depends on, directly or not.
@@ -78,12 +79,14 @@ unitPlanEnvironment
   -> [Text]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
+  -> [Text]
+  -- ^ The store paths of the project's system dependencies.
   -> SetupDependencies
   -> Maybe Text
   -- ^ For a library: the fields of its package database entry that the
   -- plan states, which are all but its modules.
   -> [(Text, Text)]
-unitPlanEnvironment ghc source configureArguments dependencies buildTools setupDependencies registrationFields =
+unitPlanEnvironment ghc source configureArguments dependencies buildTools systemDependencies setupDependencies registrationFields =
   [ ("ghc", ghc)
   , ("source", source)
   , ("configureArguments", argumentLines configureArguments)
@@ -99,6 +102,7 @@ unitPlanEnvironment ghc source configureArguments dependencies buildTools setupD
         ]
     )
   , ("buildTools", argumentLines buildTools)
+  , ("systemDependencies", argumentLines systemDependencies)
   , ("setupPackageIds", argumentLines (setupPackageIds setupDependencies))
   , ("setupPackageDbs", argumentLines (setupInstalledPackages setupDependencies))
   , ("registrationFields", maybe "" id registrationFields)
@@ -142,6 +146,7 @@ unitPlanBuilder = do
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   registrationFields <- T.pack <$> getEnv "registrationFields"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
+  systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
   setupInstalled <- fromArgumentLines . T.pack <$> getEnv "setupPackageDbs"
   let isRegistered = not (T.null registrationFields)
@@ -178,9 +183,12 @@ unitPlanBuilder = do
 
   -- Setup runs preprocessors, and ghc runs the programs that a module
   -- names with -pgmF.
-  let searchPath = T.intercalate ":" $ map (<> "/bin") $
-        renderStorePath (coreutils tools) : map renderStorePath buildTools
+  let programInputs = buildTools <> systemDependencies
+      searchPath = T.intercalate ":" $ map (<> "/bin") $
+        renderStorePath (coreutils tools) : map renderStorePath programInputs
+      systemVariables = searchPathVariables (map renderStorePath systemDependencies)
   setEnv "PATH" (T.unpack searchPath)
+  forM_ systemVariables $ \(variable, value) -> setEnv (T.unpack variable) (T.unpack value)
 
   -- A dependency is not built yet. Its entry in a package database
   -- lets Cabal configure against it, and an empty file for each of its
@@ -374,8 +382,10 @@ unitPlanBuilder = do
           , ghcFlags = moduleFlags <> dynamicObjectFlags
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
-          , flagInputs = []
-          , toolPaths = map opaque buildTools
+          -- Cabal turns what pkg-config reports into flags with the
+          -- libraries' include directories.
+          , flagInputs = map opaque systemDependencies
+          , toolPaths = map opaque programInputs
           , workingDirectoryEntries =
               [WorkingDirectoryEntry "dist" (opaque configuredTreePath) ""]
                 <> extraFileEntries
@@ -405,7 +415,7 @@ unitPlanBuilder = do
           , builtDerivation moduleTree
           ]
           <> installedDependencies
-          <> map opaque buildTools
+          <> map opaque programInputs
       , platform = platform
       , builder = renderStorePath (bash tools) <> "/bin/bash"
       , args = V.fromList
@@ -442,13 +452,14 @@ unitPlanBuilder = do
                ]
             <> [ghcText <> "/bin/ghc-pkg recache --package-db=$out/package.conf.d" | isRegistered]
           ]
-      , env = Map.fromList
+      , env = Map.fromList $
           [ ("out", renderPlaceholder $ createPlaceholder out)
           , ("PATH", searchPath <> ":" <> renderStorePath (sed tools) <> "/bin")
           , ("LANG", "C.UTF-8")
           -- sed replaces bytes in binary files too.
           , ("LC_ALL", "C")
           ]
+            <> systemVariables
       }
     registerOutput installDrv out
 

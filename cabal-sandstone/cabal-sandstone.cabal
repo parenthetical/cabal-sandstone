@@ -26,6 +26,7 @@ library
     CabalSandstone.PackageSource
     CabalSandstone.Project
     CabalSandstone.ProjectPlan
+    CabalSandstone.SystemDependencies
     CabalSandstone.Tools
     CabalSandstone.UnitPlan
   build-depends:

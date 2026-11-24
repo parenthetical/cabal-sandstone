@@ -80,6 +80,7 @@ projectBuilder = do
   projectRoot <- getEnv "projectDescription"
   packageSources <- either fail pure . parsePackageSources . T.pack =<< getEnv "packageSources"
   ghc <- either fail pure . parseStorePath . T.pack =<< getEnv "ghc"
+  systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   tools <- toolsFromEnvironment id
   program <- builderProgramFromExecutable
   scratchDirectory <- getEnv "NIX_BUILD_TOP"
@@ -212,6 +213,7 @@ projectBuilder = do
                 (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
                 ["builder", "unit-plan"]
                 ( [opaque ghc, source]
+                    <> map opaque systemDependencies
                     <> concat
                       [ [planOutput registrationOutput dependency, planOutput modulesOutput dependency]
                       | dependency <- dependencyDerivations
@@ -225,6 +227,7 @@ projectBuilder = do
                   (map T.pack $ configureArguments setupCabalVersion installPlan sharedConfig unit)
                   dependencies
                   (map rendered installedBuildTools)
+                  (map renderStorePath systemDependencies)
                   SetupDependencies
                     { setupPackageIds = map unitText setupUnitIds
                     , setupInstalledPackages = map rendered installedSetupPackages

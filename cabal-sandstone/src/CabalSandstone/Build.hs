@@ -35,6 +35,7 @@ data BuildOptions = BuildOptions
   , nixStore :: Maybe String
   , packageIndexPath :: Maybe Text
   , lockFilePath :: Maybe FilePath
+  , systemDependencyPaths :: [Text]
   , outLink :: Maybe FilePath
   , projectDirectory :: FilePath
   }
@@ -46,6 +47,7 @@ defaultBuildOptions = BuildOptions
   , nixStore = Nothing
   , packageIndexPath = Nothing
   , lockFilePath = Nothing
+  , systemDependencyPaths = []
   , outLink = Just "result"
   , projectDirectory = "."
   }
@@ -59,6 +61,9 @@ usage = unlines
   , "                         an all-cabal-hashes archive, for dependencies from Hackage"
   , "  --lock-file PATH       the hashes of the project's source-repository-packages"
   , "                         (default: cabal-sandstone.lock.json in the project directory)"
+  , "  --system-dependency DERIVING_PATH"
+  , "                         a C library or a program that packages need, such as"
+  , "                         pkg-config; can be given more than once"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
@@ -73,6 +78,8 @@ parseBuildOptions = go defaultBuildOptions
       "--ghc" : value : rest -> go options{ghcDerivingPath = Just (T.pack value)} rest
       "--package-index" : value : rest -> go options{packageIndexPath = Just (T.pack value)} rest
       "--lock-file" : value : rest -> go options{lockFilePath = Just value} rest
+      "--system-dependency" : value : rest ->
+        go options{systemDependencyPaths = systemDependencyPaths options <> [T.pack value]} rest
       "--daemon-socket" : value : rest -> go options{daemonSocket = value} rest
       "--store" : value : rest -> go options{nixStore = Just value} rest
       "--out-link" : value : rest -> go options{outLink = Just value} rest
@@ -123,6 +130,7 @@ buildCommand arguments = do
     Nothing -> hPutStrLn stderr usage >> exitFailure
     Just text -> either fail pure $ parseDerivingPath text
   allCabalHashes <- traverse (either fail pure . parseDerivingPath) (packageIndexPath options)
+  systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
   tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
   program <- builderProgramFromExecutable
 
@@ -170,8 +178,10 @@ buildCommand arguments = do
 
       compilerDescription <- insertBuilder $
         builderDerivation program tools "compiler-description" ValueOutput ["builder", "compiler-description"]
-          [ghc]
-          [("ghc", rendered ghc)]
+          (ghc : systemDependencies)
+          [ ("ghc", rendered ghc)
+          , ("systemDependencies", argumentLines (map rendered systemDependencies))
+          ]
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
       packageIndex <- for allCabalHashes $ \archive ->
@@ -198,12 +208,13 @@ buildCommand arguments = do
 
       insertBuilder $
         builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
-          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources <> map snd repositories)
+          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources <> map snd repositories <> systemDependencies)
           [ ("plan", rendered planOutput)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
           , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
+          , ("systemDependencies", argumentLines (map rendered systemDependencies))
           ]
     either (fail . show) pure added
 

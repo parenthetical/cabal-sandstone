@@ -107,7 +107,7 @@ projectPlanBuilder = do
         (platform description)
         (installedPackages description)
         (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
-        Nothing
+        (pkgConfigDb description)
         projectConfig
         localPackages
 
@@ -124,7 +124,7 @@ projectPlanBuilder = do
         (compiler description)
         (platform description)
         (programDb description)
-        Nothing
+        (pkgConfigDb description)
         (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan

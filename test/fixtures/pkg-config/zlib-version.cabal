@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          zlib-version
+version:       0.1
+build-type:    Simple
+
+executable zlib-version
+  hs-source-dirs:    app
+  main-is:           Main.hs
+  build-depends:     base
+  pkgconfig-depends: zlib
+  default-language:  Haskell2010

@@ -17,7 +17,14 @@ import Distribution.Simple.Program.Db (ProgramDb, configureAllKnownPrograms, def
 import Distribution.Simple.Program.Builtin (builtinPrograms)
 import Distribution.System (Platform)
 import Distribution.Verbosity (Verbosity, defaultVerbosityHandles, mkVerbosity, normal)
-import System.Environment (getEnv)
+import Data.Foldable (for_)
+import Data.List qualified as List
+import Data.Text qualified as T
+import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb, readPkgConfigDb)
+import System.Environment (getEnv, setEnv)
+
+import CabalSandstone.Derivations (fromArgumentLines)
+import CabalSandstone.SystemDependencies
 import System.FilePath ((</>))
 
 data CompilerDescription = CompilerDescription
@@ -26,6 +33,9 @@ data CompilerDescription = CompilerDescription
   , programDb :: ProgramDb
   , installedPackages :: InstalledPackageIndex
   -- ^ The packages of the compiler's global package database.
+  , pkgConfigDb :: Maybe PkgConfigDb
+  -- ^ What @pkg-config@ reports for the project's system dependencies,
+  -- when @pkg-config@ is one of them.
   }
 
 builderVerbosity :: Verbosity
@@ -35,6 +45,11 @@ compilerDescriptionBuilder :: IO ()
 compilerDescriptionBuilder = do
   ghc <- getEnv "ghc"
   outputPath <- getEnv "out"
+  systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
+  searchPath <- getEnv "PATH"
+  setEnv "PATH" $ List.intercalate ":" (searchPath : map T.unpack (programDirectories systemDependencies))
+  for_ (searchPathVariables systemDependencies) $ \(variable, value) ->
+    setEnv (T.unpack variable) (T.unpack value)
   (configuredCompiler, configuredPlatform, compilerProgramDb) <-
     configCompilerEx
       (Just GHC)
@@ -44,16 +59,18 @@ compilerDescriptionBuilder = do
       builderVerbosity
   configuredProgramDb <- configureAllKnownPrograms builderVerbosity compilerProgramDb
   globalPackages <- getInstalledPackages builderVerbosity configuredCompiler [GlobalPackageDB] configuredProgramDb
+  systemPackages <- readPkgConfigDb builderVerbosity configuredProgramDb
   LBS.writeFile outputPath $
-    Binary.encode (configuredCompiler, configuredPlatform, configuredProgramDb, globalPackages)
+    Binary.encode (configuredCompiler, configuredPlatform, configuredProgramDb, globalPackages, systemPackages)
 
 readCompilerDescription :: FilePath -> IO CompilerDescription
 readCompilerDescription path = do
-  (storedCompiler, storedPlatform, storedProgramDb, globalPackages) <- Binary.decode <$> LBS.readFile path
+  (storedCompiler, storedPlatform, storedProgramDb, globalPackages, systemPackages) <- Binary.decode <$> LBS.readFile path
   pure CompilerDescription
     { compiler = storedCompiler
     , platform = storedPlatform
     -- The stored database has the configured programs only.
     , programDb = restoreProgramDb builtinPrograms storedProgramDb
     , installedPackages = globalPackages
+    , pkgConfigDb = systemPackages
     }
