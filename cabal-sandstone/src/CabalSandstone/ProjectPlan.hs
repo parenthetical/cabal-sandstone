@@ -1,0 +1,109 @@
+-- | The builder of the planning derivation. It runs cabal's solver and
+-- plan elaboration on values only: the compiler description, the
+-- project's @cabal.project@ and @.cabal@ files, and the package index.
+module CabalSandstone.ProjectPlan
+  ( projectPlanBuilder
+  , ProjectPlan (..)
+  , readProjectPlan
+  ) where
+
+import Data.Binary qualified as Binary
+import Data.ByteString.Lazy qualified as LBS
+import Data.Map qualified as Map
+import Distribution.Client.DistDirLayout (ProjectRoot (ProjectRootImplicit), defaultDistDirLayout, defaultStoreDirLayout)
+import Distribution.Client.HttpUtils (configureTransport)
+import Distribution.Client.ProjectConfig
+import Distribution.Client.ProjectConfig.Legacy (instantiateProjectConfigSkeletonWithCompiler)
+import Distribution.Client.ProjectConfig.Types (defaultProjectFileParser)
+import Distribution.Client.ProjectPlanning (ElaboratedInstallPlan, ElaboratedSharedConfig, elaborateProjectPlan, solveProjectPlan)
+import Distribution.Client.RebuildMonad (runRebuild)
+import Distribution.Client.Types.SourcePackageDb (SourcePackageDb (..))
+import Distribution.Simple.Compiler (compilerFlavor, compilerInfo)
+import Distribution.Simple.InstallDirs (defaultInstallDirs)
+import Distribution.Simple.Utils (debugNoWrap)
+import Distribution.Solver.Types.Progress (foldProgress)
+import Distribution.System (Platform (..))
+import Distribution.Utils.LogProgress (runLogProgress)
+import System.Environment (getEnv, setEnv)
+import System.FilePath ((</>))
+
+import CabalSandstone.CompilerDescription
+
+data ProjectPlan = ProjectPlan
+  { installPlan :: ElaboratedInstallPlan
+  , sharedConfig :: ElaboratedSharedConfig
+  }
+
+readProjectPlan :: FilePath -> IO ProjectPlan
+readProjectPlan path = uncurry ProjectPlan . Binary.decode <$> LBS.readFile path
+
+projectPlanBuilder :: IO ()
+projectPlanBuilder = do
+  description <- readCompilerDescription =<< getEnv "compilerDescription"
+  projectRoot <- getEnv "projectDescription"
+  outputPath <- getEnv "out"
+  buildTop <- getEnv "NIX_BUILD_TOP"
+  -- cabal reads its global configuration from the home directory, and
+  -- writes a default one when there is none.
+  setEnv "HOME" buildTop
+
+  let verbosity = builderVerbosity
+      distDirLayout = defaultDistDirLayout (ProjectRootImplicit projectRoot) (Just (buildTop </> "dist-newstyle")) Nothing
+      Platform architecture operatingSystem = platform description
+
+  httpTransport <- configureTransport verbosity [] Nothing
+  skeleton <- runRebuild projectRoot $
+    readProjectConfig verbosity defaultProjectFileParser httpTransport mempty mempty distDirLayout
+  let projectConfig =
+        instantiateProjectConfigSkeletonWithCompiler
+          operatingSystem
+          architecture
+          (compilerInfo (compiler description))
+          mempty
+          skeleton
+
+  localPackages <- runRebuild projectRoot $ do
+    locations <- findProjectPackages distDirLayout projectConfig
+    fetchAndReadSourcePackages
+      verbosity
+      distDirLayout
+      (Just (compiler description))
+      (projectConfigShared projectConfig)
+      (projectConfigBuildOnly projectConfig)
+      locations
+
+  solverPlan <-
+    foldProgress
+      (\message rest -> debugNoWrap verbosity message >> rest)
+      (\failure -> fail $ "cabal could not resolve the project's dependencies:\n" <> failure)
+      pure
+      $ solveProjectPlan
+        verbosity
+        (compiler description)
+        (platform description)
+        (installedPackages description)
+        SourcePackageDb{packageIndex = mempty, packagePreferences = mempty}
+        Nothing
+        projectConfig
+        localPackages
+
+  installDirTemplates <- defaultInstallDirs (compilerFlavor (compiler description)) True False
+  (elaboratedPlan, elaboratedShared) <-
+    runLogProgress verbosity $
+      elaborateProjectPlan
+        verbosity
+        distDirLayout
+        -- The derivations that build the plan's units choose their own
+        -- install directories.
+        (defaultStoreDirLayout "/cabal-store-of-the-plan")
+        installDirTemplates
+        (compiler description)
+        (platform description)
+        (programDb description)
+        Nothing
+        Map.empty
+        projectConfig
+        solverPlan
+        localPackages
+
+  LBS.writeFile outputPath $ Binary.encode (elaboratedPlan, elaboratedShared)

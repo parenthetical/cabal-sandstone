@@ -20,27 +20,42 @@ rec {
   # packages, which are not built here.
   cabalForkPackages = self:
     let
-      forkPackage = name: arguments:
-        with pkgs.haskell.lib;
-        doJailbreak (dontHaddock (dontCheck (self.callCabal2nix name (./cabal + "/${name}") arguments)));
+      # Each package gets the fork's packages that it takes as arguments.
+      forkPackage = name:
+        let
+          expression = import "${self.haskellSrc2nix { inherit name; src = ./cabal + "/${name}"; }}/default.nix";
+        in
+          with pkgs.haskell.lib;
+          doJailbreak (dontHaddock (dontCheck
+            (self.callPackage expression
+              (builtins.intersectAttrs (builtins.functionArgs expression) (forkPackages // testOnly)))));
       testOnly = {
         Cabal-described = null;
         Cabal-QuickCheck = null;
         Cabal-tree-diff = null;
         Cabal-tests = null;
       };
-    in rec {
-      Cabal-syntax = forkPackage "Cabal-syntax" {};
-      Cabal = forkPackage "Cabal" { inherit Cabal-syntax; };
-      Cabal-hooks = forkPackage "Cabal-hooks" { inherit Cabal Cabal-syntax; };
-      hooks-exe = forkPackage "hooks-exe" { inherit Cabal Cabal-syntax Cabal-hooks; };
-      hackage-security = pkgs.haskell.lib.dontCheck
-        (self.hackage-security.override { inherit Cabal Cabal-syntax; });
-      cabal-install-solver = forkPackage "cabal-install-solver"
-        { inherit Cabal Cabal-syntax; };
-      cabal-install = forkPackage "cabal-install"
-        ({ inherit Cabal Cabal-syntax cabal-install-solver hooks-exe hackage-security; } // testOnly);
-    };
+      forkPackages = {
+        # The compiler comes with an older version.
+        semaphore-compat = pkgs.haskell.lib.dontCheck (self.callHackageDirect { pkg = "semaphore-compat"; ver = "2.0.1"; sha256 = "0zm0gbj5g1mnnf2090ryq1rpkf84hhjm32xhvf865bnfnya6bgfp"; } {});
+        Cabal-syntax = forkPackage "Cabal-syntax";
+        Cabal = forkPackage "Cabal";
+        Cabal-hooks = forkPackage "Cabal-hooks";
+        hooks-exe = forkPackage "hooks-exe";
+        # Its bounds exclude the fork's Cabal-syntax, and it would be
+        # configured against the compiler's own.
+        hackage-security = with pkgs.haskell.lib; dontCheck
+          (overrideCabal
+            (self.hackage-security.override { inherit (forkPackages) Cabal Cabal-syntax; })
+            (old: {
+              postPatch = (old.postPatch or "") + ''
+                sed -i -E 's/(Cabal(-syntax)?[^,]*)<[ ]*3\.[0-9]+/\1< 4/' hackage-security.cabal
+              '';
+            }));
+        cabal-install-solver = forkPackage "cabal-install-solver";
+        cabal-install = forkPackage "cabal-install";
+      };
+    in forkPackages;
 
   haskellPackages = pkgs.haskellPackages.override {
     overrides = lib.composeExtensions
@@ -62,7 +77,7 @@ rec {
             ./cabal-sandstone/app
             ./cabal-sandstone/src
           ])
-          {});
+          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver; });
 
         hnix-store-json = pkgs.haskell.lib.dontCheck super.hnix-store-json;
 
@@ -84,6 +99,11 @@ rec {
     '';
 
   nix = (builtins.getFlake "github:NixOS/nix/88907193c54fcd5184cf59d14b693188e2875168").packages.${system}.nix;
+
+  # A shell with the tool's dependencies, for compiling it with cabal.
+  shell = haskellPackages.shellFor {
+    packages = p: [ p.cabal-sandstone-unwrapped ];
+  };
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path.
   testGhc = pkgs.ghc;

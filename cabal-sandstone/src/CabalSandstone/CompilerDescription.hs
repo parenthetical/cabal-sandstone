@@ -1,0 +1,59 @@
+-- | What cabal's planner reads from the compiler, as a value. A
+-- derivation produces it from @ghc@, so planning does not run @ghc@.
+module CabalSandstone.CompilerDescription
+  ( CompilerDescription (..)
+  , compilerDescriptionBuilder
+  , readCompilerDescription
+  , builderVerbosity
+  ) where
+
+import Data.Binary qualified as Binary
+import Data.ByteString.Lazy qualified as LBS
+import Distribution.Client.IndexUtils (getInstalledPackages)
+import Distribution.Simple.Compiler (Compiler, CompilerFlavor (GHC), PackageDBX (GlobalPackageDB))
+import Distribution.Simple.Configure (configCompilerEx)
+import Distribution.Simple.PackageIndex (InstalledPackageIndex)
+import Distribution.Simple.Program.Db (ProgramDb, configureAllKnownPrograms, defaultProgramDb, restoreProgramDb)
+import Distribution.Simple.Program.Builtin (builtinPrograms)
+import Distribution.System (Platform)
+import Distribution.Verbosity (Verbosity, defaultVerbosityHandles, mkVerbosity, normal)
+import System.Environment (getEnv)
+import System.FilePath ((</>))
+
+data CompilerDescription = CompilerDescription
+  { compiler :: Compiler
+  , platform :: Platform
+  , programDb :: ProgramDb
+  , installedPackages :: InstalledPackageIndex
+  -- ^ The packages of the compiler's global package database.
+  }
+
+builderVerbosity :: Verbosity
+builderVerbosity = mkVerbosity defaultVerbosityHandles normal
+
+compilerDescriptionBuilder :: IO ()
+compilerDescriptionBuilder = do
+  ghc <- getEnv "ghc"
+  outputPath <- getEnv "out"
+  (configuredCompiler, configuredPlatform, compilerProgramDb) <-
+    configCompilerEx
+      (Just GHC)
+      (Just (ghc </> "bin/ghc"))
+      (Just (ghc </> "bin/ghc-pkg"))
+      defaultProgramDb
+      builderVerbosity
+  configuredProgramDb <- configureAllKnownPrograms builderVerbosity compilerProgramDb
+  globalPackages <- getInstalledPackages builderVerbosity configuredCompiler [GlobalPackageDB] configuredProgramDb
+  LBS.writeFile outputPath $
+    Binary.encode (configuredCompiler, configuredPlatform, configuredProgramDb, globalPackages)
+
+readCompilerDescription :: FilePath -> IO CompilerDescription
+readCompilerDescription path = do
+  (storedCompiler, storedPlatform, storedProgramDb, globalPackages) <- Binary.decode <$> LBS.readFile path
+  pure CompilerDescription
+    { compiler = storedCompiler
+    , platform = storedPlatform
+    -- The stored database has the configured programs only.
+    , programDb = restoreProgramDb builtinPrograms storedProgramDb
+    , installedPackages = globalPackages
+    }

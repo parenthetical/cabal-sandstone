@@ -1,9 +1,9 @@
--- | The builder of a package plan derivation. Its output is a derivation
--- that installs the package from per-module compile derivations.
-module CabalSandstone.PackagePlan
-  ( packagePlanBuilder
-  , packagePlanEnvironment
-  , defaultSetupScript
+-- | The builder of a unit plan derivation, for one unit of cabal's
+-- plan: a component of a package, or a whole package. Its output is a
+-- derivation that installs the unit from per-module compile derivations.
+module CabalSandstone.UnitPlan
+  ( unitPlanBuilder
+  , unitPlanEnvironment
   ) where
 
 import Control.Monad (unless)
@@ -23,13 +23,13 @@ import Data.Vector qualified as V
 import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
-import Distribution.Verbosity qualified as Verbosity
+import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
+import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 import System.Directory
 import System.Environment (getEnv)
 import System.Exit (ExitCode)
-import System.FilePath (takeFileName, (</>))
+import System.FilePath (normalise, takeFileName, (</>))
 import System.Nix.Derivation
-import System.Nix.DerivedPath
 import System.Nix.Placeholder
 import System.Nix.StorePath
 import System.Process hiding (env)
@@ -40,33 +40,39 @@ import Sandstone.GhcMakefile.Parse
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, out, outputsFromList)
 
+import CabalSandstone.Derivations (argumentLines, built, fromArgumentLines, opaque, rendered)
 import CabalSandstone.GhcArguments
 import CabalSandstone.Tools
 
--- | The variables that the builder reads, next to those of
--- 'toolEnvironment'.
-packagePlanEnvironment
+-- | The variables that the builder reads, next to those that every
+-- builder gets.
+unitPlanEnvironment
   :: Text
-  -- ^ The store path of @ghc@, or a placeholder for it.
+  -- ^ The store path of @ghc@.
   -> StorePath
-  -- ^ The package's source directory.
+  -- ^ The source directory of the unit's package.
+  -> [Text]
+  -- ^ The arguments of @Setup configure@ from cabal's plan, without the
+  -- compiler, the package databases and the install directories.
+  -> [Text]
+  -- ^ The installed units that this unit depends on, directly or not.
+  -> Bool
+  -- ^ Whether the unit is a library, which is registered in a package
+  -- database.
   -> [(Text, Text)]
-packagePlanEnvironment ghc source =
+unitPlanEnvironment ghc source configureArguments dependencies isRegistered =
   [ ("ghc", ghc)
   , ("source", renderStorePath source)
+  , ("configureArguments", argumentLines configureArguments)
+  , ("dependencies", argumentLines dependencies)
+  , ("isRegistered", if isRegistered then "1" else "")
   ]
 
 defaultSetupScript :: String
 defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
 
--- | The flags that both the plan's configure and the install
--- derivation's configure pass, so that both compute the same @ghc@
--- flags for the modules.
-sharedConfigureFlags :: [Text]
-sharedConfigureFlags = []
-
-packagePlanBuilder :: IO ()
-packagePlanBuilder = do
+unitPlanBuilder :: IO ()
+unitPlanBuilder = do
   let storePathFromEnvironment variable = either fail pure . parseStorePath . T.pack =<< getEnv variable
 
   ghc <- storePathFromEnvironment "ghc"
@@ -75,9 +81,22 @@ packagePlanBuilder = do
   platform <- T.pack <$> getEnv "system"
   planName <- T.pack <$> getEnv "name"
   installName <- case T.stripSuffix ".drv" planName of
-    Nothing -> fail $ "the name of a package plan derivation must end in .drv, because its output is a derivation: " <> show planName
+    Nothing -> fail $ "the name of a unit plan derivation must end in .drv, because its output is a derivation: " <> show planName
     Just name -> pure name
   buildTop <- getEnv "NIX_BUILD_TOP"
+  planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
+  dependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "dependencies"
+  isRegistered <- not . null <$> getEnv "isRegistered"
+  dependencyPackageDbs <- fmap concat $ for dependencies $ \dependency -> do
+    let packageDb = T.unpack (renderStorePath dependency) </> "package.conf.d"
+    exists <- doesDirectoryExist packageDb
+    pure [T.pack packageDb | exists]
+  -- Both the plan's configure and the install derivation's configure
+  -- pass these, so that both compute the same @ghc@ flags.
+  let sharedConfigureArguments =
+        planConfigureArguments
+          <> ["--package-db=clear", "--package-db=global"]
+          <> map ("--package-db=" <>) dependencyPackageDbs
 
   let ghcBin = T.unpack (renderStorePath ghc) </> "bin"
       bashExecutable = T.unpack (renderStorePath (bash tools)) </> "bin/bash"
@@ -86,6 +105,7 @@ packagePlanBuilder = do
       capturedArguments = buildTop </> "ghc-arguments"
       shimDirectory = buildTop </> "ghc-shim"
       shim = shimDirectory </> "ghc"
+      configuredTree = buildTop </> "configured-dist"
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (renderStorePath source), work]
 
@@ -111,11 +131,14 @@ packagePlanBuilder = do
     callProcess (ghcBin </> "ghc")
       ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
 
+    -- The plan's arguments name the compiler too, and the last one
+    -- counts.
     callProcess setupExecutable $
-      [ "configure"
-      , "--with-ghc=" <> shim
-      , "--with-ghc-pkg=" <> ghcBin </> "ghc-pkg"
-      ] <> map T.unpack sharedConfigureFlags
+      ["configure"]
+        <> map T.unpack sharedConfigureArguments
+        <> [ "--with-ghc=" <> shim
+           , "--with-ghc-pkg=" <> ghcBin </> "ghc-pkg"
+           ]
 
     (_, _, _, buildProcess) <- createProcess (proc setupExecutable ["build"])
     buildExit <- waitForProcess buildProcess
@@ -146,8 +169,7 @@ packagePlanBuilder = do
         (pathNoExt module' <> "." <> T.unpack (sourceExt module'))
         (pathNoExt module', sourceExt module')
         sourceFiles
-      opaque = SingleDerivedPath_Opaque
-      built drv = SingleDerivedPath_Built (opaque drv) out
+      builtDerivation = built . opaque
 
   socketPath <- builderSocketPath
   installDerivationOrError <- runBuilderRpc socketPath $ do
@@ -155,15 +177,16 @@ packagePlanBuilder = do
           Right inserted <- insertFileFromPath remoteStoreOps path name
           pure inserted
 
-    -- Cabal's flags name these directories of the configured tree, so
-    -- every compile derivation gets a copy at the same relative path.
-    configuredDirectories <- fmap concat $ for ["dist/build/autogen", "dist/package.conf.inplace"] $ \directory -> do
-      exists <- liftIO $ doesDirectoryExist (work </> directory)
-      if exists
-        then do
-          inserted <- insert (work </> directory) (storeNameify $ T.pack $ takeFileName directory)
-          pure [WorkingDirectoryEntry (T.pack directory) (opaque inserted)]
-        else pure []
+    -- Cabal's flags name files of the configured tree, such as its
+    -- generated modules and headers, so every compile derivation gets
+    -- the tree. The configuration itself is left out: it names the shim
+    -- and is not read by @ghc@.
+    liftIO $ do
+      callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", configuredTree]
+      removePathForcibly (configuredTree </> "setup-config")
+      removePathForcibly (configuredTree </> "cache")
+    configuredTreePath <- insert configuredTree "configured-dist"
+    let configuredDirectories = [WorkingDirectoryEntry "dist" (opaque configuredTreePath)]
 
     extraFileEntries <- for extraFiles $ \relative -> do
       inserted <- insert (work </> relative) (storeNameify $ T.pack $ takeFileName relative)
@@ -177,7 +200,7 @@ packagePlanBuilder = do
           , buildPlatform = platform
           , ghcFlags = moduleFlags
           , outputDirectory = outputDirectory
-          , flagInputs = []
+          , flagInputs = map opaque dependencies
           , workingDirectoryEntries = configuredDirectories <> extraFileEntries
           }
 
@@ -185,46 +208,51 @@ packagePlanBuilder = do
     moduleTree <- writeModuleTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-modules") moduleDrvs
     setup <- insert setupExecutable "Setup"
 
-    let rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
-        ghcText = renderStorePath ghc
+    let ghcText = renderStorePath ghc
         setupText = renderStorePath setup
     Right installDrv <- insertDerivation remoteStoreOps $ Derivation
       { name = bad installName
       , outputs = outputsFromList [out]
-      , inputs = foldMap derivationInputsFromSingleDerivedPath
+      , inputs = foldMap derivationInputsFromSingleDerivedPath $
           [ opaque source
           , opaque ghc
           , opaque setup
           , opaque (bash tools)
           , opaque (coreutils tools)
-          , built moduleTree
+          , builtDerivation moduleTree
           ]
+          <> map opaque dependencies
       , platform = platform
       , builder = renderStorePath (bash tools) <> "/bin/bash"
       , args = V.fromList
           [ "-c"
-          , T.intercalate ";"
+          , T.intercalate ";" $
             [ "set -eu"
             , "cp -r --no-preserve=mode " <> renderStorePath source <> " work"
             , "cd work"
             , T.unwords $
-                [ setupText, "configure"
-                , "--with-ghc=" <> ghcText <> "/bin/ghc"
-                , "--with-ghc-pkg=" <> ghcText <> "/bin/ghc-pkg"
-                , "--prefix=$out"
-                ] <> map shellQuote sharedConfigureFlags
+                [setupText, "configure"]
+                  <> map shellQuote sharedConfigureArguments
+                  <> [ "--with-ghc=" <> ghcText <> "/bin/ghc"
+                     , "--with-ghc-pkg=" <> ghcText <> "/bin/ghc-pkg"
+                     , "\"--prefix=$out\""
+                     ]
             , "mkdir -p " <> shellQuote outputDirectory
             -- ghc compiles a module again when its dynamic object is older
             -- than its object, so the copies keep the store's timestamps,
             -- which are all equal.
-            , "cp -r --no-preserve=mode --preserve=timestamps " <> rendered (built moduleTree) <> "/. " <> shellQuote outputDirectory <> "/"
+            , "cp -r --no-preserve=mode --preserve=timestamps " <> rendered (builtDerivation moduleTree) <> "/. " <> shellQuote outputDirectory <> "/"
             , setupText <> " build"
             , setupText <> " copy"
-            , setupText <> " register --gen-pkg-config=\"$NIX_BUILD_TOP/package-registration\""
-            , "mkdir -p $out/package.conf.d"
-            , "if [ -d \"$NIX_BUILD_TOP/package-registration\" ]; then cp \"$NIX_BUILD_TOP\"/package-registration/* $out/package.conf.d/; else cp \"$NIX_BUILD_TOP/package-registration\" $out/package.conf.d/" <> installName <> ".conf; fi"
-            , ghcText <> "/bin/ghc-pkg recache --package-db=$out/package.conf.d"
             ]
+            <> (if isRegistered
+                  then
+                    [ setupText <> " register --gen-pkg-config=\"$NIX_BUILD_TOP/package-registration\""
+                    , "mkdir -p $out/package.conf.d"
+                    , "if [ -d \"$NIX_BUILD_TOP/package-registration\" ]; then cp \"$NIX_BUILD_TOP\"/package-registration/* $out/package.conf.d/; else cp \"$NIX_BUILD_TOP/package-registration\" $out/package.conf.d/" <> installName <> ".conf; fi"
+                    , ghcText <> "/bin/ghc-pkg recache --package-db=$out/package.conf.d"
+                    ]
+                  else ["mkdir -p $out"])
           ]
       , env = Map.fromList
           [ ("out", renderPlaceholder $ createPlaceholder out)
@@ -237,7 +265,7 @@ packagePlanBuilder = do
     pure installDrv
 
   installDrv <- either (fail . show) pure installDerivationOrError
-  T.putStrLn $ "package plan: " <> renderStorePath installDrv
+  T.putStrLn $ "unit plan: " <> renderStorePath installDrv
 
 dottedName :: Module -> Text
 dottedName = T.intercalate "." . NEL.toList . moduleName
@@ -253,15 +281,19 @@ packageExtraFiles packageDirectory = do
     [one] -> pure one
     found -> fail $ "expected one .cabal file in " <> packageDirectory <> ", found: " <> show found
 
-  description <- packageDescription <$> readGenericPackageDescription Verbosity.silent (packageDirectory </> cabalFile)
+  let verbosity = mkVerbosity defaultVerbosityHandles silent
+  description <-
+    packageDescription
+      <$> readGenericPackageDescription verbosity (Just (makeSymbolicPath packageDirectory)) (makeSymbolicPath cabalFile)
 
-  let expand directory = matchDirFileGlob Verbosity.silent (specVersion description) directory
-      dataDirectory = dataDir description
+  let dataDirectory = getSymbolicPath (dataDir description)
+      matching directory glob =
+        map getSymbolicPath
+          <$> matchDirFileGlob verbosity (specVersion description) (Just (makeSymbolicPath directory)) glob
 
-  stated <- concat <$> traverse (expand packageDirectory) (extraSrcFiles description)
+  stated <- concat <$> traverse (matching packageDirectory) (extraSrcFiles description)
   dataFilePaths <-
-    if null dataDirectory
-      then concat <$> traverse (expand packageDirectory) (dataFiles description)
-      else map (dataDirectory </>) . concat <$> traverse (expand (packageDirectory </> dataDirectory)) (dataFiles description)
+    map (dataDirectory </>) . concat
+      <$> traverse (matching (packageDirectory </> dataDirectory)) (dataFiles description)
 
-  pure $ List.nub $ stated <> dataFilePaths
+  pure $ List.nub $ map normalise $ stated <> dataFilePaths

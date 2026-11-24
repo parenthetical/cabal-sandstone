@@ -17,13 +17,20 @@ library
   hs-source-dirs:   src
   exposed-modules:
     CabalSandstone.Build
+    CabalSandstone.CompilerDescription
+    CabalSandstone.Derivations
     CabalSandstone.GhcArguments
-    CabalSandstone.PackagePlan
+    CabalSandstone.Project
+    CabalSandstone.ProjectPlan
     CabalSandstone.Tools
+    CabalSandstone.UnitPlan
   build-depends:
     , base
+    , binary
     , bytestring
     , Cabal
+    , cabal-install
+    , cabal-install-solver
     , Cabal-syntax
     , containers
     , dependent-sum
@@ -36,6 +43,7 @@ library
     , some
     , temporary
     , text
+    , transformers
     , validation
     , vector
 

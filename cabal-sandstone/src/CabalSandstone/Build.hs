@@ -1,42 +1,30 @@
--- | The @cabal sandstone@ command. It adds the package's source to the
--- store, writes the package plan derivation, and runs @nix build@ on the
--- output of the derivation that the plan writes.
+-- | The @cabal sandstone@ command. It adds the project's files to the
+-- store, writes the derivations that describe the compiler, plan the
+-- project and write the project's derivations, and runs @nix build@ on
+-- the output of the derivation that the last one writes.
 module CabalSandstone.Build
   ( buildCommand
   ) where
 
-import Control.Monad (forM_)
-import Data.Dependent.Sum (DSum (..))
+import Control.Monad (forM, forM_, unless)
 import Data.List qualified as List
-import Data.Map qualified as Map
-import Data.Some (Some (..))
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import Data.Vector qualified as V
-import Distribution.Package (packageId)
-import Distribution.Pretty (prettyShow)
-import Distribution.Simple.PackageDescription (readGenericPackageDescription)
-import Distribution.Verbosity qualified as Verbosity
 import System.Directory
-import System.Environment (getExecutablePath)
 import System.Exit (exitFailure)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Nix.ContentAddress
-import System.Nix.Derivation
 import System.Nix.DerivedPath
-import System.Nix.Hash
-import System.Nix.OutputName
-import System.Nix.Placeholder
-import System.Nix.StorePath
 import System.Process hiding (env)
 
+import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..), bad, out)
+import Sandstone.WriteDerivation (StoreOperations (..))
 
-import CabalSandstone.PackagePlan (packagePlanEnvironment)
+import CabalSandstone.Derivations
+import CabalSandstone.Project (packageSourceLines)
 import CabalSandstone.Tools
 
 data BuildOptions = BuildOptions
@@ -44,7 +32,7 @@ data BuildOptions = BuildOptions
   , daemonSocket :: FilePath
   , nixStore :: Maybe String
   , outLink :: Maybe FilePath
-  , packageDirectory :: FilePath
+  , projectDirectory :: FilePath
   }
 
 defaultBuildOptions :: BuildOptions
@@ -53,12 +41,12 @@ defaultBuildOptions = BuildOptions
   , daemonSocket = "/nix/var/nix/daemon-socket/socket"
   , nixStore = Nothing
   , outLink = Just "result"
-  , packageDirectory = "."
+  , projectDirectory = "."
   }
 
 usage :: String
 usage = unlines
-  [ "Usage: cabal sandstone --ghc DERIVING_PATH [OPTIONS] [PACKAGE_DIRECTORY]"
+  [ "Usage: cabal sandstone --ghc DERIVING_PATH [OPTIONS] [PROJECT_DIRECTORY]"
   , ""
   , "  --ghc DERIVING_PATH    ghc as a store path or as DERIVATION^OUTPUT"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
@@ -78,7 +66,7 @@ parseBuildOptions = go defaultBuildOptions
       "--out-link" : value : rest -> go options{outLink = Just value} rest
       "--no-link" : rest -> go options{outLink = Nothing} rest
       flag@('-' : _) : _ -> Left $ "unknown option: " <> flag
-      directory : rest -> go options{packageDirectory = directory} rest
+      directory : rest -> go options{projectDirectory = directory} rest
 
 -- | A deriving path as the Nix command line writes it, with @^@
 -- between a derivation and its output.
@@ -87,14 +75,32 @@ parseDerivingPath text =
   either (\invalid -> Left $ "not a deriving path: " <> T.unpack text <> ": " <> show invalid) Right $
     parseSingleDerivedPath storeDir (T.replace "^" "!" text)
 
-storePathContaining :: FilePath -> Either String StorePath
-storePathContaining file =
-  case T.splitOn "/" (T.pack file) of
-    "" : "nix" : "store" : object : _ -> parseStorePath ("/nix/store/" <> object)
-    _ -> Left $ file <> " is not in the Nix store"
+-- | Build output and version control directories, which are not part
+-- of a package's source.
+isExcluded :: FilePath -> Bool
+isExcluded entry = entry `elem` ["dist", "dist-newstyle", "result"] || "." `List.isPrefixOf` entry
 
-sourceExclusions :: [FilePath]
-sourceExclusions = ["dist", "dist-newstyle", ".git", "result"]
+-- | The files of the project directory, relative to it, without the
+-- excluded directories.
+projectFiles :: FilePath -> IO [FilePath]
+projectFiles root = go ""
+  where
+    go relative = do
+      entries <- filter (not . isExcluded) <$> listDirectory (root </> relative)
+      fmap concat $ forM entries $ \entry -> do
+        let path = relative </> entry
+        isDirectory <- doesDirectoryExist (root </> path)
+        if isDirectory then go path else pure [path]
+
+-- | Whether planning reads the file: a @.cabal@ file or a project file.
+isPlanningInput :: FilePath -> Bool
+isPlanningInput file =
+  takeExtension file == ".cabal" || "cabal.project" `List.isPrefixOf` takeFileName file
+
+copyFileTo :: FilePath -> FilePath -> FilePath -> IO ()
+copyFileTo sourceRoot targetRoot file = do
+  createDirectoryIfMissing True (takeDirectory (targetRoot </> file))
+  copyFile (sourceRoot </> file) (targetRoot </> file)
 
 buildCommand :: [String] -> IO ()
 buildCommand arguments = do
@@ -105,60 +111,67 @@ buildCommand arguments = do
     Nothing -> hPutStrLn stderr usage >> exitFailure
     Just text -> either fail pure $ parseDerivingPath text
   tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
+  program <- builderProgramFromExecutable
 
-  executable <- getExecutablePath
-  executableStorePath <- case storePathContaining executable of
-    Left problem -> fail $ "cabal-sandstone runs as the builder of derivations, so it must be installed in the Nix store: " <> problem
-    Right path -> pure path
+  let root = projectDirectory options
+  files <- projectFiles root
+  let planningInputs = filter isPlanningInput files
+      packageDirectories = List.nub [takeDirectory file | file <- files, takeExtension file == ".cabal"]
+  unless (not (null packageDirectories)) $
+    fail $ "there is no .cabal file in " <> root
 
-  entries <- listDirectory (packageDirectory options)
-  cabalFile <- case filter (".cabal" `List.isSuffixOf`) entries of
-    [one] -> pure one
-    found -> fail $ "expected one .cabal file in " <> packageDirectory options <> ", found: " <> show found
-  description <- readGenericPackageDescription Verbosity.silent (packageDirectory options </> cabalFile)
-  let installName = T.pack $ prettyShow $ packageId description
+  projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporary -> do
+    let descriptionCopy = temporary </> "description"
+    createDirectory descriptionCopy
+    forM_ planningInputs $ copyFileTo root descriptionCopy
 
-  planDrv <- withSystemTempDirectory "cabal-sandstone-source" $ \temporary -> do
-    let sourceCopy = temporary </> "source"
-    createDirectory sourceCopy
-    forM_ (filter (`notElem` sourceExclusions) entries) $ \entry ->
-      callProcess "cp" ["-r", "--no-preserve=mode", packageDirectory options </> entry, sourceCopy </> entry]
+    -- Each package's source is its own store object, so editing one
+    -- package doesn't change the others' plan derivations.
+    sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, directory) -> do
+      let copy = temporary </> ("source-" <> show index)
+      createDirectory copy
+      forM_ [file | file <- files, directory == "." || (directory <> "/") `List.isPrefixOf` file] $ \file ->
+        copyFileTo root copy file
+      pure (directory, if directory == "." then copy else copy </> directory)
 
     added <- runStoreRpc (daemonSocket options) $ do
-      Right source <- insertFileFromPath declaredStoreOps sourceCopy (installName <> "-source")
-      let ghcText = pathOrPlaceholderFromSingleDerivedPath storeDir ghc
-          opaque = SingleDerivedPath_Opaque
-      Right planDrv <- insertDerivation declaredStoreOps $ Derivation
-        { name = bad $ installName <> ".drv"
-        , outputs = DerivationType_ContentAddressing :=> Map.singleton out ContentAddressedDerivationOutput
-            { caMethod = ContentAddressMethod_Text
-            , caHashAlgo = Some HashAlgo_SHA256
-            }
-        , inputs = foldMap derivationInputsFromSingleDerivedPath
-            [ opaque source
-            , ghc
-            , opaque executableStorePath
-            , opaque (bash tools)
-            , opaque (coreutils tools)
-            , opaque (lndir tools)
-            ]
-        , platform = "x86_64-linux"
-        , builder = T.pack executable
-        , args = V.fromList ["builder", "package-plan"]
-        , env = Map.fromList $
-            [ ("name", installName <> ".drv")
-            , ("system", "x86_64-linux")
-            , ("PATH", renderStorePath (coreutils tools) <> "/bin")
-            , ("LANG", "C.UTF-8")
-            , ("requiredSystemFeatures", "builder-rpc-v0")
-            ]
-            <> packagePlanEnvironment ghcText source
-            <> toolEnvironment tools
-        }
-      pure planDrv
+      let insert path name = do
+            Right inserted <- insertFileFromPath declaredStoreOps path name
+            pure inserted
+          insertBuilder derivation = do
+            Right inserted <- insertDerivation declaredStoreOps derivation
+            pure inserted
+
+      description <- insert descriptionCopy "project-description"
+      sources <- forM sourceCopies $ \(directory, copy) ->
+        (,) directory <$> insert copy (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
+
+      compilerDescription <- insertBuilder $
+        builderDerivation program tools "compiler-description" ValueOutput ["builder", "compiler-description"]
+          [ghc]
+          [("ghc", rendered ghc)]
+      let compilerDescriptionOutput = built (opaque compilerDescription)
+
+      plan <- insertBuilder $
+        builderDerivation program tools "project-plan" ValueOutput ["builder", "project-plan"]
+          [compilerDescriptionOutput, opaque description]
+          [ ("compilerDescription", rendered compilerDescriptionOutput)
+          , ("projectDescription", renderStorePath description)
+          ]
+      let planOutput = built (opaque plan)
+
+      insertBuilder $
+        builderDerivation program tools "project.drv" DerivationOutput ["builder", "project"]
+          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources)
+          [ ("plan", rendered planOutput)
+          , ("compilerDescription", rendered compilerDescriptionOutput)
+          , ("projectDescription", renderStorePath description)
+          , ("packageSources", packageSourceLines sources)
+          , ("ghc", rendered ghc)
+          ]
     either (fail . show) pure added
 
-  let installable = renderStorePath planDrv <> "^out^out"
+  let installable = renderStorePath projectDerivation <> "^out^out"
       linkArguments = maybe ["--no-link"] (\link -> ["--out-link", link]) (outLink options)
       storeArguments = maybe [] (\store -> ["--store", store]) (nixStore options)
   T.hPutStrLn stderr $ "building " <> installable
