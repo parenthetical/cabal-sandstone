@@ -50,8 +50,7 @@ projectPlanBuilder = do
   index <- if null indexDirectory then pure Nothing else Just <$> readPackageIndex indexDirectory
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
-  -- cabal reads its global configuration from the home directory, and
-  -- writes a default one when there is none.
+  -- The sandbox's home directory does not exist.
   setEnv "HOME" buildTop
 
   let verbosity = builderVerbosity
@@ -60,7 +59,7 @@ projectPlanBuilder = do
 
   httpTransport <- configureTransport verbosity [] Nothing
   skeleton <- runRebuild projectRoot $
-    readProjectConfig verbosity defaultProjectFileParser httpTransport mempty mempty distDirLayout
+    readProjectFilesConfig verbosity defaultProjectFileParser httpTransport distDirLayout
   let unlockedProjectConfig =
         instantiateProjectConfigSkeletonWithCompiler
           operatingSystem
