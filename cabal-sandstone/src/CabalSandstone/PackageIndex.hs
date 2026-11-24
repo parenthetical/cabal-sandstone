@@ -22,7 +22,11 @@ import Data.IORef
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
+import Data.Either (rights)
 import Distribution.Client.HashValue (HashValue, hashFromTUF)
+import Distribution.Client.IndexUtils (parsePreferredVersionsWarnings)
+import Distribution.Types.Dependency (Dependency (..))
+import Distribution.Version (intersectVersionRanges)
 import Distribution.Client.Types.PackageLocation (PackageLocation (RepoTarballPackage), UnresolvedSourcePackage)
 import Distribution.Client.Types.Repo (Repo (..), emptyRemoteRepo)
 import Distribution.Client.Types.RepoName (RepoName (..))
@@ -40,9 +44,10 @@ import System.FilePath (splitDirectories, takeExtension, (</>))
 import System.IO
 import System.IO.Unsafe (unsafeInterleaveIO)
 
-cabalFilesName, entriesName :: FilePath
+cabalFilesName, entriesName, preferredVersionsName :: FilePath
 cabalFilesName = "cabal-files"
 entriesName = "entries"
+preferredVersionsName = "preferred-versions"
 
 -- | Where a package version's @.cabal@ file is in 'cabalFilesName'.
 data CabalFileLocation = CabalFileLocation
@@ -60,8 +65,13 @@ packageIndexBuilder = do
   pendingCabalFile <- newIORef Nothing
   bytesWritten <- newIORef (0 :: Integer)
   withBinaryFile (outputPath </> cabalFilesName) WriteMode $ \cabalFiles ->
-    withFile (outputPath </> entriesName) WriteMode $ \entries -> do
+    withFile (outputPath </> entriesName) WriteMode $ \entries ->
+     withBinaryFile (outputPath </> preferredVersionsName) WriteMode $ \preferredVersions -> do
       let visit entry = case (Tar.entryContent entry, drop 1 (splitDirectories (Tar.entryPath entry))) of
+            (Tar.NormalFile contents _, [_, file])
+              | file == "preferred-versions" -> do
+                  LBS.hPut preferredVersions contents
+                  LBS.hPut preferredVersions "\n"
             (Tar.NormalFile contents _, [name, version, file])
               | takeExtension file == ".cabal" -> do
                   position <- readIORef bytesWritten
@@ -134,10 +144,18 @@ readPackageIndex directory = do
               )
             ]
     _ -> pure []
+  -- The versions of a package that its maintainers have not deprecated.
+  -- The solver prefers them.
+  preferences <-
+    Map.fromListWith intersectVersionRanges
+      . map (\(Dependency name range _) -> (name, range))
+      . rights
+      . parsePreferredVersionsWarnings
+      <$> LBS.readFile (directory </> preferredVersionsName)
   pure PackageIndex
     { sourcePackages = SourcePackageDb
         { packageIndex = SolverIndex.fromList (map fst versions :: [UnresolvedSourcePackage])
-        , packagePreferences = Map.empty
+        , packagePreferences = preferences
         }
     , sourceHashes = Map.fromList (map snd versions)
     }
