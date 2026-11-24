@@ -13,7 +13,7 @@ import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Traversable (for)
 import Distribution.Client.Types.SourceRepo (SourceRepositoryPackage (..))
-import Distribution.Client.DistDirLayout (defaultDistDirLayout, defaultStoreDirLayout)
+import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Legacy (instantiateProjectConfigSkeletonWithCompiler)
@@ -118,9 +118,9 @@ projectPlanBuilder = do
       elaborateProjectPlan
         verbosity
         distDirLayout
-        -- The derivations that build the plan's units choose their own
-        -- install directories.
-        (defaultStoreDirLayout "/cabal-store-of-the-plan")
+        -- The plan is not for cabal's store: the derivations that build
+        -- its units choose their own install directories.
+        Nothing
         installDirTemplates
         (compiler description)
         (platform description)
