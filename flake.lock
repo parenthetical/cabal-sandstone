@@ -21,10 +21,10 @@
     "cabal-option-2-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795637439,
-        "narHash": "sha256-8Ubhx4TDJOYVCh4keAUNBUTTGuatZWFYk3sMerShu/c=",
+        "lastModified": 1795641195,
+        "narHash": "sha256-4kWekzJs26T+o2kMxWv32h5nkTsfn2mhoz3QUTCnNBg=",
         "ref": "cabal-build-backend",
-        "rev": "bbbc2ba67e10609f3ac5d3cd2963cf03a4b2c126",
+        "rev": "abcc84437e988101845eda7998b81a43ab16b23c",
         "shallow": true,
         "type": "git",
         "url": "file:./cabal-option-2"
