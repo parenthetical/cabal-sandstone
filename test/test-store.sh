@@ -18,6 +18,9 @@ export PATH=$nix_package/bin:$PATH
 export NIX_CONF_DIR=$store_root/etc
 export NIX_USER_CONF_FILES=
 mkdir -p "$NIX_CONF_DIR"
+# The daemon takes max-jobs from each client, and a client without a
+# setting sends the default of 1, which builds one derivation at a time.
+echo "max-jobs = 16" > "$NIX_CONF_DIR/nix.conf"
 
 export TEST_STORE_ROOT=$store_root
 export TEST_DAEMON_SOCKET=$store_root/nix/var/nix/daemon-socket/socket
@@ -28,7 +31,6 @@ nix daemon \
   --store "$store_root" \
   --extra-experimental-features "$features" \
   --extra-system-features builder-rpc-v0 \
-  --max-jobs 16 \
   --substituters 'daemon?trusted=1 https://cache.nixos.org' \
   &
 daemon_process=$!
