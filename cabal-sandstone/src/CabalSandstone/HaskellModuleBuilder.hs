@@ -25,10 +25,13 @@ import Distribution.Types.UnitId (mkUnitId)
 import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.FilePath (isAbsolute, splitDirectories, takeDirectory, takeExtension, (</>))
-import System.IO (hPutStrLn, stderr)
+import System.FilePath (isAbsolute, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import Control.Exception (bracket)
+import GHC.Conc (getNumProcessors)
+import GHC.IO.Handle.Lock (LockMode (ExclusiveLock), hLock, hTryLock)
+import System.IO (IOMode (AppendMode), hClose, hPutStrLn, openFile, stderr)
 import System.IO.Temp (withSystemTempDirectory)
-import System.Process (callProcess, readProcess)
+import System.Process (callProcess, getCurrentPid, readProcess)
 import Text.Read (readMaybe)
 
 import Sandstone.CompileModules hiding (compileDerivation)
@@ -51,7 +54,8 @@ import CabalSandstone.UnitPlan
 -- | Stop and let cabal compile the modules.
 decline :: String -> IO a
 decline reason = do
-  hPutStrLn stderr $ "cabal-sandstone: cabal compiles these modules itself: " <> reason
+  packageDirectory <- getCurrentDirectory
+  hPutStrLn stderr $ "cabal-sandstone: cabal compiles the modules in " <> packageDirectory <> " itself: " <> reason
   exitWith (ExitFailure 3)
 
 -- | Where the component's build directory is in a compile derivation's
@@ -85,25 +89,25 @@ haskellModuleBuilder commandsFile = do
 
   let ghcBin = T.unpack (renderStorePath ghc) </> "bin"
       (hostPackageDbs, argumentsWithoutPackageDbs) = takePackageDbs hostArguments
-      -- The paths of the component's build directory: the output
-      -- directories, the autogen directories and cabal_macros.h.
-      buildPaths =
-        [ path
-        | argument <- argumentsWithoutPackageDbs
-        , Just path <- [pathOfArgument argument]
-        , not ("/nix/store/" `List.isPrefixOf` path)
-        , not ((packageDirectory <> "/") `List.isPrefixOf` path) || "dist-newstyle" `elem` splitDirectories path
-        ]
-      componentDistDirectory = commonDirectory buildPaths
-      mapPath = T.replace (T.pack componentDistDirectory) (T.pack sandboxDistDirectory)
-        . T.replace (T.pack (packageDirectory <> "/")) ""
+  -- Cabal puts all of the component's build paths under the parent of
+  -- global-autogen, relative to the package's directory when they're
+  -- inside it.
+  componentBuildDirectory <-
+    case [ path | argument <- argumentsWithoutPackageDbs, Just path <- [List.stripPrefix "-i" argument], takeFileName path == "global-autogen" ] of
+      path : _ -> pure (takeDirectory path)
+      [] -> decline "the call doesn't name Cabal's global-autogen directory"
+  let mapPath path
+        | Just rest <- belowDirectory (packageDirectory </> componentBuildDirectory) path = inSandboxDist rest
+        | Just rest <- belowDirectory componentBuildDirectory path = inSandboxDist rest
+        | Just rest <- belowDirectory packageDirectory path = if null rest then "." else rest
+        | otherwise = path
+      inSandboxDist rest = if null rest then sandboxDistDirectory else sandboxDistDirectory </> rest
       sandboxArguments =
-        [ mapPath (T.pack argument) | argument <- argumentsWithoutPackageDbs ]
+        map (T.pack . mapPathInArgument mapPath) argumentsWithoutPackageDbs
           <> ["-package-db", T.pack (sandboxDependencyDirectory </> "package.conf.d")]
       hostOutputDirectory = T.unpack (outputDirectoryOf (map T.pack hostArguments))
 
-  when (null buildPaths) $ decline "the call doesn't name a build directory"
-  case [argument | argument <- sandboxArguments, Just path <- [pathOfArgument (T.unpack argument)], not ("/nix/store/" `List.isPrefixOf` path)] of
+  case [ argument | argument <- sandboxArguments, isOutside (pathInArgument (T.unpack argument)) ] of
     [] -> pure ()
     outside -> decline $ "the call names paths outside the package and its build directory: " <> show outside
 
@@ -140,7 +144,7 @@ haskellModuleBuilder commandsFile = do
     let hostMakefile = temporary </> "module-graph.mk"
         hostCompileArguments = filter (`notElem` ["--make", "-no-link"]) hostArguments
     callProcess (ghcBin </> "ghc") $ ["-M", "-include-cpp-deps", "-dep-makefile", hostMakefile] <> hostCompileArguments
-    makefileText <- mapPath <$> T.readFile hostMakefile
+    makefileText <- mapMakefilePaths mapPath <$> T.readFile hostMakefile
     let (unitMakefile, _) = splitPackageImports makefileText
         (makefile, sourceFiles, cppIncludedFiles) = remapMakefile outputDirectory unitMakefile
     (graph, lookupVertex) <- case parseMakefile makefile of
@@ -152,9 +156,14 @@ haskellModuleBuilder commandsFile = do
     let stage = temporary </> "stage"
     createDirectory stage
     packageEntries <- listDirectory packageDirectory
-    forM_ [entry | entry <- packageEntries, entry /= sandboxDistDirectory, entry /= sandboxDependencyDirectory] $ \entry ->
-      createFileLink (packageDirectory </> entry) (stage </> entry)
-    createDirectoryLink componentDistDirectory (stage </> sandboxDistDirectory)
+    -- Files are copied: adding a link to the store stores the link, and
+    -- a module at the package's top level is added from here.
+    forM_ [entry | entry <- packageEntries, entry /= sandboxDistDirectory, entry /= sandboxDependencyDirectory] $ \entry -> do
+      isDirectory <- doesDirectoryExist (packageDirectory </> entry)
+      if isDirectory
+        then createDirectoryLink (packageDirectory </> entry) (stage </> entry)
+        else copyFile (packageDirectory </> entry) (stage </> entry)
+    createDirectoryLink (packageDirectory </> componentBuildDirectory) (stage </> sandboxDistDirectory)
 
     let moduleOf = (\(module', _, _) -> module') . lookupVertex
         sourcePathOf module' = Map.findWithDefault
@@ -178,7 +187,7 @@ haskellModuleBuilder commandsFile = do
     (extraFiles, configuredFiles) <- withCurrentDirectory stage $ do
       statedFiles <- packageExtraFiles stage
       includeDirectoryExtraFiles <- includeDirectoryFiles moduleFlags
-      configured <- generatedFiles componentDistDirectory
+      configured <- generatedFiles (packageDirectory </> componentBuildDirectory)
       pure (List.nub (statedFiles <> includeDirectoryExtraFiles), configured)
 
     -- Each dependency's interfaces, headers and, for splices, libraries,
@@ -225,7 +234,7 @@ haskellModuleBuilder commandsFile = do
 
       let configuredTree = temporary </> "configured-dist"
       liftIO $ createDirectoryIfMissing True configuredTree
-      copyTree configuredFiles componentDistDirectory configuredTree
+      copyTree configuredFiles (packageDirectory </> componentBuildDirectory) configuredTree
       configuredPath <- insert configuredTree "configured-dist"
 
       extraFileEntries <-
@@ -274,10 +283,11 @@ haskellModuleBuilder commandsFile = do
     let storeArguments
           | null storeRoot = []
           | otherwise = ["--store", "unix://" <> daemonSocket <> "?root=" <> storeRoot]
-    output <- readProcess "nix" (
-      ["--extra-experimental-features", "nix-command ca-derivations"]
-        <> storeArguments
-        <> ["build", "--no-link", "--print-out-paths", T.unpack (renderStorePath treeDerivation) <> "^out"]) ""
+    output <- withJobSlots (length (vertices graph)) $ \jobs ->
+      readProcess "nix" (
+        ["--extra-experimental-features", "nix-command ca-derivations"]
+          <> storeArguments
+          <> ["build", "--no-link", "--print-out-paths", "--max-jobs", show jobs, T.unpack (renderStorePath treeDerivation) <> "^out"]) ""
     tree <- case lines output of
       [path] -> pure (storeRoot <> path)
       _ -> fail $ "nix build printed more than one path: " <> output
@@ -288,6 +298,36 @@ haskellModuleBuilder commandsFile = do
     toUpperAscii character
       | character >= 'a' && character <= 'z' = toEnum (fromEnum character - 32)
       | otherwise = character
+
+-- | cabal runs builders in parallel and the daemon applies max-jobs per
+-- client, so builders share one slot per core (or @CABAL_SANDSTONE_JOBS@).
+-- A slot is a file lock, so a builder that dies frees its slots.
+withJobSlots :: Int -> (Int -> IO a) -> IO a
+withJobSlots requestedSlots action = do
+  configuredSlots <- (>>= readMaybe) <$> lookupEnv "CABAL_SANDSTONE_JOBS"
+  slotCount <- maybe getNumProcessors pure configuredSlots
+  runtimeDirectory <- maybe "/tmp" id <$> lookupEnv "XDG_RUNTIME_DIR"
+  let slotDirectory = runtimeDirectory </> "cabal-sandstone-job-slots"
+  createDirectoryIfMissing True slotDirectory
+  bracket
+    (forM [0 .. max 1 slotCount - 1] $ \slot -> openFile (slotDirectory </> show slot) AppendMode)
+    (mapM_ hClose)
+    $ \slotFiles -> do
+      let takeFree taken [] = pure taken
+          takeFree taken (slotFile : rest)
+            | length taken >= max 1 requestedSlots = pure taken
+            | otherwise = do
+                isFree <- hTryLock slotFile ExclusiveLock
+                takeFree (if isFree then slotFile : taken else taken) rest
+      taken <- takeFree [] slotFiles
+      jobs <-
+        if null taken
+          then do
+            processId <- getCurrentPid
+            hLock (slotFiles !! (fromIntegral processId `mod` length slotFiles)) ExclusiveLock
+            pure 1
+          else pure (length taken)
+      action jobs
 
 -- | Take the @-package-db@ options out of the arguments.
 takePackageDbs :: [String] -> ([FilePath], [String])
@@ -302,23 +342,47 @@ pairs :: [String] -> [(String, String)]
 pairs (first : second : rest) = (first, second) : pairs (second : rest)
 pairs _ = []
 
--- | The absolute path in an argument such as @-i/path@, @-I/path@,
--- @-optP/path@ or @/path@.
-pathOfArgument :: String -> Maybe FilePath
-pathOfArgument argument =
-  List.find isAbsolute $
-    argument : mapMaybe (`List.stripPrefix` argument) ["-i", "-I", "-optP", "-optc", "-L"]
+-- | The options whose value follows without a space and can be a path.
+pathOptionPrefixes :: [String]
+pathOptionPrefixes = ["-i", "-I", "-optP", "-optc", "-L"]
 
--- | The longest directory that contains all the paths.
-commonDirectory :: [FilePath] -> FilePath
-commonDirectory [] = "/"
-commonDirectory paths =
-  "/" </> foldr1 (</>) (if null common then ["."] else common)
+-- | The path in an argument such as @-ipath@, @-Ipath@ or @-optPpath@, or
+-- the argument itself.
+pathInArgument :: String -> FilePath
+pathInArgument argument =
+  case mapMaybe (`List.stripPrefix` argument) pathOptionPrefixes of
+    path : _ | not (null path) -> path
+    _ -> argument
+
+mapPathInArgument :: (FilePath -> FilePath) -> String -> String
+mapPathInArgument mapPath argument =
+  case [ (prefix, path) | prefix <- pathOptionPrefixes, Just path <- [List.stripPrefix prefix argument], not (null path) ] of
+    (prefix, path) : _ -> prefix <> mapPath path
+    [] -> mapPath argument
+
+-- | The rest of a path below a directory, or 'Nothing' if it is not below
+-- it.
+belowDirectory :: FilePath -> FilePath -> Maybe FilePath
+belowDirectory directory path
+  | path == directory = Just ""
+  | otherwise = List.stripPrefix (directory <> "/") path
+
+-- | A path that a compile derivation doesn't have: an absolute path
+-- outside the store, or a relative path that leaves the package.
+isOutside :: FilePath -> Bool
+isOutside path
+  | isAbsolute path = not ("/nix/store/" `List.isPrefixOf` path)
+  | otherwise = ".." `elem` splitDirectories path
+
+mapMakefilePaths :: (FilePath -> FilePath) -> T.Text -> T.Text
+mapMakefilePaths mapPath = T.unlines . map mapLine . T.lines
   where
-    split = map (filter (/= "/") . splitDirectories) paths
-    common = foldr1 commonPrefix split
-    commonPrefix (x : xs) (y : ys) | x == y = x : commonPrefix xs ys
-    commonPrefix _ _ = []
+    mapLine line = case T.breakOn " : " line of
+      (target, rest)
+        | Just prerequisite <- T.stripPrefix " : " rest ->
+            mapText target <> " : " <> mapText prerequisite
+      _ -> line
+    mapText = T.pack . mapPath . T.unpack
 
 isInterfaceFile :: FilePath -> Bool
 isInterfaceFile file = any (`List.isSuffixOf` takeExtension file) ["hi", "hi-boot"]
