@@ -9,7 +9,9 @@ module CabalSandstone.BuildUnits
   , unitEnvironmentCommand
   ) where
 
-import Control.Exception (IOException, try)
+import Control.Concurrent.Async (forConcurrently_)
+import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
+import Control.Exception (IOException, bracket_, try)
 import Control.Monad (forM, forM_, mfilter, unless)
 import Data.Char (toUpper)
 import Data.Foldable (traverse_)
@@ -228,13 +230,17 @@ buildUnitsCommand planFile unitsFile = do
       _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
 
     -- nix-store makes the link an indirect garbage collector root, which
-    -- lasts as long as the link points at the unit.
-    forM_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
+    -- lasts as long as the link points at the unit. A fresh checkout needs
+    -- a link per unit, and each call is mostly nix-store's start-up, so
+    -- several run at once.
+    nixStoreCallSlots <- newQSem 8
+    forConcurrently_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
       installedFiles <- getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
       currentLinkTarget <- try (getSymbolicLinkTarget installedFilesLink)
-      unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
-        _printedLink <- readProcess "nix-store" (storeArguments <> ["--realise", installedFiles, "--add-root", installedFilesLink]) ""
-        pure ()
+      unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $
+        bracket_ (waitQSem nixStoreCallSlots) (signalQSem nixStoreCallSlots) $ do
+          _printedLink <- readProcess "nix-store" (storeArguments <> ["--realise", installedFiles, "--add-root", installedFilesLink]) ""
+          pure ()
 
 -- | The programs that the wrapper names in @CABAL_SANDSTONE_BASH@ and the
 -- like.

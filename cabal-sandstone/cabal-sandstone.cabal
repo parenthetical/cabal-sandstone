@@ -36,6 +36,7 @@ library
     CabalSandstone.UnitPlan
   build-depends:
     , aeson
+    , async
     , base
     , binary
     , bytestring
@@ -66,6 +67,9 @@ executable cabal-sandstone
   import:           common
   main-is:          Main.hs
   hs-source-dirs:   app
+  -- The build backend runs nix-store calls at once, and without the
+  -- threaded runtime waitForProcess blocks every thread.
+  ghc-options:      -threaded
   build-depends:
     , base
     , cabal-sandstone
