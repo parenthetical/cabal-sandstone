@@ -6,15 +6,17 @@ module CabalSandstone.Build
   ( buildCommand
   ) where
 
-import Control.Monad (forM, forM_, unless)
+import Control.Exception (IOException, catch)
+import Control.Monad (filterM, forM, forM_, unless)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import System.Directory
-import System.Exit (exitFailure)
-import System.FilePath (takeDirectory, takeExtension, takeFileName, (</>))
+import System.Environment (lookupEnv)
+import System.Exit (ExitCode (..), exitFailure)
+import System.FilePath (splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process hiding (env)
@@ -91,17 +93,34 @@ parseBuildOptions = go defaultBuildOptions
 isExcluded :: FilePath -> Bool
 isExcluded entry = entry `elem` ["dist", "dist-newstyle", "result"] || "." `List.isPrefixOf` entry
 
--- | The files of the project directory, relative to it, without the
--- excluded directories.
+-- | The files of the project directory, relative to it. In a git
+-- repository these are the files that git tracks or doesn't ignore, so
+-- build directories with other names, such as @dist-profiling@, don't
+-- end up in the store. The excluded entries are left out either way.
 projectFiles :: FilePath -> IO [FilePath]
-projectFiles root = go ""
+projectFiles root = do
+  gitExecutable <- maybe "git" (</> "bin/git") <$> lookupEnv "CABAL_SANDSTONE_GIT"
+  (exitCode, listed, _) <-
+    readProcessWithExitCode gitExecutable
+      ["-C", root, "ls-files", "-z", "--cached", "--others", "--exclude-standard"] ""
+    `catch` \(_ :: IOException) -> pure (ExitFailure 1, "", "")
+  case exitCode of
+    ExitSuccess -> do
+      let candidates = filter (not . any isExcluded . splitDirectories) (filter (not . null) (splitOn '\0' listed))
+      -- ls-files also lists tracked files that were deleted, and
+      -- submodules as single entries.
+      filterM (doesFileExist . (root </>)) candidates
+    ExitFailure _ -> walk ""
   where
-    go relative = do
+    splitOn separator text = case break (== separator) text of
+      (part, []) -> [part]
+      (part, _ : rest) -> part : splitOn separator rest
+    walk relative = do
       entries <- filter (not . isExcluded) <$> listDirectory (root </> relative)
       fmap concat $ forM entries $ \entry -> do
         let path = relative </> entry
         isDirectory <- doesDirectoryExist (root </> path)
-        if isDirectory then go path else pure [path]
+        if isDirectory then walk path else pure [path]
 
 -- | Whether planning reads the file: a @.cabal@ file or a project file.
 isPlanningInput :: FilePath -> Bool
