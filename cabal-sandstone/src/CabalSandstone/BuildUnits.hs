@@ -1,20 +1,25 @@
 -- | The cabal fork's @CABAL_BUILD_BACKEND@: builds the units that cabal
 -- asks for with the project derivation and links each one's installed
 -- files at cabal's path. It also tells cabal which pkg-config modules
--- the pkg-config map has, for planning.
+-- the pkg-config map has, for planning, and where configuring a unit on
+-- the host finds them.
 module CabalSandstone.BuildUnits
   ( buildUnitsCommand
   , pkgConfigModulesCommand
+  , unitEnvironmentCommand
   ) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, mfilter, unless)
-import Data.Foldable (for_)
+import Data.Char (toUpper)
+import Data.Foldable (traverse_)
+import Data.Traversable (for)
+import System.Nix.DerivedPath (SingleDerivedPath)
 import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, createDirectory, getSymbolicLinkTarget)
+import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, getSymbolicLinkTarget)
 import System.Environment (lookupEnv)
 import System.FilePath (dropTrailingPathSeparator, normalise, takeFileName, (</>))
 import System.IO (stderr)
@@ -22,7 +27,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
 
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedSharedConfig (..))
+import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
@@ -34,7 +39,7 @@ import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
 import CabalSandstone.Derivations
-import CabalSandstone.PkgConfigMap (PkgConfigMap (..), readPkgConfigMap)
+import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.Project (packageSourceLines, unitText)
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
@@ -58,27 +63,76 @@ parseUnitRequests = traverse parseLine . filter (not . null) . lines
 -- map is a deriving path, so this builds the map, but none of the
 -- libraries.
 pkgConfigModulesCommand :: IO ()
-pkgConfigModulesCommand = do
-  storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
+pkgConfigModulesCommand =
+  builtPkgConfigMap >>= traverse_ (\(mapFile, PkgConfigMap{pkgConfigModules}) ->
+    putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules])
+
+-- | Print the PATH entry for pkg-config and the PKG_CONFIG_PATH with
+-- which cabal configures a unit on the host. Links in the given
+-- directory keep them alive.
+unitEnvironmentCommand :: FilePath -> String -> FilePath -> IO ()
+unitEnvironmentCommand planFile unitIdText environmentDirectory = do
+  ProjectPlan{installPlan} <- readProjectPlan planFile
+  unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == mkUnitId unitIdText] of
+    [unit] -> pure unit
+    _ -> fail $ "the plan doesn't have the unit " <> unitIdText
+  let moduleNames = map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit)
+  unless (null moduleNames) $ do
+    (mapFile, PkgConfigMap{pkgConfigProgram, pkgConfigModules}) <- builtPkgConfigMap >>= \case
+      Just built' -> pure built'
+      Nothing -> fail $ unitIdText <> " depends on pkg-config modules, and CABAL_SANDSTONE_PKG_CONFIG_MAP isn't set"
+    mapStorePath <- either fail pure (storeObjectOf (T.pack mapFile))
+    tools <- toolsOfWrapper
+    program <- builderProgramFromExecutable
+    daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
+    resolversOrError <- runStoreRpc daemonSocket $ forM moduleNames $ \moduleName ->
+      case Map.lookup moduleName pkgConfigModules of
+        Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> unitIdText <> " depends on"
+        Just module' -> do
+          Right resolver <- insertDerivation declaredStoreOps (pkgConfigResolver program tools mapStorePath moduleName module')
+          pure (moduleName, resolver)
+    resolvers <- either (fail . show) pure resolversOrError
+    createDirectoryIfMissing True environmentDirectory
+    directoryLists <- forM resolvers $ \(moduleName, resolver) ->
+      buildLinked (environmentDirectory </> "pkg-config-" <> T.unpack moduleName) (resolvedPkgConfigDirectories resolver)
+    pkgConfig <- buildLinked (environmentDirectory </> "pkg-config") pkgConfigProgram
+    pkgConfigDirectories <- List.nub . concatMap lines <$> traverse readFile directoryLists
+    putStr $ unlines
+      [ "path " <> pkgConfig </> "bin"
+      , "env PKG_CONFIG_PATH=" <> List.intercalate ":" pkgConfigDirectories
+      ]
+
+-- | The pkg-config map that CABAL_SANDSTONE_PKG_CONFIG_MAP names, built.
+-- It is a deriving path; building it builds none of the libraries.
+builtPkgConfigMap :: IO (Maybe (FilePath, PkgConfigMap))
+builtPkgConfigMap = do
   pkgConfigMap <-
     traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
       =<< lookupEnv "CABAL_SANDSTONE_PKG_CONFIG_MAP"
-  for_ pkgConfigMap $ \derivingPath -> do
-    printedOutPaths <- readProcess "nix" (
-      ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
-        <> storeArguments
-        <> ["build", "--no-link", "--print-out-paths", T.unpack (renderDerivingPath derivingPath)]) ""
-    mapFile <- case lines printedOutPaths of
-      [path] -> pure path
-      _ -> fail $ "nix build didn't print one path for the pkg-config map: " <> printedOutPaths
-    PkgConfigMap{pkgConfigModules} <- readPkgConfigMap mapFile
-    putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules]
+  for pkgConfigMap $ \derivingPath -> do
+    mapFile <- buildPrinted ["--no-link"] derivingPath
+    (,) mapFile <$> readPkgConfigMap mapFile
+
+-- | Build a deriving path with a link that keeps its output.
+buildLinked :: FilePath -> SingleDerivedPath -> IO FilePath
+buildLinked link = buildPrinted ["--out-link", link]
+
+buildPrinted :: [String] -> SingleDerivedPath -> IO FilePath
+buildPrinted linkArguments derivingPath = do
+  storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
+  printedOutPaths <- readProcess "nix" (
+    ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
+      <> storeArguments
+      <> ["build"] <> linkArguments <> ["--print-out-paths", T.unpack (renderDerivingPath derivingPath)]) ""
+  case lines printedOutPaths of
+    [path] -> pure path
+    _ -> fail $ "nix build didn't print one path for " <> T.unpack (renderDerivingPath derivingPath) <> ": " <> printedOutPaths
 
 buildUnitsCommand :: FilePath -> FilePath -> IO ()
 buildUnitsCommand planFile unitsFile = do
   ProjectPlan{installPlan, sharedConfig} <- readProjectPlan planFile
   requests <- either fail pure . parseUnitRequests =<< readFile unitsFile
-  tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
+  tools <- toolsOfWrapper
   program <- builderProgramFromExecutable
   daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
   storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
@@ -177,7 +231,8 @@ buildUnitsCommand planFile unitsFile = do
       unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
         _printedLink <- readProcess "nix-store" (storeArguments <> ["--realise", installedFiles, "--add-root", installedFilesLink]) ""
         pure ()
-  where
-    toUpperAscii character
-      | character >= 'a' && character <= 'z' = toEnum (fromEnum character - 32)
-      | otherwise = character
+
+-- | The programs that the wrapper names in @CABAL_SANDSTONE_BASH@ and the
+-- like.
+toolsOfWrapper :: IO Tools
+toolsOfWrapper = toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpper name

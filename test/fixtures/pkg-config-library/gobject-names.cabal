@@ -1,0 +1,40 @@
+cabal-version: 3.0
+name:          gobject-names
+version:       0.1
+build-type:    Simple
+
+library
+  hs-source-dirs:    src
+  exposed-modules:   GObjectNames
+  build-depends:     base
+  pkgconfig-depends: gobject-2.0
+  default-language:  Haskell2010
+
+executable print-type-name
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    base, gobject-names
+  default-language: Haskell2010
+
+test-suite through-library
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          ThroughLibrary.hs
+  build-depends:    base, gobject-names
+  default-language: Haskell2010
+
+test-suite own-pkg-config
+  type:              exitcode-stdio-1.0
+  hs-source-dirs:    test
+  main-is:           OwnPkgConfig.hs
+  build-depends:     base
+  pkgconfig-depends: gobject-2.0
+  default-language:  Haskell2010
+
+benchmark own-pkg-config-bench
+  type:              exitcode-stdio-1.0
+  hs-source-dirs:    bench
+  main-is:           Bench.hs
+  build-depends:     base
+  pkgconfig-depends: gobject-2.0
+  default-language:  Haskell2010
