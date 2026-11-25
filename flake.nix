@@ -52,15 +52,21 @@
         inherit (project) nix;
       };
 
-      # The tool with another default compiler or package index, for
-      # example in a home-manager configuration:
+      # The tool with another default compiler, package index or
+      # pkg-config map, for example in a home-manager configuration:
       #
       #   cabal-sandstone.lib.x86_64-linux.cabalSandstoneWith {
       #     ghc = pkgs.haskell.compiler.ghc9141;
       #     packageIndex = pkgs.all-cabal-hashes;
+      #     pkgConfigMap = cabal-sandstone.lib.x86_64-linux.pkgConfigMap {
+      #       inherit pkgs;
+      #       packages = [ pkgs.zlib pkgs.glib ];
+      #       additions = { "glib-2.0" = pkgs.glib; };
+      #     };
       #   }
       lib.${system} = {
         inherit (project) cabalSandstoneWith;
+        pkgConfigMap = import ./nix/pkg-config-map.nix;
       };
 
       devShells.${system}.default = project.shell;

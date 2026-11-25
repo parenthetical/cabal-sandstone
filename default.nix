@@ -108,10 +108,10 @@ rec {
     # to compile the Haskell modules of the units it builds.
     cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
 
-    # ghc and packageIndex become the wrapper's defaults as deriving paths,
-    # so building the wrapper doesn't build the compiler but keeps its .drv
-    # files alive.
-    cabalSandstoneWith = { ghc ? null, packageIndex ? null }:
+    # ghc, packageIndex and pkgConfigMap become the wrapper's defaults as
+    # deriving paths, so building the wrapper doesn't build them but keeps
+    # their .drv files alive.
+    cabalSandstoneWith = { ghc ? null, packageIndex ? null, pkgConfigMap ? null }:
       let
         derivingPath = derivation:
           "${builtins.unsafeDiscardOutputDependency derivation.drvPath}^${derivation.outputName or "out"}";
@@ -130,6 +130,7 @@ rec {
               --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
               ${setDefault "CABAL_SANDSTONE_GHC" ghc}
               ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
+              ${setDefault "CABAL_SANDSTONE_PKG_CONFIG_MAP" pkgConfigMap}
             )
             makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
             # The program for the cabal fork's CABAL_HASKELL_MODULE_BUILDER.
@@ -140,7 +141,7 @@ rec {
               "''${wrapperArguments[@]}" --add-flags build-units
           '';
 
-    cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; };
+    cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; pkgConfigMap = testPkgConfigMap; };
 
     # A shell with the tool's dependencies, for compiling it with cabal.
     shell = haskellPackages.shellFor {
@@ -168,6 +169,14 @@ rec {
     name = "all-cabal-hashes-ddc1c74.tar.gz";
     url = "https://github.com/commercialhaskell/all-cabal-hashes/archive/ddc1c746eaf28cac8e70f05000498ab101da822e.tar.gz";
     sha256 = "17cgbbxq95566z4bkqkm1k0rf93f4k14k2apdj1xzlp2nkghkb4k";
+  };
+
+  # The pkg-config modules of the test fixtures. glib's metadata doesn't
+  # list glib-2.0, which gobject-2.0 requires.
+  testPkgConfigMap = import ./nix/pkg-config-map.nix {
+    inherit pkgs;
+    packages = with pkgs; [ zlib glib libffi pcre2 libsysprof-capture ];
+    additions = { "glib-2.0" = pkgs.glib; };
   };
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path,
