@@ -7,7 +7,7 @@ module CabalSandstone.Build
   ) where
 
 import Control.Exception (IOException, catch)
-import Control.Monad (filterM, forM, forM_, unless)
+import Control.Monad (filterM, forM, forM_, mfilter, unless, when)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -15,7 +15,7 @@ import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import System.Directory
 import System.Environment (lookupEnv)
-import System.Exit (ExitCode (..), exitFailure)
+import System.Exit (ExitCode (..), exitFailure, exitSuccess)
 import System.FilePath (normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
@@ -61,11 +61,13 @@ defaultBuildOptions = BuildOptions
 
 usage :: String
 usage = unlines
-  [ "Usage: cabal sandstone --ghc DERIVING_PATH [OPTIONS] [PROJECT_DIRECTORY]"
+  [ "Usage: cabal sandstone [--ghc DERIVING_PATH] [OPTIONS] [PROJECT_DIRECTORY]"
   , ""
   , "  --ghc DERIVING_PATH    ghc as a store path or as DERIVATION^OUTPUT"
+  , "                         (default: $CABAL_SANDSTONE_GHC)"
   , "  --package-index DERIVING_PATH"
   , "                         an all-cabal-hashes archive, for dependencies from Hackage"
+  , "                         (default: $CABAL_SANDSTONE_PACKAGE_INDEX)"
   , "  --lock-file PATH       the hashes of the project's source-repository-packages"
   , "                         (default: cabal-sandstone.lock.json in the project directory)"
   , "  --system-dependency DERIVING_PATH"
@@ -75,6 +77,7 @@ usage = unlines
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
   , "  --no-link              do not link the result"
+  , "  --help                 show this text"
   ]
 
 parseBuildOptions :: [String] -> Either String BuildOptions
@@ -155,13 +158,20 @@ copyFileTo sourceRoot targetRoot file = do
 
 buildCommand :: [String] -> IO ()
 buildCommand arguments = do
+  when (any (`elem` ["--help", "-h"]) arguments) $ putStr usage >> exitSuccess
   options <- case parseBuildOptions arguments of
     Left problem -> hPutStrLn stderr problem >> hPutStrLn stderr usage >> exitFailure
     Right options -> pure options
-  ghc <- case ghcDerivingPath options of
-    Nothing -> hPutStrLn stderr usage >> exitFailure
+  -- The wrapper that the flake makes can set the defaults.
+  let orFromEnvironment flagValue variable = case flagValue of
+        Just value -> pure (Just value)
+        Nothing -> fmap T.pack . mfilter (not . null) <$> lookupEnv variable
+  ghc <- orFromEnvironment (ghcDerivingPath options) "CABAL_SANDSTONE_GHC" >>= \case
+    Nothing -> hPutStrLn stderr "cabal-sandstone needs --ghc or CABAL_SANDSTONE_GHC" >> hPutStrLn stderr usage >> exitFailure
     Just text -> either fail pure $ parseDerivingPath text
-  allCabalHashes <- traverse (either fail pure . parseDerivingPath) (packageIndexPath options)
+  allCabalHashes <-
+    traverse (either fail pure . parseDerivingPath)
+      =<< orFromEnvironment (packageIndexPath options) "CABAL_SANDSTONE_PACKAGE_INDEX"
   systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
   tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
   program <- builderProgramFromExecutable
