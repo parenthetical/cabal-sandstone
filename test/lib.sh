@@ -21,11 +21,12 @@ build_logged() {
 }
 
 # The install derivations link the compiled modules. A "Compiling" line
-# for anything but Setup.hs means ghc rejected a module's interface and
+# from a builder (Nix prefixes those with the derivation name) for
+# anything but Setup.hs means ghc rejected a module's interface and
 # recompiled it.
 expect_only_linking() {
   local log=$1 recompiled
-  recompiled=$(grep '\] Compiling ' "$log" | grep -v 'Setup\.l\?hs' || true)
+  recompiled=$(grep '^[^ ]*> .*\] Compiling ' "$log" | grep -v 'Setup\.l\?hs' || true)
   if [ -n "$recompiled" ]; then
     echo "FAIL: an install derivation compiled modules again:" >&2
     echo "$recompiled" >&2
