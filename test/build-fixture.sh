@@ -12,7 +12,8 @@ tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link --store daemon)
 ghc_derivation=$(nix-instantiate "$repository" -A testGhc --store daemon)
 
 package_index=$(nix-instantiate "$repository" -A testPackageIndex --store daemon)
-pkg_config_map=$(nix-instantiate "$repository" -A testPkgConfigMap --store daemon)
+# TEST_PKG_CONFIG_MAP, when set, is the .drv of another map.
+pkg_config_map=${TEST_PKG_CONFIG_MAP:-$(nix-instantiate "$repository" -A testPkgConfigMap --store daemon)}
 
 # TEST_SYSTEM_DEPENDENCIES names attributes of the Nix file with their
 # outputs, such as "pkgs.zlib^dev".

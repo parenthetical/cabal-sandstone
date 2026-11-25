@@ -18,3 +18,10 @@ expect_only_linking "$scratch/first.log"
 
 project=$(tail -1 "$scratch/first.log")
 expect_output "$(run_built "$project" zlib-version-0.1-inplace-zlib-version/bin/zlib-version)" "linked with zlib 1"
+
+# The relocated map's zlib entry names its .pc file's directory with a
+# subpath, which the resolver has to use.
+relocated_map=$(nix-instantiate "$repository/test/pkg-config-map-relocated-zlib.nix" --store daemon)
+TEST_PKG_CONFIG_MAP=$relocated_map build_logged "$scratch/project" "$scratch/relocated.log"
+project=$(tail -1 "$scratch/relocated.log")
+expect_output "$(run_built "$project" zlib-version-0.1-inplace-zlib-version/bin/zlib-version)" "linked with zlib 1"

@@ -172,12 +172,14 @@ rec {
   };
 
   # The pkg-config modules of the test fixtures. glib's metadata doesn't
-  # list glib-2.0, which gobject-2.0 requires.
-  testPkgConfigMap = import ./nix/pkg-config-map.nix {
+  # list glib-2.0, which gobject-2.0 requires. The tests that change the
+  # map extend these arguments.
+  testPkgConfigMapArguments = {
     inherit pkgs;
     packages = with pkgs; [ zlib glib libffi pcre2 libsysprof-capture ];
     additions = { "glib-2.0" = pkgs.glib; };
   };
+  testPkgConfigMap = import ./nix/pkg-config-map.nix testPkgConfigMapArguments;
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path,
   # and the default of the cabal-sandstone package.

@@ -39,3 +39,17 @@ if grep -q 'pkg-config' "$TEST_STORE_ROOT$hello_plan"; then
   exit 1
 fi
 echo "ok: only the unit with pkgconfig-depends has the resolver as input"
+
+# A map with one more module gives the units new resolvers, but their
+# outputs stay the same, so nothing is configured, compiled or linked
+# again.
+changed_map=$(nix-instantiate "$repository/test/pkg-config-map-with-libpng.nix" --store daemon)
+TEST_PKG_CONFIG_MAP=$changed_map build_logged "$scratch/project" "$scratch/changed-map.log"
+if ! grep -q "building '/nix/store/[a-z0-9]*-pkg-config-gobject-2.0.drv.drv'" "$scratch/changed-map.log"; then
+  echo "FAIL: the build with the changed map didn't run the resolver of gobject-2.0" >&2
+  exit 1
+fi
+expect_compiled "$scratch/changed-map.log" ""
+expect_not_built "$scratch/changed-map.log" "-configured.drv" "configuring a unit"
+expect_not_built "$scratch/changed-map.log" "-inplace-gobject-type-name.drv.drv" "planning gobject-type-name"
+expect_not_built "$scratch/changed-map.log" "-inplace-gobject-type-name.drv" "linking and installing gobject-type-name"
