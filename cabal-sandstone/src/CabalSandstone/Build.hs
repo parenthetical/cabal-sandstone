@@ -44,6 +44,7 @@ data BuildOptions = BuildOptions
   , daemonSocket :: FilePath
   , nixStore :: Maybe String
   , packageIndexPath :: Maybe Text
+  , pkgConfigMapPath :: Maybe Text
   , lockFilePath :: Maybe FilePath
   , systemDependencyPaths :: [Text]
   , outLink :: Maybe FilePath
@@ -56,6 +57,7 @@ defaultBuildOptions = BuildOptions
   , daemonSocket = "/nix/var/nix/daemon-socket/socket"
   , nixStore = Nothing
   , packageIndexPath = Nothing
+  , pkgConfigMapPath = Nothing
   , lockFilePath = Nothing
   , systemDependencyPaths = []
   , outLink = Just "result"
@@ -71,6 +73,10 @@ usage = unlines
   , "  --package-index DERIVING_PATH"
   , "                         an all-cabal-hashes archive, for dependencies from Hackage"
   , "                         (default: $CABAL_SANDSTONE_PACKAGE_INDEX)"
+  , "  --pkg-config-map DERIVING_PATH"
+  , "                         the pkg-config modules that packages can depend on, a file"
+  , "                         that nix/pkg-config-map.nix writes"
+  , "                         (default: $CABAL_SANDSTONE_PKG_CONFIG_MAP)"
   , "  --lock-file PATH       the hashes of the project's source-repository-packages"
   , "                         (default: cabal-sandstone.lock.json in the project directory)"
   , "  --system-dependency DERIVING_PATH"
@@ -90,6 +96,7 @@ parseBuildOptions = go defaultBuildOptions
       [] -> Right options
       "--ghc" : value : rest -> go options{ghcDerivingPath = Just (T.pack value)} rest
       "--package-index" : value : rest -> go options{packageIndexPath = Just (T.pack value)} rest
+      "--pkg-config-map" : value : rest -> go options{pkgConfigMapPath = Just (T.pack value)} rest
       "--lock-file" : value : rest -> go options{lockFilePath = Just value} rest
       "--system-dependency" : value : rest ->
         go options{systemDependencyPaths = systemDependencyPaths options <> [T.pack value]} rest
@@ -175,6 +182,9 @@ buildCommand arguments = do
   allCabalHashes <-
     traverse (either fail pure . parseDerivingPath)
       =<< orFromEnvironment (packageIndexPath options) "CABAL_SANDSTONE_PACKAGE_INDEX"
+  pkgConfigMap <-
+    traverse (either fail pure . parseDerivingPath)
+      =<< orFromEnvironment (pkgConfigMapPath options) "CABAL_SANDSTONE_PKG_CONFIG_MAP"
   systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
   tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
   program <- builderProgramFromExecutable
@@ -243,10 +253,11 @@ buildCommand arguments = do
 
       plan <- insertBuilder $
         builderDerivation program tools "project-plan" ValueOutput ["builder", "project-plan"]
-          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex <> map snd repositories)
+          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex <> maybe [] pure pkgConfigMap <> map snd repositories)
           [ ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
           , ("packageIndex", maybe "" rendered packageIndex)
+          , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("sourceRepositories", sourceRepositories)
           ]
       let planOutput = built (opaque plan)

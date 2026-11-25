@@ -12,6 +12,7 @@ tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link --store daemon)
 ghc_derivation=$(nix-instantiate "$repository" -A testGhc --store daemon)
 
 package_index=$(nix-instantiate "$repository" -A testPackageIndex --store daemon)
+pkg_config_map=$(nix-instantiate "$repository" -A testPkgConfigMap --store daemon)
 
 # TEST_SYSTEM_DEPENDENCIES names attributes of the Nix file with their
 # outputs, such as "pkgs.zlib^dev".
@@ -27,11 +28,12 @@ done
 
 # cabal-sandstone names these in the derivations it writes, so they
 # have to be in the test store first.
-nix copy --extra-experimental-features "$features" --from daemon --to "$TEST_STORE_ROOT" --no-check-sigs "$tool" "$ghc_derivation" "$package_index" "${system_dependency_derivations[@]}"
+nix copy --extra-experimental-features "$features" --from daemon --to "$TEST_STORE_ROOT" --no-check-sigs "$tool" "$ghc_derivation" "$package_index" "$pkg_config_map" "${system_dependency_derivations[@]}"
 
 "$tool/bin/cabal-sandstone" \
   --ghc "$ghc_derivation^out" \
   --package-index "$package_index^out" \
+  --pkg-config-map "$pkg_config_map^out" \
   "${system_dependency_arguments[@]}" \
   --daemon-socket "$TEST_DAEMON_SOCKET" \
   --store "unix://$TEST_DAEMON_SOCKET?root=$TEST_STORE_ROOT" \

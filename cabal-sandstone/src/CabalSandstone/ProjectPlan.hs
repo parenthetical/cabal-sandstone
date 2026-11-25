@@ -24,6 +24,8 @@ import Distribution.Client.Types.SourcePackageDb (SourcePackageDb (..))
 import Distribution.Simple.Compiler (compilerFlavor, compilerInfo)
 import Distribution.Simple.InstallDirs (defaultInstallDirs)
 import Distribution.Simple.Utils (debugNoWrap)
+import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
+import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Solver.Types.Progress (foldProgress)
 import Distribution.System (Platform (..))
 import Distribution.Utils.LogProgress (runLogProgress)
@@ -33,6 +35,7 @@ import System.FilePath ((</>))
 import CabalSandstone.CompilerDescription
 import CabalSandstone.LockFile (parseRepositoryLines)
 import CabalSandstone.PackageIndex
+import CabalSandstone.PkgConfigMap (PkgConfigMap (..), readPkgConfigMap)
 
 data ProjectPlan = ProjectPlan
   { installPlan :: ElaboratedInstallPlan
@@ -48,6 +51,9 @@ projectPlanBuilder = do
   projectRoot <- getEnv "projectDescription"
   indexDirectory <- getEnv "packageIndex"
   index <- if null indexDirectory then pure Nothing else Just <$> readPackageIndex indexDirectory
+  pkgConfigMapPath <- getEnv "pkgConfigMap"
+  pkgConfigModuleNames <-
+    if null pkgConfigMapPath then pure [] else Map.keys . pkgConfigModules <$> readPkgConfigMap pkgConfigMapPath
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
   -- The sandbox's home directory does not exist.
@@ -56,6 +62,12 @@ projectPlanBuilder = do
   let verbosity = builderVerbosity
       distDirLayout = defaultDistDirLayout (ProjectRootImplicit projectRoot) (Just (buildTop </> "dist-newstyle")) Nothing
       Platform architecture operatingSystem = platform description
+      -- The modules of the map count as present with an unknown version,
+      -- so planning doesn't build any C library. A version range in
+      -- pkgconfig-depends matches every version, and configuring the
+      -- unit checks it.
+      pkgConfigDb = Just $ PkgConfigDb $ Map.fromList
+        [(mkPkgconfigName (T.unpack moduleName), Nothing) | moduleName <- pkgConfigModuleNames]
 
   httpTransport <- configureTransport verbosity [] Nothing
   skeleton <- runRebuild projectRoot $
@@ -107,7 +119,7 @@ projectPlanBuilder = do
         (platform description)
         (installedPackages description)
         (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
-        (pkgConfigDb description)
+        pkgConfigDb
         projectConfig
         localPackages
 
@@ -124,7 +136,7 @@ projectPlanBuilder = do
         (compiler description)
         (platform description)
         (programDb description)
-        (pkgConfigDb description)
+        pkgConfigDb
         (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan

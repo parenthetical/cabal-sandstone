@@ -28,6 +28,7 @@ library
     CabalSandstone.PackageIndex
     CabalSandstone.PackageSkeleton
     CabalSandstone.PackageSource
+    CabalSandstone.PkgConfigMap
     CabalSandstone.Project
     CabalSandstone.ProjectPlan
     CabalSandstone.SystemDependencies
