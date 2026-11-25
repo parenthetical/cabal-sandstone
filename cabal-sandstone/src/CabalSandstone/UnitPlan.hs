@@ -499,6 +499,7 @@ unitPlanBuilder = do
               -- directory, so every compile derivation gets it.
               [WorkingDirectoryEntry "dist" (opaque configured) "dist"]
                 <> headerEntries
+          , allowSubstitutes = False
           }
 
     moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf moduleInputsOf graph lookupVertex

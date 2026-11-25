@@ -477,6 +477,7 @@ projectBuilder = do
       , env = Map.fromList
           [ ("out", renderPlaceholder $ createPlaceholder out)
           , ("PATH", renderStorePath (coreutils tools) <> "/bin")
+          , disallowSubstitutes
           ]
       }
     registerOutput linksDerivation out

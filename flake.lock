@@ -86,11 +86,11 @@
     "sandstone-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795567365,
-        "narHash": "sha256-LIzz29VyWQPC+IccN5VBsM4AJwKemWx2Z6w+GWog9U8=",
+        "lastModified": 1795635219,
+        "narHash": "sha256-0kiNY49ZrPpkbxGBkUqZOGEdS4u7+HZWQn9HO39BbHg=",
         "ref": "cabal-sandstone",
-        "rev": "89e18421addb7bb08ab92cd3ec30681e852ce8a7",
-        "revCount": 82,
+        "rev": "ffe90f312e92da5b59d69845c1ee457f1f8f3659",
+        "revCount": 83,
         "type": "git",
         "url": "file:./sandstone"
       },

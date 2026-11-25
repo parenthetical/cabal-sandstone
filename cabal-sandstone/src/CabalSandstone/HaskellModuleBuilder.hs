@@ -275,6 +275,7 @@ haskellModuleBuilder commandsFile = do
             , workingDirectoryEntries =
                 WorkingDirectoryEntry (T.pack sandboxDistDirectory) (opaque configuredPath) ""
                   : extraFileEntries
+            , allowSubstitutes = False
             }
       moduleDrvs <- writeModuleDerivations (const (pure ())) storeDir declaredStoreOps options stage sourcePathOf moduleInputsOf graph lookupVertex
       writeModuleTreeDerivation storeDir declaredStoreOps options (bad "haskell-modules") moduleDrvs

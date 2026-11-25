@@ -4,6 +4,7 @@ module CabalSandstone.Derivations
   , BuilderProgram (..)
   , builderProgramFromExecutable
   , builderDerivation
+  , disallowSubstitutes
   , opaque
   , built
   , builtOutput
@@ -102,6 +103,11 @@ modulesOutput = OutputName $ bad "modules"
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
 builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName
 
+-- | Caches don't have the outputs of cabal-sandstone's derivations, and
+-- Nix would ask every substituter about every content-addressed one.
+disallowSubstitutes :: (Text, Text)
+disallowSubstitutes = ("allowSubstitutes", "")
+
 builderDerivation
   :: BuilderProgram
   -> Tools
@@ -137,6 +143,7 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
       , ("system", "x86_64-linux")
       , ("PATH", renderStorePath (coreutils tools) <> "/bin")
       , ("LANG", "C.UTF-8")
+      , disallowSubstitutes
       ]
       <> (case outputKind of
             ValueOutput -> [("out", renderPlaceholder $ createPlaceholder out)]

@@ -142,6 +142,7 @@ pkgConfigModuleBuilder = do
           , ("PATH", renderStorePath (coreutils tools) <> "/bin")
           , ("directory", T.pack directory)
           , ("requiredDirectoryLists", T.unwords (map rendered requiredDirectoryLists))
+          , disallowSubstitutes
           ]
       }
     registerOutput collect out
