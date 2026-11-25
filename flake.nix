@@ -10,7 +10,13 @@
       flake = false;
     };
     cabal-source = {
-      url = "git+file:./cabal?ref=cabal-module-builder&shallow=1";
+      url = "git+file:./cabal?ref=cabal-sandstone&shallow=1";
+      flake = false;
+    };
+    # The fork in which cabal runs CABAL_HASKELL_MODULE_BUILDER (option 1
+    # in PLAN.org), a second checkout of the cabal fork.
+    cabal-option-1-source = {
+      url = "git+file:./cabal-option-1?ref=cabal-module-builder&shallow=1";
       flake = false;
     };
     hnix-store-source = {
@@ -19,7 +25,7 @@
     };
   };
 
-  outputs = { self, sandstone-source, cabal-source, hnix-store-source }:
+  outputs = { self, sandstone-source, cabal-source, cabal-option-1-source, hnix-store-source }:
     let
       # The derivations that the tool writes are for x86_64-linux.
       system = "x86_64-linux";
@@ -27,12 +33,13 @@
         inherit system;
         sandstoneSource = sandstone-source.outPath;
         cabalSource = cabal-source.outPath;
+        cabalOption1Source = cabal-option-1-source.outPath;
         hnixStoreSource = hnix-store-source.outPath;
       };
     in {
       packages.${system} = {
         default = project.cabal-sandstone;
-        inherit (project) cabal-sandstone cabal-fork;
+        inherit (project) cabal-sandstone cabal-fork cabal-sandstone-option-1 cabal-fork-option-1;
         # The Nix that the tool needs as the daemon: 2.36, which has the
         # builder-rpc-v0 system feature.
         inherit (project) nix;

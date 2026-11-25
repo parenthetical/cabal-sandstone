@@ -1,6 +1,6 @@
 {
   "nodes": {
-    "cabal-source": {
+    "cabal-option-1-source": {
       "flake": false,
       "locked": {
         "lastModified": 1795573038,
@@ -9,10 +9,28 @@
         "rev": "c1ca4541a25a4e2c9bff71fa43caba9590b1970b",
         "shallow": true,
         "type": "git",
-        "url": "file:./cabal"
+        "url": "file:./cabal-option-1"
       },
       "original": {
         "ref": "cabal-module-builder",
+        "shallow": true,
+        "type": "git",
+        "url": "file:./cabal-option-1"
+      }
+    },
+    "cabal-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795600171,
+        "narHash": "sha256-7evqqWhBlXdOaMIUlkjB7t7NGnys1a+uj2NzPW/ocIg=",
+        "ref": "cabal-sandstone",
+        "rev": "6ab55ce68181672f059133698a12927a3015ff78",
+        "shallow": true,
+        "type": "git",
+        "url": "file:./cabal"
+      },
+      "original": {
+        "ref": "cabal-sandstone",
         "shallow": true,
         "type": "git",
         "url": "file:./cabal"
@@ -40,6 +58,7 @@
     },
     "root": {
       "inputs": {
+        "cabal-option-1-source": "cabal-option-1-source",
         "cabal-source": "cabal-source",
         "hnix-store-source": "hnix-store-source",
         "sandstone-source": "sandstone-source"

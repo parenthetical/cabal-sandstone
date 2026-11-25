@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Builds a project with the cabal fork, which compiles the Haskell modules
+# Builds a project with option 1's cabal fork, which compiles the Haskell modules
 # of each unit through cabal-sandstone-module-builder, runs its executable
 # and its test suite with cabal, and checks that an edit compiles only the
 # edited module again.
@@ -14,7 +14,7 @@ source "$repository/test/lib.sh"
 features='nix-command ca-derivations'
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link --store daemon)
-cabal=$(nix-build "$repository" -A cabal-fork --no-out-link --store daemon)/bin/cabal
+cabal=$(nix-build "$repository" -A cabal-fork-option-1 --no-out-link --store daemon)/bin/cabal
 ghc=$(nix-build "$repository" -A testGhc --no-out-link --store daemon)
 # cabal runs the compiler on the host, and the compile derivations run the
 # same store path in the test store.
