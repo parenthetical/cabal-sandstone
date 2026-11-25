@@ -101,7 +101,9 @@ run_cabal "$scratch/project" "$scratch/edited.log" build all
 expect_compiled "$scratch/edited.log" "Shapes.Area "
 expect_output "$("$report")" "total area: 16"
 
-# A second checkout of the same sources gets every unit from the store.
+# A second checkout of the same sources builds nothing: the plan that
+# cabal gives the backend has paths relative to the project's directory,
+# so the project derivation is the same.
 cp -r "$scratch/project" "$scratch/checkout"
 rm -rf "$scratch/checkout/dist-newstyle"
 run_cabal "$scratch/checkout" "$scratch/checkout.log" build all
@@ -109,11 +111,12 @@ expect_compiled "$scratch/checkout.log" ""
 expect_not_built "$scratch/checkout.log" "-inplace.drv" "linking and installing a library"
 expect_not_built "$scratch/checkout.log" "-inplace-report.drv" "linking and installing the executable"
 expect_not_built "$scratch/checkout.log" "-inplace.drv.drv" "a library's unit plan"
+expect_not_built "$scratch/checkout.log" "project.drv.drv" "the project derivation"
 expect_output "$(cd "$scratch/checkout" && "$cabal" run report -v0 -w "$ghc/bin/ghc")" "total area: 16"
 
 # The directory of a package at the project root is the checkout itself,
 # whose name differs between checkouts. A second checkout of such a
-# package also gets its unit plan from the store.
+# package builds nothing either.
 cp -r "$repository/test/fixtures/simple-library" "$scratch/root-package"
 find "$scratch/root-package" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scratch" {} \;
 run_cabal "$scratch/root-package" "$scratch/root-package.log" build all
@@ -123,3 +126,4 @@ rm -rf "$scratch/root-package-checkout/dist-newstyle"
 run_cabal "$scratch/root-package-checkout" "$scratch/root-package-checkout.log" build all
 expect_compiled "$scratch/root-package-checkout.log" ""
 expect_not_built "$scratch/root-package-checkout.log" "-inplace.drv.drv" "the library's unit plan"
+expect_not_built "$scratch/root-package-checkout.log" "project.drv.drv" "the project derivation"

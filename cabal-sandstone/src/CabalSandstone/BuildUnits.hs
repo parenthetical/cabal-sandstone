@@ -185,9 +185,8 @@ buildUnitsCommand planFile unitsFile = do
             pure inserted
 
       plan <- insert planFile "cabal-plan"
-      -- Named after the package, not the directory: a package at the
-      -- project root has the checkout as its directory, so the name and
-      -- the package's unit plans would differ between checkouts.
+      -- Named after the package, since a package at the project root
+      -- doesn't have a directory name of its own.
       directorySources <- forM sourceCopies $ \(directory, sourcePackage, sourceCopy) ->
         (,) directory <$> insert sourceCopy (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
       tarballSources <- forM repositoryTarballs $ \tarball ->
