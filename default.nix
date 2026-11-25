@@ -87,18 +87,31 @@ rec {
 
   inherit (haskellPackages) sandstone cabal-sandstone-unwrapped;
 
-  # The derivations that cabal-sandstone writes run these in their shell
-  # scripts, so it is told where they are.
-  cabal-sandstone = pkgs.runCommand "cabal-sandstone"
-    { nativeBuildInputs = [ pkgs.makeWrapper ]; }
-    ''
-      makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone \
-        --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
-        --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
-        --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
-        --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
-        --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
-    '';
+  # ghc and packageIndex become the wrapper's defaults as deriving paths,
+  # so building the wrapper doesn't build the compiler but keeps its .drv
+  # files alive.
+  cabalSandstoneWith = { ghc ? null, packageIndex ? null }:
+    let
+      derivingPath = derivation:
+        "${builtins.unsafeDiscardOutputDependency derivation.drvPath}^${derivation.outputName or "out"}";
+      setDefault = variable: derivation:
+        lib.optionalString (derivation != null)
+          "--set-default ${variable} ${lib.escapeShellArg (derivingPath derivation)}";
+    in
+      pkgs.runCommand "cabal-sandstone"
+        { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+        ''
+          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone \
+            --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
+            --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
+            --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
+            --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
+            --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert} \
+            ${setDefault "CABAL_SANDSTONE_GHC" ghc} \
+            ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
+        '';
+
+  cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; };
 
   nix = (builtins.getFlake "github:NixOS/nix/88907193c54fcd5184cf59d14b693188e2875168").packages.${system}.nix;
 
@@ -107,7 +120,8 @@ rec {
     packages = p: [ p.cabal-sandstone-unwrapped ];
   };
 
-  # The package index that the tests pass to cabal-sandstone. The pinned
+  # The package index that the tests pass to cabal-sandstone, and the
+  # default of the cabal-sandstone package. The pinned
   # nixpkgs has a Hackage snapshot from 2026-04-24, which lacks the
   # revisions that allow GHC 9.14's base and template-haskell. This is
   # the snapshot of nixpkgs' haskell-updates branch.
@@ -117,6 +131,7 @@ rec {
     sha256 = "17cgbbxq95566z4bkqkm1k0rf93f4k14k2apdj1xzlp2nkghkb4k";
   };
 
-  # The compiler that the tests pass to cabal-sandstone as a deriving path.
+  # The compiler that the tests pass to cabal-sandstone as a deriving path,
+  # and the default of the cabal-sandstone package.
   testGhc = pkgs.haskell.compiler.ghc9141;
 }
