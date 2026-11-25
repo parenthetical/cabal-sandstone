@@ -10,6 +10,7 @@ module CabalSandstone.UnitPlan
   , unitPlanEnvironment
   , UnitPlanInputs (..)
   , configureUnitBuilder
+  , plannedRegistrationBuilder
   , configureUnitEnvironment
   , ConfigureUnitInputs (..)
   , DependencyDatabase (..)
@@ -214,6 +215,18 @@ configureUnitBuilder = do
   if hasCommands
     then copyFile commandsFile (outputPath </> "haskell-module-commands")
     else writeFile (outputPath </> "haskell-module-commands") ""
+
+-- | Write a library's package database entry from before it is built,
+-- with the database's cache.
+plannedRegistrationBuilder :: IO ()
+plannedRegistrationBuilder = do
+  ghc <- getEnv "ghc"
+  unitName <- getEnv "unitName"
+  entry <- T.pack <$> getEnv "entry"
+  outputPath <- getEnv "out"
+  createDirectoryIfMissing True outputPath
+  T.writeFile (outputPath </> unitName <> ".conf") entry
+  callProcess (ghc </> "bin/ghc-pkg") ["recache", "--package-db=" <> outputPath]
 
 parseDependencyDatabase :: Text -> Either String (Text, DependencyDatabase)
 parseDependencyDatabase line = case T.splitOn "\t" line of

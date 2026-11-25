@@ -54,13 +54,11 @@ import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
 import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
-import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnv)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
-import System.Process (callProcess)
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
 import Sandstone.RemoteStore
@@ -101,7 +99,7 @@ parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLine
 
 data UnitDerivation
   = -- | A unit plan derivation, whose output is the unit's install
-    -- derivation, and for a library the store path of its planned
+    -- derivation, and for a library the derivation of its planned
     -- package database entry.
     UnitPlanDerivation StorePath (Maybe StorePath)
   | InstallDerivation StorePath
@@ -283,7 +281,7 @@ projectBuilder = do
                           UnitPlanDerivation plan (Just registration)
                             | dependency `notElem` librariesToWaitFor ->
                                 PlannedModules
-                                  (renderStorePath registration)
+                                  (rendered (built (opaque registration)))
                                   (rendered (planOutput modulesOutput plan))
                           _ -> InstalledUnit (rendered (installedUnit derivation))
                       }
@@ -326,16 +324,16 @@ projectBuilder = do
                   pure (InstallDerivation install)
                 else do
                   -- Written from the plan, so dependents configure
-                  -- without waiting for this unit's plan.
+                  -- without waiting for this unit's plan. Its inputs
+                  -- don't change with the sources, so an edit finds it
+                  -- built.
                   plannedRegistration <-
                     if isLibrary
                       then do
-                        let registrationDirectory = scratchDirectory </> "registration-" <> T.unpack unitName
-                        liftIO $ do
-                          createDirectoryIfMissing True registrationDirectory
-                          T.writeFile (registrationDirectory </> T.unpack unitName <> ".conf") (plannedRegistrationEntry unit)
-                          callProcess (T.unpack ghcText </> "bin/ghc-pkg") ["recache", "--package-db=" <> registrationDirectory]
-                        Right registration <- lift $ insertFileFromPath remoteStoreOps registrationDirectory (unitName <> "-registration")
+                        Right registration <- lift $ insertDerivation remoteStoreOps $
+                          builderDerivation program tools (unitName <> "-registration") ValueOutput ["builder", "planned-registration"]
+                            [opaque ghc]
+                            [("ghc", ghcText), ("unitName", unitName), ("entry", plannedRegistrationEntry unit)]
                         pure (Just registration)
                       else pure Nothing
                   let dependencyDatabases =
@@ -343,7 +341,7 @@ projectBuilder = do
                           , case dependencyDerivation of
                               UnitPlanDerivation _ (Just registration)
                                 | dependency `notElem` librariesToWaitFor ->
-                                    (opaque registration, PlannedRegistration (renderStorePath registration))
+                                    (built (opaque registration), PlannedRegistration (rendered (built (opaque registration))))
                               _ -> (installedUnit dependencyDerivation, InstalledDatabase (rendered (installedUnit dependencyDerivation)))
                           )
                         | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
@@ -376,7 +374,7 @@ projectBuilder = do
                             [ case dependencyDerivation of
                                 UnitPlanDerivation dependencyPlan (Just registration)
                                   | dependency `notElem` librariesToWaitFor ->
-                                      [opaque registration, planOutput modulesOutput dependencyPlan]
+                                      [built (opaque registration), planOutput modulesOutput dependencyPlan]
                                 _ -> [installedUnit dependencyDerivation]
                             | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                             ]

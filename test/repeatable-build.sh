@@ -35,6 +35,7 @@ build_logged "$scratch/second" "$scratch/edited.log"
 expect_compiled "$scratch/edited.log" "A "
 # The edit leaves A's object as it was, and neither configuring nor
 # linking reads the module's source.
+expect_not_built "$scratch/edited.log" "-registration.drv" "writing the unit's planned package entry"
 expect_not_built "$scratch/edited.log" "-configured.drv" "configuring the unit"
 expect_not_built "$scratch/edited.log" "-inplace.drv" "linking and installing the unit"
 

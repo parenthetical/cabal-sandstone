@@ -11,7 +11,7 @@ import CabalSandstone.PackageSkeleton (packageSkeletonBuilder)
 import CabalSandstone.PackageSource (unpackSourceBuilder)
 import CabalSandstone.Project (projectBuilder)
 import CabalSandstone.ProjectPlan (projectPlanBuilder)
-import CabalSandstone.UnitPlan (configureUnitBuilder, unitPlanBuilder)
+import CabalSandstone.UnitPlan (configureUnitBuilder, plannedRegistrationBuilder, unitPlanBuilder)
 
 main :: IO ()
 main = do
@@ -24,6 +24,7 @@ main = do
     ["builder", "project"] -> projectBuilder
     ["builder", "package-skeleton"] -> packageSkeletonBuilder
     ["builder", "configure-unit"] -> configureUnitBuilder
+    ["builder", "planned-registration"] -> plannedRegistrationBuilder
     ["builder", "unit-plan"] -> unitPlanBuilder
     ["builder", "install-unit"] -> installUnitBuilder
     -- What the cabal fork runs with CABAL_HASKELL_MODULE_BUILDER.
