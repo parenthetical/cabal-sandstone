@@ -4,6 +4,9 @@
 -- the output of the derivation that the last one writes.
 module CabalSandstone.Build
   ( buildCommand
+  , projectFiles
+  , packageSourceFiles
+  , copyFileTo
   ) where
 
 import Control.Exception (IOException, catch)

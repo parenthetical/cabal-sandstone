@@ -135,6 +135,9 @@ rec {
             # The program for the cabal fork's CABAL_HASKELL_MODULE_BUILDER.
             makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-module-builder \
               "''${wrapperArguments[@]}" --add-flags compile-haskell-modules
+            # The program for the cabal fork's CABAL_BUILD_BACKEND.
+            makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
+              "''${wrapperArguments[@]}" --add-flags build-units
           '';
 
     cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; };

@@ -3,6 +3,7 @@ module Main (main) where
 import System.Environment (getArgs)
 
 import CabalSandstone.Build (buildCommand)
+import CabalSandstone.BuildUnits (buildUnitsCommand)
 import CabalSandstone.CompilerDescription (compilerDescriptionBuilder)
 import CabalSandstone.HaskellModuleBuilder (haskellModuleBuilder)
 import CabalSandstone.InstallUnit (installUnitBuilder)
@@ -29,6 +30,8 @@ main = do
     ["builder", "install-unit"] -> installUnitBuilder
     -- What the cabal fork runs with CABAL_HASKELL_MODULE_BUILDER.
     ["compile-haskell-modules", commandsFile] -> haskellModuleBuilder commandsFile
+    -- What the cabal fork runs with CABAL_BUILD_BACKEND.
+    ["build-units", planFile, unitsFile] -> buildUnitsCommand planFile unitsFile
     -- Older versions of cabal pass the name of an external command as
     -- its first argument.
     "sandstone" : rest -> buildCommand rest

@@ -10,6 +10,7 @@
 module CabalSandstone.Project
   ( projectBuilder
   , packageSourceLines
+  , unitText
   ) where
 
 import Control.Monad.IO.Class (liftIO)
@@ -51,10 +52,10 @@ import Distribution.Simple.Program.Db (defaultProgramDb)
 import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), configureCommand)
 import Distribution.Backpack (OpenModule (..), abstractUnitId)
 import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
-import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
+import Distribution.Types.UnitId (UnitId, mkUnitId, newSimpleUnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
-import System.Environment (getEnv)
+import System.Environment (getEnv, lookupEnv)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
@@ -84,8 +85,9 @@ import CabalSandstone.UnitPlan
   )
 
 -- | The source directory in the store of each package of the project,
--- by the package's directory relative to the project root, as the
--- value of an environment variable.
+-- by the package's directory, as the value of an environment variable.
+-- The directory is relative to the project root, or absolute for a plan
+-- that cabal made outside a derivation.
 packageSourceLines :: [(FilePath, StorePath)] -> Text
 packageSourceLines sources =
   argumentLines [T.pack directory <> "\t" <> renderStorePath source | (directory, source) <- sources]
@@ -125,8 +127,12 @@ projectBuilder :: IO ()
 projectBuilder = do
   ProjectPlan{installPlan, sharedConfig} <- readProjectPlan =<< getEnv "plan"
   description <- readCompilerDescription =<< getEnv "compilerDescription"
+  -- Empty for a plan that cabal made outside a derivation. Its local
+  -- packages are in directories outside the store.
   projectRoot <- getEnv "projectDescription"
   packageSources <- either fail pure . parsePackageSources . T.pack =<< getEnv "packageSources"
+  -- The units to link, when they aren't the project's targets.
+  requestedUnits <- maybe [] (map (mkUnitId . T.unpack) . fromArgumentLines . T.pack) <$> lookupEnv "units"
   ghc <- either fail pure . parseStorePath . T.pack =<< getEnv "ghc"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   tools <- toolsFromEnvironment id
@@ -144,9 +150,15 @@ projectBuilder = do
     [] -> fail "the compiler's package database does not have the Cabal library"
     versions -> pure $ maximum $ map fst versions
 
+  -- A plan from cabal marks the units that it finds installed. Their
+  -- derivations are written all the same, and Nix finds them built.
   let configuredUnits = Map.fromList
         [ (elabUnitId unit, unit)
-        | InstallPlan.Configured unit <- InstallPlan.toList installPlan
+        | planUnit <- InstallPlan.toList installPlan
+        , unit <- case planUnit of
+            InstallPlan.Configured unit -> [unit]
+            InstallPlan.Installed unit -> [unit]
+            InstallPlan.PreExisting _ -> []
         ]
 
       -- Every configured unit that the given unit needs installed,
@@ -163,13 +175,11 @@ projectBuilder = do
       -- output that it is in.
       sourceOf unit = case elabPkgSourceLocation unit of
         LocalUnpackedPackage directory
-          | projectRoot `List.isPrefixOf` directory ->
-              let relative = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
-              in case Map.lookup relative packageSources of
-                Just source -> do
-                  skeleton <- writeSkeleton unit (renderStorePath source)
-                  pure (opaque source, renderStorePath source, skeleton)
-                Nothing -> fail $ "the project description does not have the source of the package in " <> relative
+          | Just source <- Map.lookup (packageSourceKey directory) packageSources -> do
+              skeleton <- writeSkeleton unit (renderStorePath source)
+              pure (opaque source, renderStorePath source, skeleton)
+          | null projectRoot || projectRoot `List.isPrefixOf` directory ->
+              fail $ "the project does not have the source of the package in " <> packageSourceKey directory
           -- A package of a locked source-repository-package.
           | otherwise -> do
               repository <- either fail pure (storeObjectOf (T.pack directory))
@@ -202,6 +212,10 @@ projectBuilder = do
               ValueOutput ["builder", "package-skeleton"] [unpacked] [("source", rendered unpacked)]
           pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
         _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
+
+      packageSourceKey directory
+        | null projectRoot = dropTrailingPathSeparator (normalise directory)
+        | otherwise = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
 
       -- Only for packages whose source is an input of this derivation.
       -- Content-addressed, so a module edit leaves its store path unchanged.
@@ -399,7 +413,9 @@ projectBuilder = do
 
   socketPath <- builderSocketPath
   linksDerivationOrError <- runBuilderRpc socketPath $ do
-    let projectUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
+    let projectUnits
+          | null requestedUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
+          | otherwise = requestedUnits
     unitDerivations <- flip evalStateT Map.empty $
       traverse (\unitId -> (,) unitId <$> unitDerivation unitId) projectUnits
 
