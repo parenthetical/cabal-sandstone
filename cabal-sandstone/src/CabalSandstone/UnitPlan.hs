@@ -298,7 +298,6 @@ unitPlanBuilder = do
       workingDirectoryName = "work"
       work = buildTop </> workingDirectoryName
       haskellModuleCommands = configuredDirectory </> "haskell-module-commands"
-      extraFilesTree = buildTop </> "extra-files"
       packageDbOf dependency = dependencyDirectory (dependencyName dependency) <> "/package.conf.d"
       programInputs = buildTools <> systemDependencies
 
@@ -335,7 +334,7 @@ unitPlanBuilder = do
 
   ghcVersion <- readProcess (ghcBin </> "ghc") ["--numeric-version"] ""
 
-  (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, extraFiles, packageImports) <- withCurrentDirectory work $ do
+  (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports) <- withCurrentDirectory work $ do
     commands <- lines <$> readFile haskellModuleCommands
     -- Cabal calls the compiler once per way. The modules are compiled
     -- one at a time with the flags of the first call. A library without
@@ -368,13 +367,14 @@ unitPlanBuilder = do
       Success parsed -> pure parsed
 
     let moduleNames = dottedName . (\(module', _, _) -> module') . lookupVertex <$> vertices graph
+    headers <- includeDirectoryHeaders flags
     statedFiles <- packageExtraFiles work
-    includeDirectoryExtraFiles <- includeDirectoryFiles flags
-    let extraFiles = List.nub (statedFiles <> includeDirectoryExtraFiles)
+    packageFiles <- nonHaskellFilesBelow "."
+    let spliceInputFiles = List.nub (statedFiles <> packageFiles)
     -- Cabal names an executable's main module by its source file.
     let sourceFileArguments = map T.pack (Map.elems sourceFiles)
         isTarget flag = flag `elem` moduleNames || flag `elem` sourceFileArguments
-    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, cppIncludedFiles, outputDirectory, extraFiles, packageImports)
+    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
       sourcePathOf module' = Map.findWithDefault
@@ -430,17 +430,23 @@ unitPlanBuilder = do
           Right inserted <- insertFileFromPath remoteStoreOps path name
           pure inserted
 
-    -- One directory with all of them, so that a compile derivation
+    -- One directory with all of the files, so that a compile derivation
     -- copies them with one command. A package can state thousands.
-    extraFileEntries <-
-      if null extraFiles
-        then pure []
-        else do
-          liftIO $ forM_ extraFiles $ \relative -> do
-            createDirectoryIfMissing True (takeDirectory (extraFilesTree </> relative))
-            copyFile (work </> relative) (extraFilesTree </> relative)
-          inserted <- insert extraFilesTree "extra-files"
-          pure [WorkingDirectoryEntry "." (opaque inserted) ""]
+    let packageFilesEntry name files
+          | null files = pure []
+          | otherwise = do
+              let tree = buildTop </> T.unpack name
+              liftIO $ forM_ files $ \relative -> do
+                createDirectoryIfMissing True (takeDirectory (tree </> relative))
+                copyFile (work </> relative) (tree </> relative)
+              inserted <- insert tree name
+              pure [WorkingDirectoryEntry "." (opaque inserted) ""]
+    -- The C stub of a foreign import capi includes a header, which ghc -M
+    -- doesn't report.
+    headerEntries <- packageFilesEntry "headers" headers
+    -- A splice can read any file of the package. Other modules don't get
+    -- these, so editing a package's other files doesn't compile them.
+    spliceInputEntries <- packageFilesEntry "splice-inputs" spliceInputFiles
 
     -- A directory per module, so editing an included file only compiles
     -- the modules that include it.
@@ -464,7 +470,7 @@ unitPlanBuilder = do
         moduleInputsOf module'
           | module' `Set.member` modulesWithSplices = ModuleInputs
               { externalInterfaces = []
-              , moduleEntries = map installedPackageDb dependencies <> includedFileEntriesOf module'
+              , moduleEntries = map installedPackageDb dependencies <> spliceInputEntries <> includedFileEntriesOf module'
               , runsImportedCode = True
               }
           | otherwise = ModuleInputs
@@ -492,7 +498,7 @@ unitPlanBuilder = do
               -- Cabal's flags name files of the configured build
               -- directory, so every compile derivation gets it.
               [WorkingDirectoryEntry "dist" (opaque configured) "dist"]
-                <> extraFileEntries
+                <> headerEntries
           }
 
     moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf moduleInputsOf graph lookupVertex
@@ -561,12 +567,12 @@ unitPlanBuilder = do
   T.putStrLn $ "unit plan: " <> renderStorePath installDrv
 
 -- | The files in the package's include directories that are not
--- Haskell sources, such as the headers that a module includes with
--- CPP. The current directory is the package's.
+-- Haskell sources. Cabal passes @-I.@, so the package's own directory
+-- counts. The current directory is the package's.
 includeDirectoryFiles :: [Text] -> IO [FilePath]
 includeDirectoryFiles flags = fmap concat $ for includeDirectories $ \directory -> do
   exists <- doesDirectoryExist directory
-  if exists then filter (not . isHaskellSource) <$> filesBelow directory else pure []
+  if exists then nonHaskellFilesBelow directory else pure []
   where
     includeDirectories =
       [ directory
@@ -576,11 +582,21 @@ includeDirectoryFiles flags = fmap concat $ for includeDirectories $ \directory 
       , not ("/" `List.isPrefixOf` directory)
       , not ("dist" `List.isPrefixOf` directory)
       ]
+
+-- | The C headers in the package's include directories.
+includeDirectoryHeaders :: [Text] -> IO [FilePath]
+includeDirectoryHeaders flags = List.nub . filter ((== ".h") . takeExtension) <$> includeDirectoryFiles flags
+
+-- | The package's files below the given directory that are not Haskell
+-- sources, without build directories and hidden ones.
+nonHaskellFilesBelow :: FilePath -> IO [FilePath]
+nonHaskellFilesBelow directory = filter (not . isHaskellSource) <$> filesBelow directory
+  where
     isHaskellSource file = takeExtension file `elem` [".hs", ".lhs", ".hsc", ".chs", ".x", ".y", ".hs-boot", ".lhs-boot", ".hsig"]
-    filesBelow directory = do
-      entries <- listDirectory directory
+    filesBelow parent = do
+      entries <- listDirectory parent
       fmap concat $ for entries $ \entry -> do
-        let path = normalise (directory </> entry)
+        let path = normalise (parent </> entry)
         isDirectory <- doesDirectoryExist path
         if isDirectory
           then if entry `elem` ["dist", "dist-newstyle", "sandstone-dependencies"] || "." `List.isPrefixOf` entry
@@ -603,7 +619,7 @@ dottedName = T.intercalate "." . NEL.toList . moduleName
 -- | The files that the package's cabal file states under
 -- @extra-source-files@ and @data-files@. Template Haskell can read
 -- files at compile time, and a compile derivation has one module's
--- source, so these go into every compile derivation.
+-- source, so a module with splices needs them.
 packageExtraFiles :: FilePath -> IO [FilePath]
 packageExtraFiles packageDirectory = do
   entries <- listDirectory packageDirectory

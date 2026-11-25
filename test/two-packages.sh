@@ -2,8 +2,9 @@
 # Builds a project of two packages, where a library and an executable
 # of the second package depend on the library of the first, and runs the
 # executable. Then checks that an edit in the first package compiles
-# only the edited module, and that options for the second package
-# don't rebuild the first.
+# only the edited module, that options for the second package don't
+# rebuild the first, and that edits of a cabal file and of a stated
+# extra source file compile only the modules whose flags change.
 #
 # Usage: test/test-store.sh test/two-packages.sh
 set -euo pipefail
@@ -38,3 +39,13 @@ expect_compiled "$scratch/replanned.log" "Main Report "
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace-configured.drv" "configuring shapes"
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace.drv.drv" "planning shapes"
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace.drv" "linking and installing shapes"
+
+# A module gets the package's other files only when it has splices, so a
+# new dependency in report.cabal compiles only the module whose flags
+# change, and an edit of shapes' changelog compiles nothing.
+sed -i 's/^  build-depends:    base, report$/  build-depends:    base, report, containers/' "$scratch/project/report/report.cabal"
+build_logged "$scratch/project" "$scratch/cabal-file-edited.log"
+expect_compiled "$scratch/cabal-file-edited.log" "Main "
+echo "* An edit." >> "$scratch/project/shapes/CHANGELOG.md"
+build_logged "$scratch/project" "$scratch/changelog-edited.log"
+expect_compiled "$scratch/changelog-edited.log" ""

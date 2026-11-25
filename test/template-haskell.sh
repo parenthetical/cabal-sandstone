@@ -21,4 +21,4 @@ expect_compiled "$scratch/first.log" "Doubling Generator Main "
 expect_only_linking "$scratch/first.log"
 
 project=$(tail -1 "$scratch/first.log")
-expect_output "$(run_built "$project" consumer-0.1-inplace-consumer/bin/consumer)" "128"
+expect_output "$(run_built "$project" consumer-0.1-inplace-consumer/bin/consumer)" "$(printf '128\ncabal-version: 3.0')"
