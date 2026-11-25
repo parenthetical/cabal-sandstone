@@ -62,6 +62,7 @@ import CabalSandstone.CompilerDescription (CompilerDescription (installedPackage
 import CabalSandstone.Derivations
 import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
+import CabalSandstone.PackageSkeleton (copySkeleton)
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 import CabalSandstone.InstallUnit
@@ -157,12 +158,16 @@ projectBuilder = do
           | projectRoot `List.isPrefixOf` directory ->
               let relative = dropTrailingPathSeparator (normalise (makeRelative projectRoot directory))
               in case Map.lookup relative packageSources of
-                Just source -> pure (opaque source, renderStorePath source)
+                Just source -> do
+                  skeleton <- writeSkeleton unit (renderStorePath source)
+                  pure (opaque source, renderStorePath source, skeleton)
                 Nothing -> fail $ "the project description does not have the source of the package in " <> relative
           -- A package of a locked source-repository-package.
           | otherwise -> do
               repository <- either fail pure (storeObjectOf (T.pack directory))
-              pure (opaque repository, T.pack (dropTrailingPathSeparator (normalise directory)))
+              let packageDirectory = T.pack (dropTrailingPathSeparator (normalise directory))
+              skeleton <- writeSkeleton unit packageDirectory
+              pure (opaque repository, packageDirectory, skeleton)
         RepoTarballPackage _ tarballPackageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
@@ -182,8 +187,22 @@ projectBuilder = do
               ([built (opaque fetchTarballDerivation)] <> maybe [] (pure . opaque) cabalFile)
               (unpackSourceEnvironment (rendered (built (opaque fetchTarballDerivation))) (renderStorePath <$> cabalFile))
           let unpacked = built (opaque unpackDerivation)
-          pure (unpacked, rendered unpacked)
+          -- The unpacked source isn't an input of this derivation, so a
+          -- derivation of its own writes the skeleton.
+          Right skeletonDerivation <- insertDerivation remoteStoreOps $
+            builderDerivation program tools (T.pack (prettyShow tarballPackageId) <> "-skeleton")
+              ValueOutput ["builder", "package-skeleton"] [unpacked] [("source", rendered unpacked)]
+          pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
         _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
+
+      -- Only for packages whose source is an input of this derivation.
+      -- Content-addressed, so a module edit leaves its store path unchanged.
+      writeSkeleton unit packageDirectory = do
+        let name = prettyShow (packageId unit)
+            skeletonDirectory = scratchDirectory </> "skeleton-" <> prettyShow (elabUnitId unit)
+        liftIO $ copySkeleton (T.unpack packageDirectory) skeletonDirectory
+        Right skeleton <- insertFileFromPath remoteStoreOps skeletonDirectory (storeNameify (T.pack name) <> "-skeleton")
+        pure (opaque skeleton)
 
       -- What @cabal build all@ builds: the libraries and executables of
       -- the packages in the project's directory, and their test suites
@@ -232,7 +251,7 @@ projectBuilder = do
                   , elabRequiresRegistration neededUnit
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
-            (source, sourceDirectory) <- lift $ sourceOf unit
+            (source, sourceDirectory, skeleton) <- lift $ sourceOf unit
             let unitName = unitText unitId
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
@@ -296,11 +315,7 @@ projectBuilder = do
                       )
                   pure (InstallDerivation install)
                 else do
-                  Right skeletonDerivation <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation program tools (storeNameify (T.pack (prettyShow (packageId unit))) <> "-skeleton")
-                      ValueOutput ["builder", "package-skeleton"] [source] [("source", sourceDirectory)]
-                  let skeleton = built (opaque skeletonDerivation)
-                      dependencyDatabases =
+                  let dependencyDatabases =
                         [ ( unitText dependency
                           , case dependencyDerivation of
                               UnitPlanDerivation dependencyPlan

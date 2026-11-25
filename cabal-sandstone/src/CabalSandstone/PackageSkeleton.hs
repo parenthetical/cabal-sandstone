@@ -4,6 +4,7 @@
 -- skeleton instead of the source keep their inputs when a module changes.
 module CabalSandstone.PackageSkeleton
   ( packageSkeletonBuilder
+  , copySkeleton
   ) where
 
 import Control.Monad (forM_, when)
