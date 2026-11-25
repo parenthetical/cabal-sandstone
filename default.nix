@@ -6,6 +6,9 @@
   # The cabal fork in which cabal runs CABAL_HASKELL_MODULE_BUILDER
   # (option 1 in PLAN.org).
   cabalOption1Source ? ./cabal-option-1,
+  # The cabal fork in which cabal runs CABAL_BUILD_BACKEND to build the
+  # plan's units (option 2 in PLAN.org).
+  cabalOption2Source ? ./cabal-option-2,
   hnixStoreSource ? ./hnix-store,
   pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
@@ -147,6 +150,9 @@ rec {
 
   cabal-sandstone-option-1 = (withCabalFork cabalOption1Source).cabal-sandstone;
   cabal-fork-option-1 = (withCabalFork cabalOption1Source).cabal-fork;
+
+  cabal-sandstone-option-2 = (withCabalFork cabalOption2Source).cabal-sandstone;
+  cabal-fork-option-2 = (withCabalFork cabalOption2Source).cabal-fork;
 
   nix = (builtins.getFlake "github:NixOS/nix/88907193c54fcd5184cf59d14b693188e2875168").packages.${system}.nix;
 
