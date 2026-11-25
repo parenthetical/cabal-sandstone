@@ -204,7 +204,7 @@ projectBuilder = do
           Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
           unpackTarball unit (built (opaque fetchTarballDerivation))
         -- cabal fetches a source-repository-package and writes its sdist
-        -- tarball, which cabal-sandstone build-units adds to the store.
+        -- tarball, which the build backend adds to the store.
         RemoteSourceRepoPackage _ (Just tarballPath)
           | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
               unpackTarball unit (opaque tarball)

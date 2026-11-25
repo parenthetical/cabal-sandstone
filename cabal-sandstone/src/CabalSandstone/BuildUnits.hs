@@ -1,13 +1,17 @@
 -- | The cabal fork's @CABAL_BUILD_BACKEND@: builds the units that cabal
 -- asks for with the project derivation and links each one's installed
--- files at cabal's path.
+-- files at cabal's path. It also tells cabal which pkg-config modules
+-- the pkg-config map has, for planning.
 module CabalSandstone.BuildUnits
   ( buildUnitsCommand
+  , pkgConfigModulesCommand
   ) where
 
 import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, mfilter, unless)
+import Data.Foldable (for_)
 import Data.List qualified as List
+import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import System.Directory (canonicalizePath, createDirectory, getSymbolicLinkTarget)
@@ -30,6 +34,7 @@ import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
 import CabalSandstone.Derivations
+import CabalSandstone.PkgConfigMap (PkgConfigMap (..), readPkgConfigMap)
 import CabalSandstone.Project (packageSourceLines, unitText)
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
@@ -47,6 +52,27 @@ parseUnitRequests = traverse parseLine . filter (not . null) . lines
     parseLine line = case break (== '\t') line of
       (unitId, '\t' : link) -> Right (UnitRequest (mkUnitId unitId) link)
       _ -> Left $ "not a unit and a path: " <> line
+
+-- | Print a line @module NAME@ for each module of the pkg-config map,
+-- and a line @file PATH@ with the map's file, which cabal monitors. The
+-- map is a deriving path, so this builds the map, but none of the
+-- libraries.
+pkgConfigModulesCommand :: IO ()
+pkgConfigModulesCommand = do
+  storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
+  pkgConfigMap <-
+    traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
+      =<< lookupEnv "CABAL_SANDSTONE_PKG_CONFIG_MAP"
+  for_ pkgConfigMap $ \derivingPath -> do
+    printedOutPaths <- readProcess "nix" (
+      ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
+        <> storeArguments
+        <> ["build", "--no-link", "--print-out-paths", T.unpack (renderDerivingPath derivingPath)]) ""
+    mapFile <- case lines printedOutPaths of
+      [path] -> pure path
+      _ -> fail $ "nix build didn't print one path for the pkg-config map: " <> printedOutPaths
+    PkgConfigMap{pkgConfigModules} <- readPkgConfigMap mapFile
+    putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules]
 
 buildUnitsCommand :: FilePath -> FilePath -> IO ()
 buildUnitsCommand planFile unitsFile = do
