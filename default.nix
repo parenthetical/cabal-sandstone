@@ -107,8 +107,15 @@ rec {
     packages = p: [ p.cabal-sandstone-unwrapped ];
   };
 
-  # The package index that the tests pass to cabal-sandstone.
-  testPackageIndex = pkgs.all-cabal-hashes;
+  # The package index that the tests pass to cabal-sandstone. The pinned
+  # nixpkgs has a Hackage snapshot from 2026-04-24, which lacks the
+  # revisions that allow GHC 9.14's base and template-haskell. This is
+  # the snapshot of nixpkgs' haskell-updates branch.
+  testPackageIndex = pkgs.fetchurl {
+    name = "all-cabal-hashes-ddc1c74.tar.gz";
+    url = "https://github.com/commercialhaskell/all-cabal-hashes/archive/ddc1c746eaf28cac8e70f05000498ab101da822e.tar.gz";
+    sha256 = "17cgbbxq95566z4bkqkm1k0rf93f4k14k2apdj1xzlp2nkghkb4k";
+  };
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path.
   testGhc = pkgs.haskell.compiler.ghc9141;
