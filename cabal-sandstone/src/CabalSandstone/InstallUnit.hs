@@ -21,7 +21,14 @@ import Data.ByteString qualified as BS
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
+import Distribution.Pretty (prettyShow)
 import Distribution.Simple (defaultMainArgs)
+import Distribution.Simple.Configure (getPersistBuildConfig)
+import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
+import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
+import Distribution.Types.TargetInfo (TargetInfo (targetCLBI))
+import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (componentLocalName))
+import Distribution.Utils.Path (makeSymbolicPath)
 import System.Directory
 import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
@@ -182,6 +189,7 @@ installUnitBuilder = do
   hasInstalledFiles <- doesDirectoryExist (destination <> prefix)
   when hasInstalledFiles $
     callProcess "cp" ["-r", destination <> prefix </> ".", outputPath </> "."]
+  when isBuiltPerModule $ copyTestAndBenchmarkExecutables outputPath
 
   when isRegistered $ do
     runSetup ["register", "--gen-pkg-config=" <> T.pack registration]
@@ -200,6 +208,27 @@ installUnitBuilder = do
 
   when isRegistered $
     callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> outputPath </> "package.conf.d"]
+
+-- | @Setup copy@ doesn't install test suites and benchmarks, so their
+-- executables are copied to @bin@ from the build directory, where cabal
+-- runs them from. A detailed test suite runs a stub executable.
+copyTestAndBenchmarkExecutables :: FilePath -> IO ()
+copyTestAndBenchmarkExecutables outputPath = do
+  buildConfig <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
+  let executableNames =
+        [ executable
+        | target <- allTargetsInBuildOrder' (localPkgDescr buildConfig) buildConfig
+        , executable <- case componentLocalName (targetCLBI target) of
+            CTestName name -> [prettyShow name, prettyShow name <> "Stub"]
+            CBenchName name -> [prettyShow name]
+            _ -> []
+        ]
+  forM_ executableNames $ \name -> do
+    let built = "dist" </> "build" </> name </> name
+    exists <- doesFileExist built
+    when exists $ do
+      createDirectoryIfMissing True (outputPath </> "bin")
+      callProcess "cp" [built, outputPath </> "bin" </> name]
 
 -- | Replace every occurrence of a byte string in the regular files of
 -- a directory tree. The replacement has the same length, so offsets in
