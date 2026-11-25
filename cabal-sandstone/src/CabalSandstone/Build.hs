@@ -16,10 +16,16 @@ import Data.Traversable (for)
 import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitFailure)
-import System.FilePath (splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process hiding (env)
+
+import Distribution.Client.SrcDist (allPackageSourceFiles)
+import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
+import Distribution.PackageDescription (BuildType (Simple), buildType)
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -122,6 +128,21 @@ projectFiles root = do
         isDirectory <- doesDirectoryExist (root </> path)
         if isDirectory then walk path else pure [path]
 
+-- | For @build-type: Simple@, the files that @cabal sdist@ archives. Any
+-- other build type runs its own @Setup@, which can read any file, so it
+-- gets every project file in its directory. Paths are relative to the
+-- project root.
+packageSourceFiles :: FilePath -> [FilePath] -> FilePath -> IO [FilePath]
+packageSourceFiles root files directory = do
+  let packageDirectory = root </> directory
+      verbosity = mkVerbosity defaultVerbosityHandles silent
+  description <-
+    flattenPackageDescription
+      <$> tryReadAddSourcePackageDesc verbosity packageDirectory "cannot read the package's cabal file"
+  if buildType description == Simple
+    then map (normalise . (directory </>)) <$> allPackageSourceFiles verbosity packageDirectory
+    else pure [file | file <- files, directory == "." || (directory <> "/") `List.isPrefixOf` file]
+
 -- | Whether planning reads the file: a @.cabal@ file or a project file.
 isPlanningInput :: FilePath -> Bool
 isPlanningInput file =
@@ -171,8 +192,8 @@ buildCommand arguments = do
     sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, directory) -> do
       let copy = temporary </> ("source-" <> show index)
       createDirectory copy
-      forM_ [file | file <- files, directory == "." || (directory <> "/") `List.isPrefixOf` file] $ \file ->
-        copyFileTo root copy file
+      sourceFiles <- packageSourceFiles root files directory
+      forM_ sourceFiles $ \file -> copyFileTo root copy file
       pure (directory, if directory == "." then copy else copy </> directory)
 
     added <- runStoreRpc (daemonSocket options) $ do
