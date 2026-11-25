@@ -1,9 +1,11 @@
 {
   description = "cabal-sandstone: build a Cabal project as per-module Nix derivations";
 
-  # Relative URLs resolve against this flake's directory, also when another
-  # flake takes this one as an input. cabal is a shallow clone, and
-  # hnix-store's overlay needs its Nix submodule from GitHub.
+  # Relative URLs resolve against this flake's directory. A flake that takes
+  # this one as an input resolves them against its own directory when it has
+  # to fetch them, so it has to override them with absolute URLs. cabal is a
+  # shallow clone, and hnix-store's overlay needs its Nix submodule from
+  # GitHub.
   inputs = {
     sandstone-source = {
       url = "git+file:./sandstone?ref=cabal-sandstone";
