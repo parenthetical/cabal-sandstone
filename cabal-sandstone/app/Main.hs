@@ -10,6 +10,7 @@ import CabalSandstone.InstallUnit (installUnitBuilder)
 import CabalSandstone.PackageIndex (packageIndexBuilder)
 import CabalSandstone.PackageSkeleton (packageSkeletonBuilder)
 import CabalSandstone.PackageSource (unpackSourceBuilder)
+import CabalSandstone.PkgConfigMap (pkgConfigModuleBuilder)
 import CabalSandstone.Project (projectBuilder)
 import CabalSandstone.ProjectPlan (projectPlanBuilder)
 import CabalSandstone.UnitPlan (configureUnitBuilder, plannedRegistrationBuilder, unitPlanBuilder)
@@ -28,6 +29,7 @@ main = do
     ["builder", "planned-registration"] -> plannedRegistrationBuilder
     ["builder", "unit-plan"] -> unitPlanBuilder
     ["builder", "install-unit"] -> installUnitBuilder
+    ["builder", "pkg-config-module"] -> pkgConfigModuleBuilder
     -- What the cabal fork runs with CABAL_HASKELL_MODULE_BUILDER.
     ["compile-haskell-modules", commandsFile] -> haskellModuleBuilder commandsFile
     -- What the cabal fork runs with CABAL_BUILD_BACKEND.

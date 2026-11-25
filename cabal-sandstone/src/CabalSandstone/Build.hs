@@ -80,8 +80,8 @@ usage = unlines
   , "  --lock-file PATH       the hashes of the project's source-repository-packages"
   , "                         (default: cabal-sandstone.lock.json in the project directory)"
   , "  --system-dependency DERIVING_PATH"
-  , "                         a C library or a program that packages need, such as"
-  , "                         pkg-config; can be given more than once"
+  , "                         a C library without a .pc file, or a program, that"
+  , "                         packages need; can be given more than once"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
@@ -264,12 +264,18 @@ buildCommand arguments = do
 
       insertBuilder $
         builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
-          ([planOutput, compilerDescriptionOutput, opaque description, ghc] <> map (opaque . snd) sources <> map snd repositories <> systemDependencies)
+          ( [planOutput, compilerDescriptionOutput, opaque description, ghc]
+              <> map (opaque . snd) sources
+              <> map snd repositories
+              <> maybe [] pure pkgConfigMap
+              <> systemDependencies
+          )
           [ ("plan", rendered planOutput)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
           , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
+          , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           ]
     either (fail . show) pure added

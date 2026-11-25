@@ -21,6 +21,7 @@ import Data.ByteString qualified as BS
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
+import Data.Text.IO qualified as T
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple (defaultMainArgs)
 import Distribution.Simple.Configure (getPersistBuildConfig)
@@ -61,6 +62,9 @@ data InstallInputs = InstallInputs
   , installBuildTools :: [Text]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
+  , installPkgConfigDirectoryLists :: [Text]
+  -- ^ The files that list the pkg-config directories of the unit's
+  -- pkg-config modules.
   , installSystemDependencies :: [Text]
   , installIsRegistered :: Bool
   -- ^ Whether the unit is a library, which gets an entry in a package
@@ -78,6 +82,7 @@ installEnvironment inputs =
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
   , ("outputDirectory", maybe "" snd (installCompiledModules inputs))
   , ("buildTools", argumentLines (installBuildTools inputs))
+  , ("pkgConfigDirectoryLists", argumentLines (installPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (installSystemDependencies inputs))
   , ("setupPackageIds", argumentLines (setupPackageIds (installSetupDependencies inputs)))
   , ("setupPackageDbs", argumentLines (setupInstalledPackages (installSetupDependencies inputs)))
@@ -112,12 +117,20 @@ configureArgumentsFor name ghc planArguments packageDbs =
 
 -- | Put the build tools and the programs of the system dependencies on
 -- @PATH@, after the given directories, and set the variables that make
--- @pkg-config@ and the C compiler find the system dependencies.
-useProgramsAndSystemDependencies :: [Text] -> [Text] -> [Text] -> IO ()
-useProgramsAndSystemDependencies firstDirectories buildTools systemDependencies = do
+-- @pkg-config@ and the C compiler find the unit's pkg-config modules and
+-- the system dependencies.
+useProgramsAndSystemDependencies
+  :: [Text]
+  -> [Text]
+  -> [Text]
+  -- ^ The files that list the pkg-config directories.
+  -> [Text]
+  -> IO ()
+useProgramsAndSystemDependencies firstDirectories buildTools pkgConfigDirectoryLists systemDependencies = do
+  pkgConfigDirectories <- concatMap fromArgumentLines <$> traverse (T.readFile . T.unpack) pkgConfigDirectoryLists
   setEnv "PATH" $ T.unpack $ T.intercalate ":" $
     firstDirectories <> programDirectories (buildTools <> systemDependencies)
-  forM_ (searchPathVariables systemDependencies) $ \(variable, value) ->
+  forM_ (searchPathVariables pkgConfigDirectories systemDependencies) $ \(variable, value) ->
     setEnv (T.unpack variable) (T.unpack value)
 
 -- | Run a command of the Cabal library on the package in the current
@@ -137,6 +150,7 @@ installUnitBuilder = do
   compiledModules <- getEnv "compiledModules"
   outputDirectory <- getEnv "outputDirectory"
   buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
+  pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
   systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
   coreutils <- T.pack <$> getEnv "coreutils"
   setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
@@ -153,7 +167,7 @@ installUnitBuilder = do
       prefix = T.unpack (placeholderPrefix name)
       isBuiltPerModule = not (null compiledModules)
 
-  useProgramsAndSystemDependencies [coreutils <> "/bin"] buildTools systemDependencies
+  useProgramsAndSystemDependencies [coreutils <> "/bin"] buildTools pkgConfigDirectoryLists systemDependencies
   callProcess "cp" ["-r", "--no-preserve=mode", source, work]
   setCurrentDirectory work
 

@@ -1,6 +1,6 @@
 #!/usr/bin/env bash
 # Builds an executable with pkgconfig-depends on zlib that calls a zlib
-# function. zlib and pkg-config are system dependencies of the build.
+# function. zlib and pkg-config come from the test's pkg-config map.
 #
 # Usage: test/test-store.sh test/pkg-config.sh
 set -euo pipefail
@@ -9,8 +9,6 @@ repository=$(cd "$(dirname "$0")/.." && pwd)
 scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 source "$repository/test/lib.sh"
-
-export TEST_SYSTEM_DEPENDENCIES="pkgs.pkg-config^out pkgs.zlib^dev"
 
 cp -r "$repository/test/fixtures/pkg-config" "$scratch/project"
 echo "-- $scratch" >> "$scratch/project/app/Main.hs"

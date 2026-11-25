@@ -25,6 +25,7 @@ import Data.Map qualified as Map
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
+import Data.Traversable (for)
 import Data.Vector qualified as V
 import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectPlanning
@@ -71,6 +72,7 @@ import CabalSandstone.Derivations
 import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
 import CabalSandstone.PackageSkeleton (copySkeleton)
+import CabalSandstone.PkgConfigMap
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 import CabalSandstone.InstallUnit
@@ -136,6 +138,12 @@ projectBuilder = do
   requestedUnits <- maybe [] (map (mkUnitId . T.unpack) . fromArgumentLines . T.pack) <$> lookupEnv "units"
   ghc <- either fail pure . parseStorePath . T.pack =<< getEnv "ghc"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
+  -- Empty without a map.
+  pkgConfigMapPath <- getEnv "pkgConfigMap"
+  pkgConfigMap <-
+    if null pkgConfigMapPath
+      then pure Nothing
+      else Just <$> ((,) <$> either fail pure (parseStorePath (T.pack pkgConfigMapPath)) <*> readPkgConfigMap pkgConfigMapPath)
   tools <- toolsFromEnvironment id
   program <- builderProgramFromExecutable
   scratchDirectory <- getEnv "NIX_BUILD_TOP"
@@ -254,6 +262,20 @@ projectBuilder = do
         ElabComponent component -> compComponentName component
         ElabPackage _ -> Nothing
 
+      -- The files that list the pkg-config directories of a unit's
+      -- pkg-config modules, and pkg-config itself when it has any.
+      pkgConfigInputsOf unit = case map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit) of
+        [] -> pure ([], [])
+        moduleNames -> case pkgConfigMap of
+          Nothing -> fail $ prettyShow (elabUnitId unit) <> " depends on pkg-config modules, and there is no pkg-config map"
+          Just (mapFile, PkgConfigMap{pkgConfigProgram, pkgConfigModules}) -> do
+            directoryLists <- for moduleNames $ \moduleName -> case Map.lookup moduleName pkgConfigModules of
+              Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> prettyShow (elabUnitId unit) <> " depends on"
+              Just module' -> do
+                Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver program tools mapFile moduleName module')
+                pure (resolvedPkgConfigDirectories resolver)
+            pure ([pkgConfigProgram], directoryLists)
+
       unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
       unitDerivation unitId = do
         known <- gets (Map.lookup unitId)
@@ -284,6 +306,7 @@ projectBuilder = do
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
             (source, sourceDirectory, skeleton) <- lift $ sourceOf unit
+            (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
             let unitName = unitText unitId
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
@@ -312,7 +335,7 @@ projectBuilder = do
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = elabRequiresRegistration unit
-                installedBuildTools = map installedUnit buildToolDerivations
+                buildTools = map installedUnit buildToolDerivations <> pkgConfigTools
                 installedSetupPackages = map installedUnit setupDerivations
                 planArguments compatibility = map T.pack $ configureArguments compatibility installPlan sharedConfig unit
             derivation <-
@@ -324,7 +347,8 @@ projectBuilder = do
                       ( [opaque ghc, source]
                           <> map opaque systemDependencies
                           <> installedDependencies
-                          <> installedBuildTools
+                          <> buildTools
+                          <> pkgConfigDirectoryLists
                           <> installedSetupPackages
                       )
                       ( installEnvironment InstallInputs
@@ -339,7 +363,8 @@ projectBuilder = do
                               { setupPackageIds = map unitText setupUnitIds
                               , setupInstalledPackages = map rendered installedSetupPackages
                               }
-                          , installBuildTools = map rendered installedBuildTools
+                          , installBuildTools = map rendered buildTools
+                          , installPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , installSystemDependencies = map renderStorePath systemDependencies
                           , installIsRegistered = isLibrary
                           , installName = unitName
@@ -375,7 +400,8 @@ projectBuilder = do
                       ( [opaque ghc, skeleton]
                           <> map opaque systemDependencies
                           <> map (fst . snd) dependencyDatabases
-                          <> installedBuildTools
+                          <> buildTools
+                          <> pkgConfigDirectoryLists
                       )
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
@@ -383,7 +409,8 @@ projectBuilder = do
                           , configureInstallName = unitName
                           , configurePlanArguments = planArguments UnderstoodByThisProgram
                           , configureDependencyDatabases = [(name, database) | (name, (_, database)) <- dependencyDatabases]
-                          , configureBuildTools = map rendered installedBuildTools
+                          , configureBuildTools = map rendered buildTools
+                          , configurePkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , configureSystemDependencies = map renderStorePath systemDependencies
                           }
                       )
@@ -402,7 +429,8 @@ projectBuilder = do
                                 _ -> [installedUnit dependencyDerivation]
                             | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                             ]
-                          <> installedBuildTools
+                          <> buildTools
+                          <> pkgConfigDirectoryLists
                       )
                       ( unitPlanEnvironment UnitPlanInputs
                           { unitGhc = ghcText
@@ -411,7 +439,8 @@ projectBuilder = do
                           , unitConfigured = rendered configured
                           , unitConfigureArguments = planArguments UnderstoodByThisProgram
                           , unitDependencies = dependencies
-                          , unitBuildTools = map rendered installedBuildTools
+                          , unitBuildTools = map rendered buildTools
+                          , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies
                           , unitIsLibrary = isLibrary
                           }

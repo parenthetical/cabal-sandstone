@@ -98,6 +98,9 @@ data UnitPlanInputs = UnitPlanInputs
   , unitBuildTools :: [Text]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
+  , unitPkgConfigDirectoryLists :: [Text]
+  -- ^ The files that list the pkg-config directories of the unit's
+  -- pkg-config modules.
   , unitSystemDependencies :: [Text]
   , unitIsLibrary :: Bool
   -- ^ A library's plan writes a module map for the units that depend on
@@ -115,6 +118,7 @@ unitPlanEnvironment inputs =
   , ("configureArguments", argumentLines (unitConfigureArguments inputs))
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
   , ("buildTools", argumentLines (unitBuildTools inputs))
+  , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   ]
@@ -151,6 +155,7 @@ data ConfigureUnitInputs = ConfigureUnitInputs
   , configureDependencyDatabases :: [(Text, DependencyDatabase)]
   -- ^ By unit name.
   , configureBuildTools :: [Text]
+  , configurePkgConfigDirectoryLists :: [Text]
   , configureSystemDependencies :: [Text]
   }
 
@@ -173,6 +178,7 @@ configureUnitEnvironment inputs =
         ]
     )
   , ("buildTools", argumentLines (configureBuildTools inputs))
+  , ("pkgConfigDirectoryLists", argumentLines (configurePkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (configureSystemDependencies inputs))
   ]
 
@@ -187,6 +193,7 @@ configureUnitBuilder = do
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   databases <- either fail pure . traverse parseDependencyDatabase . fromArgumentLines . T.pack =<< getEnv "dependencyDatabases"
   buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
+  pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
   systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
   coreutilsPath <- T.pack <$> getEnv "coreutils"
   outputPath <- getEnv "out"
@@ -194,7 +201,7 @@ configureUnitBuilder = do
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
       packageDbOf name = dependencyDirectory name <> "/package.conf.d"
-  useProgramsAndSystemDependencies [coreutilsPath <> "/bin"] buildTools systemDependencies
+  useProgramsAndSystemDependencies [coreutilsPath <> "/bin"] buildTools pkgConfigDirectoryLists systemDependencies
   callProcess "cp" ["-r", "--no-preserve=mode", skeleton, work]
   forM_ databases $ \(name, database) -> do
     let packageDb = work </> T.unpack (packageDbOf name)
@@ -268,6 +275,7 @@ unitPlanBuilder = do
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   isLibrary <- not . null <$> getEnv "isLibrary"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
+  pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   let plannedDependencies =
         [ (dependency, registration, modules)
@@ -299,6 +307,7 @@ unitPlanBuilder = do
   useProgramsAndSystemDependencies
     [renderStorePath (coreutils tools) <> "/bin"]
     (map renderStorePath buildTools)
+    (map renderStorePath pkgConfigDirectoryLists)
     (map renderStorePath systemDependencies)
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
@@ -475,8 +484,9 @@ unitPlanBuilder = do
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
           -- Cabal turns what pkg-config reports into flags with the
-          -- libraries' include directories.
-          , flagInputs = map opaque systemDependencies
+          -- libraries' include directories, which are in the closures
+          -- of the pkg-config directory lists.
+          , flagInputs = map opaque (pkgConfigDirectoryLists <> systemDependencies)
           , toolPaths = map opaque programInputs
           , workingDirectoryEntries =
               -- Cabal's flags name files of the configured build
@@ -495,6 +505,7 @@ unitPlanBuilder = do
         ( [opaque skeleton, opaque ghc, compiledModules]
             <> installedUnits
             <> map opaque programInputs
+            <> map opaque pkgConfigDirectoryLists
         )
         ( installEnvironment InstallInputs
             { installGhc = ghcText
@@ -507,6 +518,7 @@ unitPlanBuilder = do
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools
+            , installPkgConfigDirectoryLists = map renderStorePath pkgConfigDirectoryLists
             , installSystemDependencies = map renderStorePath systemDependencies
             , installIsRegistered = isLibrary
             , installName = installName

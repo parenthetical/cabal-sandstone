@@ -6,7 +6,7 @@ module CabalSandstone.BuildUnits
   ) where
 
 import Control.Exception (IOException, try)
-import Control.Monad (forM, forM_, unless)
+import Control.Monad (forM, forM_, mfilter, unless)
 import Data.List qualified as List
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
@@ -59,6 +59,9 @@ buildUnitsCommand planFile unitsFile = do
   systemDependencies <-
     traverse (either fail pure . parseDerivingPath . T.pack) . words . maybe "" id
       =<< lookupEnv "CABAL_SANDSTONE_SYSTEM_DEPENDENCIES"
+  pkgConfigMap <-
+    traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
+      =<< lookupEnv "CABAL_SANDSTONE_PKG_CONFIG_MAP"
 
   -- The derivations run the compiler that cabal planned with, so it has
   -- to be in the store.
@@ -116,12 +119,13 @@ buildUnitsCommand planFile unitsFile = do
 
       insertBuilder $
         builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
-          ([opaque plan, compilerDescriptionOutput, ghc] <> map (opaque . snd) sources <> systemDependencies)
+          ([opaque plan, compilerDescriptionOutput, ghc] <> map (opaque . snd) sources <> maybe [] pure pkgConfigMap <> systemDependencies)
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", "")
           , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
+          , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           , ("units", argumentLines [T.pack (prettyShow (requestedUnit request)) | request <- requests])
           ]
