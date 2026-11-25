@@ -68,15 +68,19 @@ buildUnitsCommand planFile unitsFile = do
   ghc <- either (\_ -> fail $ "the compiler is not in the Nix store: " <> compilerPath) (pure . opaque) $
     storeObjectOf (T.pack compilerPath)
 
-  let packageDirectories = List.nub
-        [ dropTrailingPathSeparator (normalise directory)
+  let sourceLocations =
+        [ elabPkgSourceLocation unit
         | planUnit <- InstallPlan.toList installPlan
         , unit <- case planUnit of
             InstallPlan.Configured unit -> [unit]
             InstallPlan.Installed unit -> [unit]
             InstallPlan.PreExisting _ -> []
-        , LocalUnpackedPackage directory <- [elabPkgSourceLocation unit]
         ]
+      packageDirectories = List.nub
+        [dropTrailingPathSeparator (normalise directory) | LocalUnpackedPackage directory <- sourceLocations]
+      -- The sdist tarballs that cabal writes for source-repository-packages.
+      repositoryTarballs = List.nub
+        [normalise tarball | RemoteSourceRepoPackage _ (Just tarball) <- sourceLocations]
 
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
     sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, directory) -> do
@@ -96,8 +100,11 @@ buildUnitsCommand planFile unitsFile = do
             pure inserted
 
       plan <- insert planFile "cabal-plan"
-      sources <- forM sourceCopies $ \(directory, sourceCopy) ->
+      directorySources <- forM sourceCopies $ \(directory, sourceCopy) ->
         (,) directory <$> insert sourceCopy (storeNameify (T.pack ("source-" <> takeFileName directory)))
+      tarballSources <- forM repositoryTarballs $ \tarball ->
+        (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
+      let sources = directorySources <> tarballSources
 
       compilerDescription <- insertBuilder $
         builderDerivation program tools "compiler-description" ValueOutput ["builder", "compiler-description"]

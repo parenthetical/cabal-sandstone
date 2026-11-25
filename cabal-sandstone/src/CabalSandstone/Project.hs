@@ -84,10 +84,11 @@ import CabalSandstone.UnitPlan
   , unitPlanEnvironment
   )
 
--- | The source directory in the store of each package of the project,
--- by the package's directory, as the value of an environment variable.
--- The directory is relative to the project root, or absolute for a plan
--- that cabal made outside a derivation.
+-- | The source in the store of each package of the project, by where the
+-- plan has it, as the value of an environment variable. That is the
+-- package's directory relative to the project root, or for a plan that
+-- cabal made outside a derivation, the package's directory or the sdist
+-- tarball of a source-repository-package.
 packageSourceLines :: [(FilePath, StorePath)] -> Text
 packageSourceLines sources =
   argumentLines [T.pack directory <> "\t" <> renderStorePath source | (directory, source) <- sources]
@@ -193,25 +194,34 @@ projectBuilder = do
           (tarball, _) <- either fail pure $
             tarballDerivation (T.pack (prettyShow tarballPackageId) <> ".tar.gz") (T.pack (hackageTarballUrl tarballPackageId)) sha256
           Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
-          cabalFile <- case elabPkgDescriptionOverride unit of
-            Nothing -> pure Nothing
-            Just contents -> do
-              let file = scratchDirectory </> prettyShow tarballPackageId <> ".cabal"
-              liftIO $ LBS.writeFile file contents
-              Right inserted <- insertFileFromPath remoteStoreOps file (T.pack (prettyShow tarballPackageId) <> ".cabal")
-              pure (Just inserted)
-          Right unpackDerivation <- insertDerivation remoteStoreOps $
-            builderDerivation program tools (T.pack (prettyShow tarballPackageId) <> "-source") ValueOutput ["builder", "unpack-source"]
-              ([built (opaque fetchTarballDerivation)] <> maybe [] (pure . opaque) cabalFile)
-              (unpackSourceEnvironment (rendered (built (opaque fetchTarballDerivation))) (renderStorePath <$> cabalFile))
-          let unpacked = built (opaque unpackDerivation)
-          -- The unpacked source isn't an input of this derivation, so a
-          -- derivation of its own writes the skeleton.
-          Right skeletonDerivation <- insertDerivation remoteStoreOps $
-            builderDerivation program tools (T.pack (prettyShow tarballPackageId) <> "-skeleton")
-              ValueOutput ["builder", "package-skeleton"] [unpacked] [("source", rendered unpacked)]
-          pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
+          unpackTarball unit (built (opaque fetchTarballDerivation))
+        -- cabal fetches a source-repository-package and writes its sdist
+        -- tarball, which cabal-sandstone build-units adds to the store.
+        RemoteSourceRepoPackage _ (Just tarballPath)
+          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+              unpackTarball unit (opaque tarball)
         _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
+
+      unpackTarball unit tarball = do
+        let name = prettyShow (packageId unit)
+        cabalFile <- case elabPkgDescriptionOverride unit of
+          Nothing -> pure Nothing
+          Just contents -> do
+            let file = scratchDirectory </> name <> ".cabal"
+            liftIO $ LBS.writeFile file contents
+            Right inserted <- insertFileFromPath remoteStoreOps file (T.pack name <> ".cabal")
+            pure (Just inserted)
+        Right unpackDerivation <- insertDerivation remoteStoreOps $
+          builderDerivation program tools (T.pack name <> "-source") ValueOutput ["builder", "unpack-source"]
+            ([tarball] <> maybe [] (pure . opaque) cabalFile)
+            (unpackSourceEnvironment (rendered tarball) (renderStorePath <$> cabalFile))
+        let unpacked = built (opaque unpackDerivation)
+        -- The unpacked source isn't an input of this derivation, so a
+        -- derivation of its own writes the skeleton.
+        Right skeletonDerivation <- insertDerivation remoteStoreOps $
+          builderDerivation program tools (T.pack name <> "-skeleton")
+            ValueOutput ["builder", "package-skeleton"] [unpacked] [("source", rendered unpacked)]
+        pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
 
       packageSourceKey directory
         | null projectRoot = dropTrailingPathSeparator (normalise directory)
