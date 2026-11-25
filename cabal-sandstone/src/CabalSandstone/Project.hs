@@ -42,6 +42,8 @@ import Distribution.Simple.Command (commandShowOptions)
 import Distribution.Simple.PackageIndex (lookupPackageName)
 import Distribution.Simple.Program.Db (defaultProgramDb)
 import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), configureCommand)
+import Distribution.Backpack (OpenModule (..), abstractUnitId)
+import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
 import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
@@ -310,6 +312,7 @@ projectBuilder = do
                           , unitBuildTools = map rendered installedBuildTools
                           , unitSystemDependencies = map renderStorePath systemDependencies
                           , unitRegistrationFields = if isLibrary then Just (registrationFields unit) else Nothing
+                          , unitReexportedModules = reexportedModules unit
                           }
                       )
                   pure (UnitPlanDerivation plan)
@@ -392,6 +395,16 @@ configureArguments compatibility plan shared unit =
           , setupVerbosity = mempty
           }
       }
+
+-- | The modules that a library provides from other modules, under the
+-- same name or another one, as ghc-pkg writes them.
+reexportedModules :: ElaboratedConfiguredPackage -> [Text]
+reexportedModules unit =
+  [ T.pack (prettyShow name) <> " from " <> T.pack (prettyShow providingUnitId) <> ":" <> T.pack (prettyShow originalName)
+  | (name, OpenModule providingUnit originalName) <- Map.toList (modShapeProvides (elabModuleShape unit))
+  , let providingUnitId = abstractUnitId providingUnit
+  , providingUnitId /= elabUnitId unit || originalName /= name
+  ]
 
 unitText :: UnitId -> Text
 unitText = storeNameify . T.pack . prettyShow

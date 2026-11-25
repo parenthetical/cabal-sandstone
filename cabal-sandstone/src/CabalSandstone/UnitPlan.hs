@@ -88,6 +88,9 @@ data UnitPlanInputs = UnitPlanInputs
   , unitRegistrationFields :: Maybe Text
   -- ^ For a library: the fields of its package database entry that the
   -- plan states, which are all but its modules.
+  , unitReexportedModules :: [Text]
+  -- ^ Re-exports in ghc-pkg's @exposed-modules@ syntax:
+  -- @Happy.Paths from happy-lib-2.2-tabular:Paths_happy_lib@.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -101,6 +104,7 @@ unitPlanEnvironment inputs =
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
   , ("registrationFields", maybe "" id (unitRegistrationFields inputs))
+  , ("reexportedModules", argumentLines (unitReexportedModules inputs))
   ]
 
 renderDependencyUnit :: DependencyUnit -> Text
@@ -148,6 +152,7 @@ unitPlanBuilder = do
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   registrationFields <- T.pack <$> getEnv "registrationFields"
+  reexportedModules <- fromArgumentLines . T.pack <$> getEnv "reexportedModules"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   let isRegistered = not (T.null registrationFields)
@@ -417,7 +422,7 @@ unitPlanBuilder = do
         T.writeFile (registrationDirectory </> T.unpack installName <> ".conf") $ T.unlines
           [ T.stripEnd registrationFields
           , "exposed: True"
-          , "exposed-modules: " <> T.unwords (map dottedName unitModules)
+          , "exposed-modules: " <> T.intercalate ", " (map dottedName unitModules <> reexportedModules)
           -- The directory next to the package database, where a
           -- compile derivation links the interfaces that it needs.
           , "import-dirs: ${pkgroot}/interfaces"
