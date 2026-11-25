@@ -152,7 +152,7 @@ buildUnitsCommand planFile unitsFile = do
     storeObjectOf (T.pack compilerPath)
 
   let sourceLocations =
-        [ elabPkgSourceLocation unit
+        [ (elabPkgSourceId unit, elabPkgSourceLocation unit)
         | planUnit <- InstallPlan.toList installPlan
         , unit <- case planUnit of
             InstallPlan.Configured unit -> [unit]
@@ -160,19 +160,21 @@ buildUnitsCommand planFile unitsFile = do
             InstallPlan.PreExisting _ -> []
         ]
       packageDirectories = List.nub
-        [dropTrailingPathSeparator (normalise directory) | LocalUnpackedPackage directory <- sourceLocations]
+        [ (dropTrailingPathSeparator (normalise directory), sourcePackage)
+        | (sourcePackage, LocalUnpackedPackage directory) <- sourceLocations
+        ]
       -- The sdist tarballs that cabal writes for source-repository-packages.
       repositoryTarballs = List.nub
-        [normalise tarball | RemoteSourceRepoPackage _ (Just tarball) <- sourceLocations]
+        [normalise tarball | (_, RemoteSourceRepoPackage _ (Just tarball)) <- sourceLocations]
 
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
-    sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, directory) -> do
+    sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, (directory, sourcePackage)) -> do
       let sourceCopy = temporaryDirectory </> ("source-" <> show index)
       createDirectory sourceCopy
       files <- projectFiles directory
       sourceFiles <- packageSourceFiles directory files "."
       forM_ sourceFiles $ copyFileTo directory sourceCopy
-      pure (directory, sourceCopy)
+      pure (directory, sourcePackage, sourceCopy)
 
     projectDerivationOrError <- runStoreRpc daemonSocket $ do
       let insert path name = do
@@ -183,8 +185,11 @@ buildUnitsCommand planFile unitsFile = do
             pure inserted
 
       plan <- insert planFile "cabal-plan"
-      directorySources <- forM sourceCopies $ \(directory, sourceCopy) ->
-        (,) directory <$> insert sourceCopy (storeNameify (T.pack ("source-" <> takeFileName directory)))
+      -- Named after the package, not the directory: a package at the
+      -- project root has the checkout as its directory, so the name and
+      -- the package's unit plans would differ between checkouts.
+      directorySources <- forM sourceCopies $ \(directory, sourcePackage, sourceCopy) ->
+        (,) directory <$> insert sourceCopy (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
       tarballSources <- forM repositoryTarballs $ \tarball ->
         (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
       let sources = directorySources <> tarballSources

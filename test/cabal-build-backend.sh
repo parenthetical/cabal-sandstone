@@ -108,4 +108,18 @@ run_cabal "$scratch/checkout" "$scratch/checkout.log" build all
 expect_compiled "$scratch/checkout.log" ""
 expect_not_built "$scratch/checkout.log" "-inplace.drv" "linking and installing a library"
 expect_not_built "$scratch/checkout.log" "-inplace-report.drv" "linking and installing the executable"
+expect_not_built "$scratch/checkout.log" "-inplace.drv.drv" "a library's unit plan"
 expect_output "$(cd "$scratch/checkout" && "$cabal" run report -v0 -w "$ghc/bin/ghc")" "total area: 16"
+
+# The directory of a package at the project root is the checkout itself,
+# whose name differs between checkouts. A second checkout of such a
+# package also gets its unit plan from the store.
+cp -r "$repository/test/fixtures/simple-library" "$scratch/root-package"
+find "$scratch/root-package" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scratch" {} \;
+run_cabal "$scratch/root-package" "$scratch/root-package.log" build all
+expect_compiled "$scratch/root-package.log" "A B Nested.C "
+cp -r "$scratch/root-package" "$scratch/root-package-checkout"
+rm -rf "$scratch/root-package-checkout/dist-newstyle"
+run_cabal "$scratch/root-package-checkout" "$scratch/root-package-checkout.log" build all
+expect_compiled "$scratch/root-package-checkout.log" ""
+expect_not_built "$scratch/root-package-checkout.log" "-inplace.drv.drv" "the library's unit plan"
