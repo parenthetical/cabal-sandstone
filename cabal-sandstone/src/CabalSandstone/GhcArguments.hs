@@ -56,9 +56,12 @@ remapMakefile outputDirectory rawMakefile =
             Just prerequisite ->
               let target = withoutOutputPrefix rawTarget
                   (modulePath, _) = T.breakOn "." target
+                  hasExtension extensions = any (`T.isSuffixOf` prerequisite) extensions
+                  -- A literate source counts as the module's source too.
+                  -- Its real path is in the returned map.
                   sourceExtension
-                    | ".hs-boot" `T.isSuffixOf` prerequisite = Just "hs-boot"
-                    | ".hs" `T.isSuffixOf` prerequisite = Just "hs"
+                    | hasExtension [".hs-boot", ".lhs-boot"] = Just "hs-boot"
+                    | hasExtension [".hs", ".lhs"] = Just "hs"
                     | otherwise = Nothing
               in case sourceExtension of
                 Just extension ->
