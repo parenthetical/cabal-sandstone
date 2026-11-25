@@ -9,6 +9,10 @@ module CabalSandstone.UnitPlan
   ( unitPlanBuilder
   , unitPlanEnvironment
   , UnitPlanInputs (..)
+  , configureUnitBuilder
+  , configureUnitEnvironment
+  , ConfigureUnitInputs (..)
+  , DependencyDatabase (..)
   , DependencyUnit (..)
   , DependencyAvailability (..)
   , supportsInterfacesWithoutSelfRecompilation
@@ -82,6 +86,10 @@ data UnitPlanInputs = UnitPlanInputs
   { unitGhc :: Text
   , unitSource :: Text
   -- ^ The source directory of the unit's package.
+  , unitSkeleton :: Text
+  -- ^ The package's skeleton, for the install derivation.
+  , unitConfigured :: Text
+  -- ^ The output of the unit's configure derivation.
   , unitConfigureArguments :: [Text]
   -- ^ The arguments of the configure command from cabal's plan, without
   -- the compiler, the package databases and the install directories.
@@ -104,6 +112,8 @@ unitPlanEnvironment :: UnitPlanInputs -> [(Text, Text)]
 unitPlanEnvironment inputs =
   [ ("ghc", unitGhc inputs)
   , ("source", unitSource inputs)
+  , ("skeleton", unitSkeleton inputs)
+  , ("configured", unitConfigured inputs)
   , ("configureArguments", argumentLines (unitConfigureArguments inputs))
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
   , ("buildTools", argumentLines (unitBuildTools inputs))
@@ -127,6 +137,94 @@ parseDependencyUnit line = case T.splitOn "\t" line of
     (\parsed -> DependencyUnit name parsed (InstalledUnit installed)) <$> parseDerivingPath installedUnit
   _ -> Left $ "not a dependency unit: " <> T.unpack line
 
+-- | A dependency's package database entries, for configuring a unit.
+data DependencyDatabase
+  = -- | The entry that the dependency's plan writes before the dependency
+    -- is built.
+    PlannedRegistration Text
+  | -- | The installed dependency.
+    InstalledDatabase Text
+
+data ConfigureUnitInputs = ConfigureUnitInputs
+  { configureGhc :: Text
+  , configureSkeleton :: Text
+  , configureInstallName :: Text
+  -- ^ The name of the unit's install derivation, for the prefix.
+  , configurePlanArguments :: [Text]
+  , configureDependencyDatabases :: [(Text, DependencyDatabase)]
+  -- ^ By unit name.
+  , configureBuildTools :: [Text]
+  , configureSystemDependencies :: [Text]
+  }
+
+-- | The variables of a configure derivation. They name the dependencies'
+-- entries by output placeholders only, not by the dependencies' plan
+-- derivations, so an edit in a dependency doesn't change the derivation
+-- once Nix has resolved the placeholders.
+configureUnitEnvironment :: ConfigureUnitInputs -> [(Text, Text)]
+configureUnitEnvironment inputs =
+  [ ("ghc", configureGhc inputs)
+  , ("skeleton", configureSkeleton inputs)
+  , ("installName", configureInstallName inputs)
+  , ("configureArguments", argumentLines (configurePlanArguments inputs))
+  , ( "dependencyDatabases"
+    , argumentLines
+        [ T.intercalate "\t" $ name : case database of
+            PlannedRegistration registration -> ["planned", registration]
+            InstalledDatabase installed -> ["installed", installed]
+        | (name, database) <- configureDependencyDatabases inputs
+        ]
+    )
+  , ("buildTools", argumentLines (configureBuildTools inputs))
+  , ("systemDependencies", argumentLines (configureSystemDependencies inputs))
+  ]
+
+-- | Configure a unit on its package's skeleton and write its compiler
+-- calls. The output has the configured build directory, without the
+-- configuration itself, and the file of compiler calls.
+configureUnitBuilder :: IO ()
+configureUnitBuilder = do
+  ghc <- T.pack <$> getEnv "ghc"
+  skeleton <- getEnv "skeleton"
+  installName <- T.pack <$> getEnv "installName"
+  planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
+  databases <- either fail pure . traverse parseDependencyDatabase . fromArgumentLines . T.pack =<< getEnv "dependencyDatabases"
+  buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
+  systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
+  coreutilsPath <- T.pack <$> getEnv "coreutils"
+  outputPath <- getEnv "out"
+  buildTop <- getEnv "NIX_BUILD_TOP"
+  let work = buildTop </> "work"
+      commandsFile = buildTop </> "haskell-module-commands"
+      packageDbOf name = dependencyDirectory name <> "/package.conf.d"
+  useProgramsAndSystemDependencies [coreutilsPath <> "/bin"] buildTools systemDependencies
+  callProcess "cp" ["-r", "--no-preserve=mode", skeleton, work]
+  forM_ databases $ \(name, database) -> do
+    let packageDb = work </> T.unpack (packageDbOf name)
+    createDirectoryIfMissing True (takeDirectory packageDb)
+    case database of
+      PlannedRegistration registration -> callProcess "cp" ["-r", "--no-preserve=mode", T.unpack registration, packageDb]
+      InstalledDatabase installed -> createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
+  withCurrentDirectory work $ do
+    runCabal $ "configure" : configureArgumentsFor installName ghc planConfigureArguments (map (packageDbOf . fst) databases)
+    runCabal ["build", "--write-haskell-module-commands=" <> T.pack commandsFile]
+  createDirectoryIfMissing True outputPath
+  callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", outputPath </> "dist"]
+  -- ghc doesn't read the configuration, and the configuration changes
+  -- with the package databases.
+  removePathForcibly (outputPath </> "dist" </> "setup-config")
+  removePathForcibly (outputPath </> "dist" </> "cache")
+  hasCommands <- doesFileExist commandsFile
+  if hasCommands
+    then copyFile commandsFile (outputPath </> "haskell-module-commands")
+    else writeFile (outputPath </> "haskell-module-commands") ""
+
+parseDependencyDatabase :: Text -> Either String (Text, DependencyDatabase)
+parseDependencyDatabase line = case T.splitOn "\t" line of
+  [name, "planned", registration] -> Right (name, PlannedRegistration registration)
+  [name, "installed", installed] -> Right (name, InstalledDatabase installed)
+  _ -> Left $ "not a dependency database: " <> T.unpack line
+
 -- | GHC 9.14 and later can leave the data for a module's own
 -- recompilation check out of its interface. That data changes with
 -- every edit of the source, and modules that import the module don't
@@ -145,7 +243,10 @@ unitPlanBuilder = do
   -- A package of a repository can be in a directory of the store
   -- object with the repository's source.
   sourceDirectory <- T.pack <$> getEnv "source"
-  source <- either fail pure (storeObjectOf sourceDirectory)
+  skeletonDirectory <- T.pack <$> getEnv "skeleton"
+  skeleton <- either fail pure (storeObjectOf skeletonDirectory)
+  configuredDirectory <- getEnv "configured"
+  configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
   tools <- toolsFromEnvironment id
   program <- builderProgramFromExecutable
   platform <- T.pack <$> getEnv "system"
@@ -181,8 +282,7 @@ unitPlanBuilder = do
       ghcBin = T.unpack ghcText </> "bin"
       workingDirectoryName = "work"
       work = buildTop </> workingDirectoryName
-      haskellModuleCommands = buildTop </> "haskell-module-commands"
-      configuredTree = buildTop </> "configured-dist"
+      haskellModuleCommands = configuredDirectory </> "haskell-module-commands"
       extraFilesTree = buildTop </> "extra-files"
       packageDbOf dependency = dependencyDirectory (dependencyName dependency) <> "/package.conf.d"
       programInputs = buildTools <> systemDependencies
@@ -195,6 +295,9 @@ unitPlanBuilder = do
     (map renderStorePath systemDependencies)
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
+  -- The configured build directory has the generated modules and headers
+  -- that the compiler's arguments name.
+  callProcess "cp" ["-rT", "--no-preserve=mode", configuredDirectory </> "dist", work </> "dist"]
 
   -- A planned dependency is not built yet. Its entry in a package
   -- database lets Cabal configure against it, and an empty file for
@@ -217,11 +320,7 @@ unitPlanBuilder = do
   ghcVersion <- readProcess (ghcBin </> "ghc") ["--numeric-version"] ""
 
   (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, extraFiles, packageImports) <- withCurrentDirectory work $ do
-    runCabal $ "configure" : configureArgumentsFor installName ghcText planConfigureArguments (map packageDbOf dependencies)
-    runCabal ["build", "--write-haskell-module-commands=" <> T.pack haskellModuleCommands]
-
-    hasCommands <- doesFileExist haskellModuleCommands
-    commands <- if hasCommands then lines <$> readFile haskellModuleCommands else pure []
+    commands <- lines <$> readFile haskellModuleCommands
     -- Cabal calls the compiler once per way. The modules are compiled
     -- one at a time with the flags of the first call. A library without
     -- modules, such as one that only exists for older compilers, gets
@@ -315,16 +414,6 @@ unitPlanBuilder = do
           Right inserted <- insertFileFromPath remoteStoreOps path name
           pure inserted
 
-    -- Cabal's flags name files of the configured tree, such as its
-    -- generated modules and headers, so every compile derivation gets
-    -- the tree. The configuration itself is left out: @ghc@ doesn't read
-    -- it, and it changes with the package databases.
-    liftIO $ do
-      callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", configuredTree]
-      removePathForcibly (configuredTree </> "setup-config")
-      removePathForcibly (configuredTree </> "cache")
-    configuredTreePath <- insert configuredTree "configured-dist"
-
     -- One directory with all of them, so that a compile derivation
     -- copies them with one command. A package can state thousands.
     extraFileEntries <-
@@ -383,7 +472,9 @@ unitPlanBuilder = do
           , flagInputs = map opaque systemDependencies
           , toolPaths = map opaque programInputs
           , workingDirectoryEntries =
-              [WorkingDirectoryEntry "dist" (opaque configuredTreePath) ""]
+              -- Cabal's flags name files of the configured build
+              -- directory, so every compile derivation gets it.
+              [WorkingDirectoryEntry "dist" (opaque configured) "dist"]
                 <> extraFileEntries
           }
 
@@ -394,13 +485,15 @@ unitPlanBuilder = do
         compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
       builderDerivation program tools installName ValueOutput ["builder", "install-unit"]
-        ( [opaque source, opaque ghc, compiledModules]
+        ( [opaque skeleton, opaque ghc, compiledModules]
             <> installedUnits
             <> map opaque programInputs
         )
         ( installEnvironment InstallInputs
             { installGhc = ghcText
-            , installSource = sourceDirectory
+            -- Linking only checks that the module files exist, so an
+            -- edit that leaves the objects alone doesn't link again.
+            , installSource = skeletonDirectory
             , installConfigureArguments =
                 configureArgumentsFor installName ghcText planConfigureArguments
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]

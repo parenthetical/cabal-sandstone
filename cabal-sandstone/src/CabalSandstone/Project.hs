@@ -30,7 +30,7 @@ import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
-import Distribution.Package (mkPackageName, packageName, packageVersion)
+import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription (BuildType (Simple), buildType)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
@@ -65,7 +65,15 @@ import CabalSandstone.PackageSource
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 import CabalSandstone.InstallUnit
-import CabalSandstone.UnitPlan (DependencyAvailability (..), DependencyUnit (..), UnitPlanInputs (..), unitPlanEnvironment)
+import CabalSandstone.UnitPlan
+  ( ConfigureUnitInputs (..)
+  , DependencyAvailability (..)
+  , DependencyDatabase (..)
+  , DependencyUnit (..)
+  , UnitPlanInputs (..)
+  , configureUnitEnvironment
+  , unitPlanEnvironment
+  )
 
 -- | The source directory in the store of each package of the project,
 -- by the package's directory relative to the project root, as the
@@ -155,22 +163,22 @@ projectBuilder = do
           | otherwise -> do
               repository <- either fail pure (storeObjectOf (T.pack directory))
               pure (opaque repository, T.pack (dropTrailingPathSeparator (normalise directory)))
-        RepoTarballPackage _ packageId _ -> do
+        RepoTarballPackage _ tarballPackageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
-            Nothing -> fail $ "the plan does not have the hash of the source of " <> prettyShow packageId
+            Nothing -> fail $ "the plan does not have the hash of the source of " <> prettyShow tarballPackageId
           (tarball, _) <- either fail pure $
-            tarballDerivation (T.pack (prettyShow packageId) <> ".tar.gz") (T.pack (hackageTarballUrl packageId)) sha256
+            tarballDerivation (T.pack (prettyShow tarballPackageId) <> ".tar.gz") (T.pack (hackageTarballUrl tarballPackageId)) sha256
           Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
           cabalFile <- case elabPkgDescriptionOverride unit of
             Nothing -> pure Nothing
             Just contents -> do
-              let file = scratchDirectory </> prettyShow packageId <> ".cabal"
+              let file = scratchDirectory </> prettyShow tarballPackageId <> ".cabal"
               liftIO $ LBS.writeFile file contents
-              Right inserted <- insertFileFromPath remoteStoreOps file (T.pack (prettyShow packageId) <> ".cabal")
+              Right inserted <- insertFileFromPath remoteStoreOps file (T.pack (prettyShow tarballPackageId) <> ".cabal")
               pure (Just inserted)
           Right unpackDerivation <- insertDerivation remoteStoreOps $
-            builderDerivation program tools (T.pack (prettyShow packageId) <> "-source") ValueOutput ["builder", "unpack-source"]
+            builderDerivation program tools (T.pack (prettyShow tarballPackageId) <> "-source") ValueOutput ["builder", "unpack-source"]
               ([built (opaque fetchTarballDerivation)] <> maybe [] (pure . opaque) cabalFile)
               (unpackSourceEnvironment (rendered (built (opaque fetchTarballDerivation))) (renderStorePath <$> cabalFile))
           let unpacked = built (opaque unpackDerivation)
@@ -288,11 +296,43 @@ projectBuilder = do
                       )
                   pure (InstallDerivation install)
                 else do
+                  Right skeletonDerivation <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation program tools (storeNameify (T.pack (prettyShow (packageId unit))) <> "-skeleton")
+                      ValueOutput ["builder", "package-skeleton"] [source] [("source", sourceDirectory)]
+                  let skeleton = built (opaque skeletonDerivation)
+                      dependencyDatabases =
+                        [ ( unitText dependency
+                          , case dependencyDerivation of
+                              UnitPlanDerivation dependencyPlan
+                                | dependency `notElem` librariesToWaitFor ->
+                                    (planOutput registrationOutput dependencyPlan, PlannedRegistration (rendered (planOutput registrationOutput dependencyPlan)))
+                              _ -> (installedUnit dependencyDerivation, InstalledDatabase (rendered (installedUnit dependencyDerivation)))
+                          )
+                        | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
+                        ]
+                  Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation program tools (unitName <> "-configured") ValueOutput ["builder", "configure-unit"]
+                      ( [opaque ghc, skeleton]
+                          <> map opaque systemDependencies
+                          <> map (fst . snd) dependencyDatabases
+                          <> installedBuildTools
+                      )
+                      ( configureUnitEnvironment ConfigureUnitInputs
+                          { configureGhc = ghcText
+                          , configureSkeleton = rendered skeleton
+                          , configureInstallName = unitName
+                          , configurePlanArguments = planArguments UnderstoodByThisProgram
+                          , configureDependencyDatabases = [(name, database) | (name, (_, database)) <- dependencyDatabases]
+                          , configureBuildTools = map rendered installedBuildTools
+                          , configureSystemDependencies = map renderStorePath systemDependencies
+                          }
+                      )
+                  let configured = built (opaque configureDerivation)
                   Right plan <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation program tools (unitName <> ".drv")
                       (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
                       ["builder", "unit-plan"]
-                      ( [opaque ghc, source]
+                      ( [opaque ghc, source, skeleton, configured]
                           <> map opaque systemDependencies
                           <> concat
                             [ case dependencyDerivation of
@@ -307,6 +347,8 @@ projectBuilder = do
                       ( unitPlanEnvironment UnitPlanInputs
                           { unitGhc = ghcText
                           , unitSource = sourceDirectory
+                          , unitSkeleton = rendered skeleton
+                          , unitConfigured = rendered configured
                           , unitConfigureArguments = planArguments UnderstoodByThisProgram
                           , unitDependencies = dependencies
                           , unitBuildTools = map rendered installedBuildTools

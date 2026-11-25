@@ -33,6 +33,10 @@ expect_compiled "$scratch/second.log" ""
 echo "-- an edit that does not change the interface of A" >> "$scratch/second/src/A.hs"
 build_logged "$scratch/second" "$scratch/edited.log"
 expect_compiled "$scratch/edited.log" "A "
+# The edit leaves A's object as it was, and neither configuring nor
+# linking reads the module's source.
+expect_not_built "$scratch/edited.log" "-configured.drv" "configuring the unit"
+expect_not_built "$scratch/edited.log" "-inplace.drv" "linking and installing the unit"
 
 echo "-- an edit that does not change the interface of Nested.C" >> "$scratch/second/src/Nested/C.hs"
 build_logged "$scratch/second" "$scratch/dependency-edited.log"

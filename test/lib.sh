@@ -15,6 +15,17 @@ expect_compiled() {
   echo "ok: compiled '$actual'"
 }
 
+# Fails when the log shows a build of a derivation whose name ends in the
+# given suffix.
+expect_not_built() {
+  local log=$1 name_suffix=$2 description=$3
+  if grep -q "building '/nix/store/[a-z0-9]*-[^']*$name_suffix'" "$log"; then
+    echo "FAIL: $description ran" >&2
+    exit 1
+  fi
+  echo "ok: $description didn't run"
+}
+
 build_logged() {
   local project=$1 log=$2
   "$repository/test/build-fixture.sh" "$project" > "$log" 2>&1 || { cat "$log"; exit 1; }
