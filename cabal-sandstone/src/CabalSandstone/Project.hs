@@ -31,7 +31,14 @@ import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
-import Distribution.PackageDescription (BuildType (Simple), buildType)
+import Distribution.PackageDescription
+  ( BuildInfo (otherModules)
+  , BuildType (Simple)
+  , Library (exposedModules, libBuildInfo)
+  , buildType
+  , lookupComponent
+  )
+import Distribution.Types.Component (Component (CLib))
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -47,11 +54,13 @@ import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
 import Distribution.Types.UnitId (UnitId, newSimpleUnitId)
 import Distribution.Utils.Path (makeSymbolicPath)
 import Distribution.Version (Version)
+import System.Directory (createDirectoryIfMissing)
 import System.Environment (getEnv)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
+import System.Process (callProcess)
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
 import Sandstone.RemoteStore
@@ -91,19 +100,20 @@ parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLine
       _ -> Left $ "not a package source: " <> T.unpack line
 
 data UnitDerivation
-  = -- | A unit plan derivation. Its output is the unit's install
-    -- derivation.
-    UnitPlanDerivation StorePath
+  = -- | A unit plan derivation, whose output is the unit's install
+    -- derivation, and for a library the store path of its planned
+    -- package database entry.
+    UnitPlanDerivation StorePath (Maybe StorePath)
   | InstallDerivation StorePath
 
 installedUnit :: UnitDerivation -> SingleDerivedPath
 installedUnit = \case
-  UnitPlanDerivation plan -> built (built (opaque plan))
+  UnitPlanDerivation plan _ -> built (built (opaque plan))
   InstallDerivation install -> built (opaque install)
 
 unitDerivationPath :: UnitDerivation -> StorePath
 unitDerivationPath = \case
-  UnitPlanDerivation plan -> plan
+  UnitPlanDerivation plan _ -> plan
   InstallDerivation install -> install
 
 type UnitDerivations = Map UnitId UnitDerivation
@@ -270,10 +280,10 @@ projectBuilder = do
                       { dependencyName = unitText dependency
                       , dependencyInstalledUnit = installedUnit derivation
                       , dependencyAvailability = case derivation of
-                          UnitPlanDerivation plan
+                          UnitPlanDerivation plan (Just registration)
                             | dependency `notElem` librariesToWaitFor ->
                                 PlannedModules
-                                  (rendered (planOutput registrationOutput plan))
+                                  (renderStorePath registration)
                                   (rendered (planOutput modulesOutput plan))
                           _ -> InstalledUnit (rendered (installedUnit derivation))
                       }
@@ -315,12 +325,25 @@ projectBuilder = do
                       )
                   pure (InstallDerivation install)
                 else do
+                  -- Written from the plan, so dependents configure
+                  -- without waiting for this unit's plan.
+                  plannedRegistration <-
+                    if isLibrary
+                      then do
+                        let registrationDirectory = scratchDirectory </> "registration-" <> T.unpack unitName
+                        liftIO $ do
+                          createDirectoryIfMissing True registrationDirectory
+                          T.writeFile (registrationDirectory </> T.unpack unitName <> ".conf") (plannedRegistrationEntry unit)
+                          callProcess (T.unpack ghcText </> "bin/ghc-pkg") ["recache", "--package-db=" <> registrationDirectory]
+                        Right registration <- lift $ insertFileFromPath remoteStoreOps registrationDirectory (unitName <> "-registration")
+                        pure (Just registration)
+                      else pure Nothing
                   let dependencyDatabases =
                         [ ( unitText dependency
                           , case dependencyDerivation of
-                              UnitPlanDerivation dependencyPlan
+                              UnitPlanDerivation _ (Just registration)
                                 | dependency `notElem` librariesToWaitFor ->
-                                    (planOutput registrationOutput dependencyPlan, PlannedRegistration (rendered (planOutput registrationOutput dependencyPlan)))
+                                    (opaque registration, PlannedRegistration (renderStorePath registration))
                               _ -> (installedUnit dependencyDerivation, InstalledDatabase (rendered (installedUnit dependencyDerivation)))
                           )
                         | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
@@ -345,15 +368,15 @@ projectBuilder = do
                   let configured = built (opaque configureDerivation)
                   Right plan <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation program tools (unitName <> ".drv")
-                      (DerivationOutput (if isLibrary then [registrationOutput, modulesOutput] else []))
+                      (DerivationOutput (if isLibrary then [modulesOutput] else []))
                       ["builder", "unit-plan"]
                       ( [opaque ghc, source, skeleton, configured]
                           <> map opaque systemDependencies
                           <> concat
                             [ case dependencyDerivation of
-                                UnitPlanDerivation dependencyPlan
+                                UnitPlanDerivation dependencyPlan (Just registration)
                                   | dependency `notElem` librariesToWaitFor ->
-                                      [planOutput registrationOutput dependencyPlan, planOutput modulesOutput dependencyPlan]
+                                      [opaque registration, planOutput modulesOutput dependencyPlan]
                                 _ -> [installedUnit dependencyDerivation]
                             | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                             ]
@@ -368,11 +391,10 @@ projectBuilder = do
                           , unitDependencies = dependencies
                           , unitBuildTools = map rendered installedBuildTools
                           , unitSystemDependencies = map renderStorePath systemDependencies
-                          , unitRegistrationFields = if isLibrary then Just (registrationFields unit) else Nothing
-                          , unitReexportedModules = reexportedModules unit
+                          , unitIsLibrary = isLibrary
                           }
                       )
-                  pure (UnitPlanDerivation plan)
+                  pure (UnitPlanDerivation plan plannedRegistration)
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath (unitDerivationPath derivation)
             modify $ Map.insert unitId derivation
             pure derivation
@@ -466,24 +488,40 @@ reexportedModules unit =
 unitText :: UnitId -> Text
 unitText = storeNameify . T.pack . prettyShow
 
+-- | A library's package database entry before it is built. Its
+-- interfaces are next to the database, in @interfaces@, where a compile
+-- derivation links the ones it reads.
+plannedRegistrationEntry :: ElaboratedConfiguredPackage -> Text
+plannedRegistrationEntry unit = registrationFields unit <> T.unlines
+  [ "exposed: True"
+  , "exposed-modules: " <> T.intercalate ", " (map (T.pack . prettyShow) exposed <> reexportedModules unit)
+  , "hidden-modules: " <> T.unwords (map (T.pack . prettyShow) hidden)
+  , "import-dirs: ${pkgroot}/interfaces"
+  ]
+  where
+    (exposed, hidden) = case lookupComponent (elabPkgDescription unit) (CLibName (libraryNameOf unit)) of
+      Just (CLib library) -> (exposedModules library, otherModules (libBuildInfo library))
+      _ -> ([], [])
+
 -- | The fields of a library unit's package database entry that the
--- plan states. The unit plan derivation adds the modules.
+-- plan states, apart from its modules.
 registrationFields :: ElaboratedConfiguredPackage -> Text
 registrationFields unit = T.unlines $
-  [ "name: " <> T.pack (prettyShow (MungedPackageName (packageName unit) libraryName))
+  [ "name: " <> T.pack (prettyShow (MungedPackageName (packageName unit) (libraryNameOf unit)))
   , "version: " <> T.pack (prettyShow (packageVersion unit))
   , "visibility: public"
   , "id: " <> T.pack (prettyShow (elabUnitId unit))
   , "key: " <> T.pack (prettyShow (elabUnitId unit))
   , "depends: " <> T.unwords [T.pack (prettyShow (confInstId dependency)) | (dependency, _) <- elabLibDependencies unit]
   ]
-    <> case libraryName of
+    <> case libraryNameOf unit of
       LMainLibName -> []
       LSubLibName name ->
         [ "package-name: " <> T.pack (prettyShow (packageName unit))
         , "lib-name: " <> T.pack (prettyShow name)
         ]
-  where
-    libraryName = case elabPkgOrComp unit of
-      ElabComponent component | Just (CLibName name) <- compComponentName component -> name
-      _ -> LMainLibName
+
+libraryNameOf :: ElaboratedConfiguredPackage -> LibraryName
+libraryNameOf unit = case elabPkgOrComp unit of
+  ElabComponent component | Just (CLibName name) <- compComponentName component -> name
+  _ -> LMainLibName

@@ -98,12 +98,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
   , unitSystemDependencies :: [Text]
-  , unitRegistrationFields :: Maybe Text
-  -- ^ For a library: the fields of its package database entry that the
-  -- plan states, which are all but its modules.
-  , unitReexportedModules :: [Text]
-  -- ^ Re-exports in ghc-pkg's @exposed-modules@ syntax:
-  -- @Happy.Paths from happy-lib-2.2-tabular:Paths_happy_lib@.
+  , unitIsLibrary :: Bool
+  -- ^ A library's plan writes a module map for the units that depend on
+  -- it.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -118,8 +115,7 @@ unitPlanEnvironment inputs =
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
-  , ("registrationFields", maybe "" id (unitRegistrationFields inputs))
-  , ("reexportedModules", argumentLines (unitReexportedModules inputs))
+  , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   ]
 
 renderDependencyUnit :: DependencyUnit -> Text
@@ -257,12 +253,10 @@ unitPlanBuilder = do
   buildTop <- getEnv "NIX_BUILD_TOP"
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
-  registrationFields <- T.pack <$> getEnv "registrationFields"
-  reexportedModules <- fromArgumentLines . T.pack <$> getEnv "reexportedModules"
+  isLibrary <- not . null <$> getEnv "isLibrary"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
-  let isRegistered = not (T.null registrationFields)
-      plannedDependencies =
+  let plannedDependencies =
         [ (dependency, registration, modules)
         | dependency <- dependencies
         , PlannedModules registration modules <- [dependencyAvailability dependency]
@@ -501,15 +495,14 @@ unitPlanBuilder = do
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools
             , installSystemDependencies = map renderStorePath systemDependencies
-            , installIsRegistered = isRegistered
+            , installIsRegistered = isLibrary
             , installName = installName
             }
         )
     registerOutput installDrv out
 
-    when isRegistered $ do
+    when isLibrary $ do
       let unitModules = [module' | module' <- Map.keys moduleDrvs, not (hsBoot module')]
-          registrationDirectory = buildTop </> "registration"
           moduleMapFile = buildTop </> "modules"
           moduleMap = Map.fromList
             [ ( modulePathOf module'
@@ -531,23 +524,10 @@ unitPlanBuilder = do
             | module' <- unitModules
             , Just derivation <- [Map.lookup module' moduleDrvs]
             ]
-      liftIO $ do
-        createDirectory registrationDirectory
-        T.writeFile (registrationDirectory </> T.unpack installName <> ".conf") $ T.unlines
-          [ T.stripEnd registrationFields
-          , "exposed: True"
-          , "exposed-modules: " <> T.intercalate ", " (map dottedName unitModules <> reexportedModules)
-          -- The directory next to the package database, where a
-          -- compile derivation links the interfaces that it needs.
-          , "import-dirs: ${pkgroot}/interfaces"
-          ]
-        callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> registrationDirectory]
-        T.writeFile moduleMapFile (renderModuleMap moduleMap)
+      liftIO $ T.writeFile moduleMapFile (renderModuleMap moduleMap)
       -- Nix requires an output's store path to be named after the
       -- derivation and the output.
-      registration <- insert registrationDirectory (planName <> "-registration")
       modules <- insert moduleMapFile (planName <> "-modules")
-      registerOutput registration registrationOutput
       registerOutput modules modulesOutput
 
     pure installDrv

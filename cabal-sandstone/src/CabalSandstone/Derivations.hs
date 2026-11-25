@@ -7,7 +7,6 @@ module CabalSandstone.Derivations
   , opaque
   , built
   , builtOutput
-  , registrationOutput
   , modulesOutput
   , rendered
   , parseDerivingPath
@@ -95,11 +94,9 @@ contentAddressed method = ContentAddressedDerivationOutput
   , caHashAlgo = Some HashAlgo_SHA256
   }
 
--- | The outputs of a library unit's plan derivation next to @out@:
--- the unit's entry for a package database, written before the unit is
--- built, and its module map.
-registrationOutput, modulesOutput :: OutputName
-registrationOutput = OutputName $ bad "registration"
+-- | The output of a library unit's plan derivation next to @out@: the
+-- unit's module map.
+modulesOutput :: OutputName
 modulesOutput = OutputName $ bad "modules"
 
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
