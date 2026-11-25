@@ -211,7 +211,7 @@ unitPlanBuilder = do
 
   ghcVersion <- readProcess (ghcBin </> "ghc") ["--numeric-version"] ""
 
-  (graph, lookupVertex, moduleFlags, sourceFiles, outputDirectory, extraFiles, packageImports) <- withCurrentDirectory work $ do
+  (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, extraFiles, packageImports) <- withCurrentDirectory work $ do
     runCabal $ "configure" : configureArgumentsFor installName ghcText planConfigureArguments (map packageDbOf dependencies)
     runCabal ["build", "--write-haskell-module-commands=" <> T.pack haskellModuleCommands]
 
@@ -235,23 +235,23 @@ unitPlanBuilder = do
       Nothing -> pure ""
       Just _ -> do
         callProcess (ghcBin </> "ghc") $
-          ["-M", "-include-pkg-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
+          ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
         T.readFile (buildTop </> "module-graph.mk")
 
     let (unitMakefile, packageImports) = splitPackageImports moduleGraphMakefile
-    let (makefile, sourceFiles) = remapMakefile outputDirectory unitMakefile
+    let (makefile, sourceFiles, cppIncludedFiles) = remapMakefile outputDirectory unitMakefile
     (graph, lookupVertex) <- case parseMakefile makefile of
       Failure errors -> fail $ show errors
       Success parsed -> pure parsed
 
     let moduleNames = dottedName . (\(module', _, _) -> module') . lookupVertex <$> vertices graph
     statedFiles <- packageExtraFiles work
-    includedFiles <- includeDirectoryFiles flags
-    let extraFiles = List.nub (statedFiles <> includedFiles)
+    includeDirectoryExtraFiles <- includeDirectoryFiles flags
+    let extraFiles = List.nub (statedFiles <> includeDirectoryExtraFiles)
     -- Cabal names an executable's main module by its source file.
     let sourceFileArguments = map T.pack (Map.elems sourceFiles)
         isTarget flag = flag `elem` moduleNames || flag `elem` sourceFileArguments
-    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, outputDirectory, extraFiles, packageImports)
+    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, cppIncludedFiles, outputDirectory, extraFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
       sourcePathOf module' = Map.findWithDefault
@@ -329,6 +329,18 @@ unitPlanBuilder = do
           inserted <- insert extraFilesTree "extra-files"
           pure [WorkingDirectoryEntry "." (opaque inserted) ""]
 
+    -- A directory per module, so editing an included file only compiles
+    -- the modules that include it.
+    includedFileEntries <- fmap Map.fromList $ for (zip [0 :: Int ..] (Map.toList cppIncludedFiles)) $ \(index, (moduleKey, files)) -> do
+      let includedFilesDirectory = buildTop </> "included-files" </> show index
+      liftIO $ forM_ files $ \relative -> do
+        createDirectoryIfMissing True (takeDirectory (includedFilesDirectory </> relative))
+        copyFile (work </> relative) (includedFilesDirectory </> relative)
+      inserted <- insert includedFilesDirectory "included-files"
+      pure (moduleKey, WorkingDirectoryEntry "." (opaque inserted) "")
+    let includedFileEntriesOf module' =
+          maybe [] pure (Map.lookup (pathNoExt module', sourceExt module') includedFileEntries)
+
     plannedPackageDbs <- for plannedDependencies $ \(dependency, registration, _) -> do
       registrationPath <- either fail pure $ parseStorePath registration
       pure $ WorkingDirectoryEntry (packageDbOf dependency) (opaque registrationPath) ""
@@ -339,12 +351,13 @@ unitPlanBuilder = do
         moduleInputsOf module'
           | module' `Set.member` modulesWithSplices = ModuleInputs
               { externalInterfaces = []
-              , moduleEntries = map installedPackageDb dependencies
+              , moduleEntries = map installedPackageDb dependencies <> includedFileEntriesOf module'
               , runsImportedCode = True
               }
           | otherwise = ModuleInputs
               { externalInterfaces = externalInterfacesOf module'
-              , moduleEntries = plannedPackageDbs <> map (installedPackageDb . fst) installedDependencies
+              , moduleEntries =
+                  plannedPackageDbs <> map (installedPackageDb . fst) installedDependencies <> includedFileEntriesOf module'
               , runsImportedCode = False
               }
 

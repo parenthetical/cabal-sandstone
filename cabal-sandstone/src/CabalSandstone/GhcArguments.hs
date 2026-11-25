@@ -8,9 +8,11 @@ module CabalSandstone.GhcArguments
   , PackageImport (..)
   , splitPackageImports
   , SourceFileByModule
+  , IncludedFilesByModule
   ) where
 
 import Data.Char (isDigit)
+import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
@@ -37,41 +39,53 @@ outputDirectoryOf [] = "dist/build"
 -- extension.
 type SourceFileByModule = Map (FilePath, Text) FilePath
 
--- | Rewrite the makefile of @ghc -M@ so that every path is a module
--- path. The makefile's objects and interfaces carry the @-odir@
--- prefix and its sources carry their source directory.
-remapMakefile :: Text -> Text -> (Text, SourceFileByModule)
+-- | The files of the package that CPP includes into a module, such as
+-- headers or other Haskell sources, by module path and source
+-- extension. Paths are relative to the package directory.
+type IncludedFilesByModule = Map (FilePath, Text) [FilePath]
+
+-- | Rewrite the makefile of @ghc -M -include-cpp-deps@ so that every
+-- path is a module path. The makefile's objects and interfaces carry the
+-- @-odir@ prefix and its sources carry their source directory. Included
+-- files outside the package or under @dist@ are dropped, and the rest are
+-- returned per module.
+remapMakefile :: Text -> Text -> (Text, SourceFileByModule, IncludedFilesByModule)
 remapMakefile outputDirectory rawMakefile =
-  let (rewrittenLines, sourceFiles) = foldr step ([], Map.empty) (T.lines rawMakefile)
-  in (T.unlines rewrittenLines, sourceFiles)
+  let (reversedLines, sourceFiles, includedFiles) = List.foldl' step ([], Map.empty, Map.empty) (T.lines rawMakefile)
+  in (T.unlines (reverse reversedLines), sourceFiles, Map.map reverse includedFiles)
   where
     outputPrefix = outputDirectory <> "/"
     withoutOutputPrefix path = fromMaybe path $ T.stripPrefix outputPrefix path
-    step line (rewrittenLines, sourceFiles)
-      | "#" `T.isPrefixOf` line || T.null line = (line : rewrittenLines, sourceFiles)
+    isInterface path = any (`T.isSuffixOf` path) [".hi", ".hi-boot", ".dyn_hi", ".dyn_hi-boot"]
+    -- ghc -M writes a module's own source before the files that CPP
+    -- includes into it. The source of a main module can have any name.
+    step accumulated@(reversedLines, sourceFiles, includedFiles) line
+      | "#" `T.isPrefixOf` line || T.null line = (line : reversedLines, sourceFiles, includedFiles)
       | otherwise =
           let (rawTarget, rest) = T.breakOn " : " line
           in case T.stripPrefix " : " rest of
-            Nothing -> (line : rewrittenLines, sourceFiles)
-            Just prerequisite ->
-              let target = withoutOutputPrefix rawTarget
-                  (modulePath, _) = T.breakOn "." target
-                  hasExtension extensions = any (`T.isSuffixOf` prerequisite) extensions
-                  -- A literate source counts as the module's source too.
-                  -- Its real path is in the returned map.
-                  sourceExtension
-                    | hasExtension [".hs-boot", ".lhs-boot"] = Just "hs-boot"
-                    | hasExtension [".hs", ".lhs"] = Just "hs"
-                    | otherwise = Nothing
-              in case sourceExtension of
-                Just extension ->
-                  ( (target <> " : " <> modulePath <> "." <> extension) : rewrittenLines
-                  , Map.insert (T.unpack modulePath, extension) (T.unpack prerequisite) sourceFiles
+            Nothing -> (line : reversedLines, sourceFiles, includedFiles)
+            Just prerequisite
+              | isInterface prerequisite ->
+                  ((target <> " : " <> withoutOutputPrefix prerequisite) : reversedLines, sourceFiles, includedFiles)
+              | isHaskellSource && not (Map.member moduleKey sourceFiles) ->
+                  ( (target <> " : " <> modulePath <> "." <> sourceExtension) : reversedLines
+                  , Map.insert moduleKey (T.unpack prerequisite) sourceFiles
+                  , includedFiles
                   )
-                Nothing ->
-                  ( (target <> " : " <> withoutOutputPrefix prerequisite) : rewrittenLines
-                  , sourceFiles
-                  )
+              | "/" `T.isPrefixOf` prerequisite || "dist/" `T.isPrefixOf` prerequisite -> accumulated
+              | otherwise ->
+                  (reversedLines, sourceFiles, Map.insertWith (<>) moduleKey [T.unpack prerequisite] includedFiles)
+              where
+                target = withoutOutputPrefix rawTarget
+                (modulePath, targetExtension) = T.breakOn "." target
+                sourceExtension = if targetExtension == ".o-boot" then "hs-boot" else "hs"
+                moduleKey = (T.unpack modulePath, sourceExtension)
+                -- A literate source counts as the module's source too.
+                -- Its real path is in the returned map.
+                isHaskellSource = any (`T.isSuffixOf` prerequisite) $ case sourceExtension of
+                  "hs-boot" -> [".hs-boot", ".lhs-boot"]
+                  _ -> [".hs", ".lhs"]
 
 -- | An import of a module of a dependency whose interfaces are under
 -- 'dependencyDirectory'.
