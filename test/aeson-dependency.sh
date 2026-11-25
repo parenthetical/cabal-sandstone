@@ -1,7 +1,7 @@
 #!/usr/bin/env bash
 # Builds an executable that depends on aeson, and so on about forty
 # packages from Hackage, some with C sources and headers, and runs it.
-# The first run in a new test store compiles about 1500 modules.
+# The first run in a new test store compiles about 270 modules.
 #
 # Usage: test/test-store.sh test/aeson-dependency.sh
 set -euo pipefail
