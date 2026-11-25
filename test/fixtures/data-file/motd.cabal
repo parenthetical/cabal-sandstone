@@ -3,7 +3,7 @@ name:          motd
 version:       0.1
 build-type:    Simple
 data-dir:      data
-data-files:    message.txt
+data-files:    message.txt Template.hs
 
 executable motd
   hs-source-dirs:   app

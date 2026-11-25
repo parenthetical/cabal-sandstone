@@ -7,10 +7,22 @@ module CabalSandstone.PackageSkeleton
   , copySkeleton
   ) where
 
-import Control.Monad (forM_, when)
+import Control.Monad (forM, forM_, when)
+import Data.Set (Set)
+import Data.Set qualified as Set
 import System.Directory
 import System.Environment (getEnv)
-import System.FilePath (takeExtension, (</>))
+import System.FilePath (normalise, takeExtension, (</>))
+
+import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
+import Distribution.PackageDescription
+  ( PackageDescription (dataDir, dataFiles, extraDocFiles, extraFiles, extraSrcFiles, specVersion)
+  )
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Simple.Glob (matchDirFileGlobWithDie)
+import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
+import Distribution.Utils.Path qualified as Path
+import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 
 packageSkeletonBuilder :: IO ()
 packageSkeletonBuilder = do
@@ -20,19 +32,45 @@ packageSkeletonBuilder = do
 
 copySkeleton :: FilePath -> FilePath -> IO ()
 copySkeleton source target = do
-  createDirectoryIfMissing True target
-  entries <- listDirectory source
-  forM_ entries $ \entry -> do
-    let sourcePath = source </> entry
-        targetPath = target </> entry
-    isDirectory <- doesDirectoryExist sourcePath
-    isFile <- doesFileExist sourcePath
-    if isDirectory
-      then copySkeleton sourcePath targetPath
-      else when isFile $
-        if isHaskellModuleFile entry
-          then writeFile targetPath ""
-          else copyFile sourcePath targetPath
+  keptFiles <- nonModuleFiles source
+  let copyDirectory relative = do
+        createDirectoryIfMissing True (target </> relative)
+        entries <- listDirectory (source </> relative)
+        forM_ entries $ \entry -> do
+          let relativePath = relative </> entry
+          isDirectory <- doesDirectoryExist (source </> relativePath)
+          isFile <- doesFileExist (source </> relativePath)
+          if isDirectory
+            then copyDirectory relativePath
+            else when isFile $
+              if isHaskellModuleFile entry && normalise relativePath `Set.notMember` keptFiles
+                then writeFile (target </> relativePath) ""
+                else copyFile (source </> relativePath) (target </> relativePath)
+  copyDirectory ""
 
 isHaskellModuleFile :: FilePath -> Bool
 isHaskellModuleFile file = takeExtension file `elem` [".hs", ".lhs", ".hs-boot", ".lhs-boot", ".hsig", ".lhsig"]
+
+-- | Data, extra source, doc and other files, relative to the package
+-- directory. They keep their contents even when they end in @.hs@, since
+-- Setup copy installs data files (such as happy's templates) and a
+-- module can include the others.
+nonModuleFiles :: FilePath -> IO (Set FilePath)
+nonModuleFiles packageDirectory = do
+  let verbosity = mkVerbosity defaultVerbosityHandles silent
+      workingDirectory = Just (makeSymbolicPath packageDirectory)
+  description <-
+    flattenPackageDescription
+      <$> tryReadAddSourcePackageDesc verbosity packageDirectory "cannot read the package's cabal file"
+  let matching glob =
+        map (normalise . getSymbolicPath)
+          <$> matchDirFileGlobWithDie verbosity (\_ _ -> pure []) (specVersion description) workingDirectory glob
+      dataDirectory = dataDir description
+      inDataDirectory file
+        | null (getSymbolicPath dataDirectory) = Path.sameDirectory Path.</> file
+        | otherwise = dataDirectory Path.</> file
+  dataFilePaths <- forM (dataFiles description) (matching . inDataDirectory)
+  otherFilePaths <- forM
+    (extraSrcFiles description <> extraDocFiles description <> extraFiles description)
+    (matching . Path.relativeSymbolicPath)
+  pure (Set.fromList (concat (dataFilePaths <> otherFilePaths)))
