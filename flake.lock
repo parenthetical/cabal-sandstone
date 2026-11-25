@@ -21,17 +21,17 @@
     "hnix-store-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795540899,
+        "lastModified": 1795562855,
         "narHash": "sha256-p52B8p7Iu5u9PHfqCtF1RjdROX9HheUTjKy+DAiLh28=",
-        "ref": "store-path-text-order",
-        "rev": "0b42ba503f0a1900053ab0b964a03be68d70477b",
+        "ref": "master",
+        "rev": "bf2be1ffa025743e7948f69946a2448ddad32595",
         "shallow": true,
         "submodules": true,
         "type": "git",
         "url": "file:./hnix-store"
       },
       "original": {
-        "ref": "store-path-text-order",
+        "ref": "master",
         "shallow": true,
         "submodules": true,
         "type": "git",

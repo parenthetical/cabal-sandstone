@@ -16,7 +16,7 @@
       flake = false;
     };
     hnix-store-source = {
-      url = "git+file:./hnix-store?ref=store-path-text-order&submodules=1&shallow=1";
+      url = "git+file:./hnix-store?ref=master&submodules=1&shallow=1";
       flake = false;
     };
   };
