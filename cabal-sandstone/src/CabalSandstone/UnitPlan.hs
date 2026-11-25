@@ -213,19 +213,27 @@ unitPlanBuilder = do
     hasCommands <- doesFileExist haskellModuleCommands
     commands <- if hasCommands then lines <$> readFile haskellModuleCommands else pure []
     -- Cabal calls the compiler once per way. The modules are compiled
-    -- one at a time with the flags of the first call.
+    -- one at a time with the flags of the first call. A library without
+    -- modules, such as one that only exists for older compilers, gets
+    -- no call, and its plan has no compile derivations.
     recordedArguments <- case commands of
-      [] -> fail $ "Cabal does not call the compiler for Haskell modules of " <> T.unpack installName
-      first : _ -> maybe (fail $ "not a list of compiler arguments: " <> first) (pure . map T.pack) (readMaybe first)
-    let flags =
-          filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags recordedArguments)
-            <> ["-fno-write-if-self-recomp" | supportsInterfacesWithoutSelfRecompilation ghcVersion]
+      [] -> pure Nothing
+      first : _ -> maybe (fail $ "not a list of compiler arguments: " <> first) (pure . Just . map T.pack) (readMaybe first)
+    let flags = case recordedArguments of
+          Nothing -> []
+          Just arguments ->
+            filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags arguments)
+              <> ["-fno-write-if-self-recomp" | supportsInterfacesWithoutSelfRecompilation ghcVersion]
         outputDirectory = outputDirectoryOf flags
 
-    callProcess (ghcBin </> "ghc") $
-      ["-M", "-include-pkg-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
+    moduleGraphMakefile <- case recordedArguments of
+      Nothing -> pure ""
+      Just _ -> do
+        callProcess (ghcBin </> "ghc") $
+          ["-M", "-include-pkg-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
+        T.readFile (buildTop </> "module-graph.mk")
 
-    (unitMakefile, packageImports) <- splitPackageImports <$> T.readFile (buildTop </> "module-graph.mk")
+    let (unitMakefile, packageImports) = splitPackageImports moduleGraphMakefile
     let (makefile, sourceFiles) = remapMakefile outputDirectory unitMakefile
     (graph, lookupVertex) <- case parseMakefile makefile of
       Failure errors -> fail $ show errors
