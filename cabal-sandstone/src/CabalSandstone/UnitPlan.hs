@@ -16,11 +16,6 @@ module CabalSandstone.UnitPlan
   , DependencyDatabase (..)
   , DependencyUnit (..)
   , DependencyAvailability (..)
-  , supportsInterfacesWithoutSelfRecompilation
-  , includeDirectoryFiles
-  , sourceEnablesSplices
-  , dottedName
-  , packageExtraFiles
   ) where
 
 import Control.Monad (forM_, when)

@@ -7,9 +7,3 @@
 [submodule "hnix-store"]
 	path = hnix-store
 	url = https://github.com/haskell-nix/hnix-store
-[submodule "cabal-option-1"]
-	path = cabal-option-1
-	url = https://github.com/haskell/cabal
-[submodule "cabal-option-2"]
-	path = cabal-option-2
-	url = https://github.com/haskell/cabal

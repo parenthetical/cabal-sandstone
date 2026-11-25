@@ -13,8 +13,8 @@ scratch=$(mktemp -d)
 trap 'rm -rf "$scratch"' EXIT
 source "$repository/test/lib.sh"
 
-tool=$(nix-build "$repository" -A cabal-sandstone-option-2 --no-out-link)
-cabal=$(nix-build "$repository" -A cabal-fork-option-2 --no-out-link)/bin/cabal
+tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
+cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
 ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 
 export CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend

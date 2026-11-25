@@ -5,7 +5,6 @@ import System.Environment (getArgs)
 import CabalSandstone.Build (buildCommand)
 import CabalSandstone.BuildUnits (buildUnitsCommand, pkgConfigModulesCommand, unitEnvironmentCommand)
 import CabalSandstone.CompilerDescription (compilerDescriptionBuilder)
-import CabalSandstone.HaskellModuleBuilder (haskellModuleBuilder)
 import CabalSandstone.InstallUnit (installUnitBuilder)
 import CabalSandstone.PackageIndex (packageIndexBuilder)
 import CabalSandstone.PackageSkeleton (packageSkeletonBuilder)
@@ -30,8 +29,6 @@ main = do
     ["builder", "unit-plan"] -> unitPlanBuilder
     ["builder", "install-unit"] -> installUnitBuilder
     ["builder", "pkg-config-module"] -> pkgConfigModuleBuilder
-    -- What the cabal fork runs with CABAL_HASKELL_MODULE_BUILDER.
-    ["compile-haskell-modules", commandsFile] -> haskellModuleBuilder commandsFile
     -- What the cabal fork runs with CABAL_BUILD_BACKEND.
     ["build-backend", "pkg-config-modules"] -> pkgConfigModulesCommand
     ["build-backend", "unit-environment", planFile, unitId, environmentDirectory] ->
