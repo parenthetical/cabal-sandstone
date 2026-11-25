@@ -1,0 +1,68 @@
+{
+  "nodes": {
+    "cabal-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795567038,
+        "narHash": "sha256-NNp2S9e9H7adI2q4aT1apOCI4SMwUmz71RlyFY8liD0=",
+        "ref": "cabal-sandstone",
+        "rev": "08121af01be836bb0214a3e3a1e23dfbdc4aa23e",
+        "shallow": true,
+        "type": "git",
+        "url": "file:./cabal"
+      },
+      "original": {
+        "ref": "cabal-sandstone",
+        "shallow": true,
+        "type": "git",
+        "url": "file:./cabal"
+      }
+    },
+    "hnix-store-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795540899,
+        "narHash": "sha256-p52B8p7Iu5u9PHfqCtF1RjdROX9HheUTjKy+DAiLh28=",
+        "ref": "store-path-text-order",
+        "rev": "0b42ba503f0a1900053ab0b964a03be68d70477b",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "file:./hnix-store"
+      },
+      "original": {
+        "ref": "store-path-text-order",
+        "shallow": true,
+        "submodules": true,
+        "type": "git",
+        "url": "file:./hnix-store"
+      }
+    },
+    "root": {
+      "inputs": {
+        "cabal-source": "cabal-source",
+        "hnix-store-source": "hnix-store-source",
+        "sandstone-source": "sandstone-source"
+      }
+    },
+    "sandstone-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795567365,
+        "narHash": "sha256-LIzz29VyWQPC+IccN5VBsM4AJwKemWx2Z6w+GWog9U8=",
+        "ref": "cabal-sandstone",
+        "rev": "89e18421addb7bb08ab92cd3ec30681e852ce8a7",
+        "revCount": 82,
+        "type": "git",
+        "url": "file:./sandstone"
+      },
+      "original": {
+        "ref": "cabal-sandstone",
+        "type": "git",
+        "url": "file:./sandstone"
+      }
+    }
+  },
+  "root": "root",
+  "version": 7
+}

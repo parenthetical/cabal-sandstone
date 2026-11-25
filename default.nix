@@ -1,5 +1,10 @@
 {
-  pkgsFunc ? import ./sandstone/dep/nixpkgs,
+  # The forks' sources: the submodule checkouts, with their uncommitted
+  # changes, or the flake's inputs.
+  sandstoneSource ? ./sandstone,
+  cabalSource ? ./cabal,
+  hnixStoreSource ? ./hnix-store,
+  pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
 }:
 
@@ -23,7 +28,7 @@ rec {
       # Each package gets the fork's packages that it takes as arguments.
       forkPackage = name:
         let
-          expression = import "${self.haskellSrc2nix { inherit name; src = ./cabal + "/${name}"; }}/default.nix";
+          expression = import "${self.haskellSrc2nix { inherit name; src = cabalSource + "/${name}"; }}/default.nix";
         in
           with pkgs.haskell.lib;
           doJailbreak (dontHaddock (dontCheck
@@ -59,16 +64,20 @@ rec {
 
   haskellPackages = pkgs.haskellPackages.override {
     overrides = lib.composeExtensions
-      (import ./hnix-store/overlay.nix pkgs null)
+      (import (hnixStoreSource + "/overlay.nix") pkgs null)
       (self: super: {
+        # A flake input already holds only the committed files, so there's
+        # nothing to filter.
         sandstone = self.callCabal2nix "sandstone"
-          (haskellSource ./sandstone [
-            ./sandstone/CHANGELOG.md
-            ./sandstone/LICENSE
-            ./sandstone/sandstone.cabal
-            ./sandstone/src
-            ./sandstone/src-bin
-          ])
+          (if builtins.isPath sandstoneSource
+            then haskellSource sandstoneSource [
+              (sandstoneSource + "/CHANGELOG.md")
+              (sandstoneSource + "/LICENSE")
+              (sandstoneSource + "/sandstone.cabal")
+              (sandstoneSource + "/src")
+              (sandstoneSource + "/src-bin")
+            ]
+            else sandstoneSource)
           {};
 
         cabal-sandstone-unwrapped = pkgs.haskell.lib.dontHaddock (self.callCabal2nix "cabal-sandstone"

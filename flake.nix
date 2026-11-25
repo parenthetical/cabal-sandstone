@@ -1,14 +1,34 @@
 {
   description = "cabal-sandstone: build a Cabal project as per-module Nix derivations";
 
-  # default.nix builds sandstone, hnix-store and cabal from the submodules.
-  inputs.self.submodules = true;
+  # Relative URLs resolve against this flake's directory, also when another
+  # flake takes this one as an input. cabal is a shallow clone, and
+  # hnix-store's overlay needs its Nix submodule from GitHub.
+  inputs = {
+    sandstone-source = {
+      url = "git+file:./sandstone?ref=cabal-sandstone";
+      flake = false;
+    };
+    cabal-source = {
+      url = "git+file:./cabal?ref=cabal-sandstone&shallow=1";
+      flake = false;
+    };
+    hnix-store-source = {
+      url = "git+file:./hnix-store?ref=store-path-text-order&submodules=1&shallow=1";
+      flake = false;
+    };
+  };
 
-  outputs = { self }:
+  outputs = { self, sandstone-source, cabal-source, hnix-store-source }:
     let
       # The derivations that the tool writes are for x86_64-linux.
       system = "x86_64-linux";
-      project = import ./default.nix { inherit system; };
+      project = import ./default.nix {
+        inherit system;
+        sandstoneSource = sandstone-source.outPath;
+        cabalSource = cabal-source.outPath;
+        hnixStoreSource = hnix-store-source.outPath;
+      };
     in {
       packages.${system} = {
         default = project.cabal-sandstone;
