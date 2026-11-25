@@ -3,16 +3,16 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795567038,
-        "narHash": "sha256-NNp2S9e9H7adI2q4aT1apOCI4SMwUmz71RlyFY8liD0=",
-        "ref": "cabal-sandstone",
-        "rev": "08121af01be836bb0214a3e3a1e23dfbdc4aa23e",
+        "lastModified": 1795573038,
+        "narHash": "sha256-cPZz+gR63MSe1mJtWf4Q7BNkB+zVdAI2GtCKokkfgYw=",
+        "ref": "cabal-module-builder",
+        "rev": "c1ca4541a25a4e2c9bff71fa43caba9590b1970b",
         "shallow": true,
         "type": "git",
         "url": "file:./cabal"
       },
       "original": {
-        "ref": "cabal-sandstone",
+        "ref": "cabal-module-builder",
         "shallow": true,
         "type": "git",
         "url": "file:./cabal"

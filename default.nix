@@ -96,6 +96,10 @@ rec {
 
   inherit (haskellPackages) sandstone cabal-sandstone-unwrapped;
 
+  # The fork's cabal executable, which runs CABAL_HASKELL_MODULE_BUILDER
+  # to compile the Haskell modules of the units it builds.
+  cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
+
   # ghc and packageIndex become the wrapper's defaults as deriving paths,
   # so building the wrapper doesn't build the compiler but keeps its .drv
   # files alive.
@@ -110,14 +114,19 @@ rec {
       pkgs.runCommand "cabal-sandstone"
         { nativeBuildInputs = [ pkgs.makeWrapper ]; }
         ''
-          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone \
-            --set-default CABAL_SANDSTONE_BASH ${pkgs.bash} \
-            --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils} \
-            --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir} \
-            --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal} \
-            --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert} \
-            ${setDefault "CABAL_SANDSTONE_GHC" ghc} \
+          wrapperArguments=(
+            --set-default CABAL_SANDSTONE_BASH ${pkgs.bash}
+            --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils}
+            --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir}
+            --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal}
+            --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
+            ${setDefault "CABAL_SANDSTONE_GHC" ghc}
             ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
+          )
+          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
+          # The program for the cabal fork's CABAL_HASKELL_MODULE_BUILDER.
+          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-module-builder \
+            "''${wrapperArguments[@]}" --add-flags compile-haskell-modules
         '';
 
   cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; };

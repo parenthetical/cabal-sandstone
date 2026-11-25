@@ -11,6 +11,11 @@ module CabalSandstone.UnitPlan
   , UnitPlanInputs (..)
   , DependencyUnit (..)
   , DependencyAvailability (..)
+  , supportsInterfacesWithoutSelfRecompilation
+  , includeDirectoryFiles
+  , sourceEnablesSplices
+  , dottedName
+  , packageExtraFiles
   ) where
 
 import Control.Monad (forM_, when)
@@ -223,7 +228,10 @@ unitPlanBuilder = do
     -- no call, and its plan has no compile derivations.
     recordedArguments <- case commands of
       [] -> pure Nothing
-      first : _ -> maybe (fail $ "not a list of compiler arguments: " <> first) (pure . Just . map T.pack) (readMaybe first)
+      -- The plan configured the compiler, so only the arguments matter.
+      first : _ -> case readMaybe first of
+        Just (_ :: FilePath, arguments) -> pure (Just (map T.pack arguments))
+        Nothing -> fail $ "not a compiler call: " <> first
     let flags = case recordedArguments of
           Nothing -> []
           Just arguments ->

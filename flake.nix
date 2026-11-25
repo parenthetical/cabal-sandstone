@@ -10,7 +10,7 @@
       flake = false;
     };
     cabal-source = {
-      url = "git+file:./cabal?ref=cabal-sandstone&shallow=1";
+      url = "git+file:./cabal?ref=cabal-module-builder&shallow=1";
       flake = false;
     };
     hnix-store-source = {
@@ -32,7 +32,7 @@
     in {
       packages.${system} = {
         default = project.cabal-sandstone;
-        inherit (project) cabal-sandstone;
+        inherit (project) cabal-sandstone cabal-fork;
         # The Nix that the tool needs as the daemon: 2.36, which has the
         # builder-rpc-v0 system feature.
         inherit (project) nix;

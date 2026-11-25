@@ -4,6 +4,7 @@ import System.Environment (getArgs)
 
 import CabalSandstone.Build (buildCommand)
 import CabalSandstone.CompilerDescription (compilerDescriptionBuilder)
+import CabalSandstone.HaskellModuleBuilder (haskellModuleBuilder)
 import CabalSandstone.InstallUnit (installUnitBuilder)
 import CabalSandstone.PackageIndex (packageIndexBuilder)
 import CabalSandstone.PackageSource (unpackSourceBuilder)
@@ -22,6 +23,8 @@ main = do
     ["builder", "project"] -> projectBuilder
     ["builder", "unit-plan"] -> unitPlanBuilder
     ["builder", "install-unit"] -> installUnitBuilder
+    -- What the cabal fork runs with CABAL_HASKELL_MODULE_BUILDER.
+    ["compile-haskell-modules", commandsFile] -> haskellModuleBuilder commandsFile
     -- Older versions of cabal pass the name of an external command as
     -- its first argument.
     "sandstone" : rest -> buildCommand rest
