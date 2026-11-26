@@ -126,6 +126,8 @@ candidateOf compilerVersion globalPackages SourcePackage{srcpkgPackageId, srcpkg
     Left _ -> Nothing
     Right (description, _flags)
       | null libraries && null executables' -> Nothing
+      -- A custom Setup.hs is built against the compiler's own base too.
+      | any excludesGlobalVersion setupDependencies -> Nothing
       | otherwise -> Just Candidate
           { candidateId = srcpkgPackageId
           , hasLibrary = not (null mainLibrary)
@@ -143,14 +145,18 @@ candidateOf compilerVersion globalPackages SourcePackage{srcpkgPackageId, srcpkg
         foreignLibraries = filter (buildable . foreignLibBuildInfo) (foreignLibs description)
         executables' = filter (buildable . buildInfo) (executables description)
         buildInfos = map libBuildInfo libraries <> map foreignLibBuildInfo foreignLibraries <> map buildInfo executables'
+        setupDependencies = maybe [] setupDepends (setupBuildInfo description)
   where
     compilerInfo = unknownCompilerInfo (CompilerId GHC compilerVersion) NoAbiTag
-    admitsGlobalVersion dependency = case Map.lookup (depPkgName dependency) globalPackages of
-      Just version
-        | depPkgName dependency `Set.member` nonReinstallablePackages
-        , not (version `withinRange` depVerRange dependency) ->
-            Unsatisfied (WrongVersion [version])
-      _ -> Satisfied
+    excludesGlobalVersion dependency = case Map.lookup (depPkgName dependency) globalPackages of
+      Just version ->
+        depPkgName dependency `Set.member` nonReinstallablePackages
+          && not (version `withinRange` depVerRange dependency)
+      Nothing -> False
+    admitsGlobalVersion dependency
+      | excludesGlobalVersion dependency =
+          Unsatisfied (WrongVersion (maybeToList (Map.lookup (depPkgName dependency) globalPackages)))
+      | otherwise = Satisfied
 
 -- | The build information of every component, in every conditional
 -- branch.
