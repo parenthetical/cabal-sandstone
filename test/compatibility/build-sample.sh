@@ -100,9 +100,16 @@ failed_derivation() {
   ' "$1"
 }
 
-# Cabal's configure checks the headers and C libraries of a unit.
+# Cabal's configure checks the headers and C libraries of a unit. The
+# linker names Haskell libraries -lHS....
 missing_c_library() {
-  grep -q -e 'Missing (or bad) C librar' -e 'Missing (or bad) header file' -e 'cannot find -l' "$1"
+  grep -q -e 'Missing (or bad) C librar' -e 'Missing (or bad) header file' "$1" \
+    || grep 'cannot find -l' "$1" | grep -q -v 'cannot find -lHS'
+}
+
+# Such as LLVM's opt for a package that compiles with -fllvm.
+missing_program() {
+  grep -q -e 'could not execute: ' -e 'is required but it could not be found' -e "Couldn't figure out LLVM version" "$1"
 }
 
 backend_failure() {
@@ -134,6 +141,7 @@ plain_failure() {
   if grep -q '^harness: timed out' "$log"; then echo timeout
   elif grep -q 'not found in the pkg-config database' "$log" || missing_c_library "$log"; then
     echo missing-library
+  elif missing_program "$log"; then echo missing-program
   elif grep -q 'Could not resolve dependencies' "$log"; then echo plan
   else echo build
   fi
@@ -210,9 +218,12 @@ while IFS=$'\t' read -r name version reverse_dependencies _direct library execut
         outcome=backend-fails
       else
         plain_failure_kind=$(plain_failure "$logs/plain.log")
-        # A library that the harness doesn't have says nothing about the
-        # compiler.
-        if [ "$plain_failure_kind" = missing-library ]; then outcome=missing-library; else outcome=plain-cabal-fails; fi
+        # A library or program that the harness doesn't have says nothing
+        # about the compiler.
+        case $plain_failure_kind in
+          missing-library | missing-program) outcome=$plain_failure_kind ;;
+          *) outcome=plain-cabal-fails ;;
+        esac
       fi
     fi
   fi
