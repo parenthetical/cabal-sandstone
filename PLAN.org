@@ -143,6 +143,13 @@ were in the store, most took 3 to 5 seconds. Logs are in
 The problems so far, with possible mitigations, for the user to decide
 with John. Nothing is fixed yet.
 
+Most of them come from splitting a unit into a derivation per module
+(include directories, plugins and annotations, the pragma scan, boot
+interfaces, stub headers, the skeleton, argument length). haskell.nix
+builds each component with =ghc --make=, so it doesn't have those; its
+answers apply to the system dependency problems, noted in their
+sections.
+
 *** C libraries without a .pc file
 :PROPERTIES:
 :CUSTOM_ID: problem-extra-libraries
@@ -289,6 +296,14 @@ Mitigations, like those for [[#problem-extra-libraries][C libraries]]:
   executables, and =Setup.hs= checks like this one) to packages, for any
   unit: =nix-build= to Nix.
 - =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES= with Nix, for all units.
+
+How haskell.nix does it (same clone as [[#problem-extra-libraries][for C libraries]]): a build tool,
+including a legacy =build-tools= name, resolves to a Hackage package's
+executable, or else to the nixpkgs attribute of the same name
+(=BuildToolDependency= in =nix-tools/.../Cabal2Nix.hs=, line 423). =nix-build=
+isn't an attribute, so =nix-paths= needs a user rule there too; =make=
+comes with stdenv in every haskell.nix build; nothing provides z3 for
+=liquidhaskell= by default.
 
 *** Include directories of dependencies that aren't built yet
 :PROPERTIES:
@@ -758,6 +773,9 @@ Not fixed:
   could also report all missing modules of the closure at once, or a
   check derivation next to =nix/pkg-config-map.nix= could build the dev
   outputs and compare (the map itself builds no library).
+  haskell.nix's =lib/pkgconf-nixpkgs-map.nix= has every module this
+  map lacked, so generating the harness's map from it would close it
+  ([[#problem-extra-libraries][the comparison]]).
 - The map and =plainCabalShell= differ: the shell also has what the
   listed libraries propagate. =rounded= 1.1.1 needs =mpfr >= 4.0.0=,
   which the map lacks; plain cabal finds it in the shell (=flint=
