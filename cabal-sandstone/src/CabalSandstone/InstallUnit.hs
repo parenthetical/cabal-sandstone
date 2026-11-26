@@ -108,6 +108,11 @@ placeholderPrefix name = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> name
 -- | The arguments of a configure call of a unit: those from cabal's
 -- plan, then the prefix, the package databases and the compiler. The
 -- plan's arguments name a compiler too, and the last one counts.
+--
+-- -fobject-determinism keeps an object independent of the order in which
+-- ghc numbers its internal names. That order changes with parallel
+-- ghc --make and with some edits that keep the program the same, and a
+-- changed object links its unit again.
 configureArgumentsFor
   :: Text
   -- ^ The name of the unit's install derivation.
@@ -123,6 +128,7 @@ configureArgumentsFor name ghc planArguments packageDbs =
     <> ["--prefix=" <> placeholderPrefix name, "--package-db=clear", "--package-db=global"]
     <> map ("--package-db=" <>) packageDbs
     <> ["--with-ghc=" <> ghc <> "/bin/ghc", "--with-ghc-pkg=" <> ghc <> "/bin/ghc-pkg"]
+    <> ["--ghc-option=-fobject-determinism"]
 
 -- | Put the build tools and the programs of the system dependencies on
 -- @PATH@, after the given directories, and set the variables that make

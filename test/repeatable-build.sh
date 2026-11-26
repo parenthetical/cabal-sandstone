@@ -39,6 +39,14 @@ expect_not_built "$scratch/edited.log" "-registration.drv" "writing the unit's p
 expect_not_built "$scratch/edited.log" "-configured.drv" "configuring the unit"
 expect_not_built "$scratch/edited.log" "-inplace.drv" "linking and installing the unit"
 
+# A type signature that inference gives anyway changes the order in which
+# ghc numbers its internal names, and with them A's object, unless
+# compiled with -fobject-determinism.
+sed -i 's/^  where$/  where\n    area :: Shape -> Double/' "$scratch/second/src/A.hs"
+build_logged "$scratch/second" "$scratch/signature.log"
+expect_compiled "$scratch/signature.log" "A "
+expect_not_built "$scratch/signature.log" "-inplace.drv" "linking and installing the unit"
+
 echo "-- an edit that does not change the interface of Nested.C" >> "$scratch/second/src/Nested/C.hs"
 build_logged "$scratch/second" "$scratch/dependency-edited.log"
 expect_compiled "$scratch/dependency-edited.log" "Nested.C "
