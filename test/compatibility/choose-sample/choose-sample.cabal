@@ -16,3 +16,4 @@ executable choose-sample
     , cabal-install
     , cabal-install-solver
     , containers
+    , filepath

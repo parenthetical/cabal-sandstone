@@ -5,12 +5,15 @@
 -- environment. Packages that come with the compiler aren't candidates,
 -- since a dependency on them doesn't build them.
 --
--- Usage: choose-sample INDEX-STATE GLOBAL-PACKAGES CANDIDATES SAMPLE
+-- Usage: choose-sample INDEX-STATE GLOBAL-PACKAGES OUTPUT-DIRECTORY
 --
 -- GLOBAL-PACKAGES is the output of @ghc-pkg list --global --simple-output@
--- for the compiler that the harness builds with.
+-- for the compiler that the harness builds with. The output directory
+-- gets candidates.tsv, sample.tsv and pkg-config-modules, the modules
+-- that any version of any package names in pkgconfig-depends.
 module Main (main) where
 
+import Data.Foldable (toList)
 import Data.Graph qualified as Graph
 import Data.List (intercalate, maximumBy, sortOn)
 import Data.Map.Strict (Map)
@@ -21,6 +24,7 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import System.Environment (getArgs)
 import System.Exit (die)
+import System.FilePath ((</>))
 
 import Distribution.Client.Config (loadConfig, savedGlobalFlags)
 import Distribution.Client.GlobalFlags (withRepoContext)
@@ -34,7 +38,7 @@ import Distribution.PackageDescription.Configuration (finalizePD)
 import Distribution.Parsec (simpleParsec)
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Flag (pattern NoFlag)
-import Distribution.Solver.Types.PackageIndex (allPackagesByName)
+import Distribution.Solver.Types.PackageIndex (allPackages, allPackagesByName)
 import Distribution.Solver.Types.SourcePackage (SourcePackage (..))
 import Distribution.System (Arch (X86_64), OS (Linux), Platform (..))
 import Distribution.Types.ComponentRequestedSpec (ComponentRequestedSpec (..))
@@ -62,11 +66,11 @@ data RankedCandidate = RankedCandidate
 main :: IO ()
 main = do
   arguments <- getArgs
-  (indexState, globalPackagesFile, candidatesFile, sampleFile) <- case arguments of
-    [indexStateText, globalPackages, candidates, sample] -> case simpleParsec indexStateText of
-      Just indexState -> pure (indexState, globalPackages, candidates, sample)
+  (indexState, globalPackagesFile, outputDirectory) <- case arguments of
+    [indexStateText, globalPackages, output] -> case simpleParsec indexStateText of
+      Just indexState -> pure (indexState, globalPackages, output)
       Nothing -> die $ "not an index-state: " <> indexStateText
-    _ -> die "Usage: choose-sample INDEX-STATE GLOBAL-PACKAGES CANDIDATES SAMPLE"
+    _ -> die "Usage: choose-sample INDEX-STATE GLOBAL-PACKAGES OUTPUT-DIRECTORY"
   globalPackageIds <- traverse parsePackageId . words =<< readFile globalPackagesFile
   let globalPackages = Map.fromList [(pkgName globalPackageId, pkgVersion globalPackageId) | globalPackageId <- globalPackageIds]
   compilerVersion <- maybe (die "the global packages don't have ghc") pure (Map.lookup (mkPackageName "ghc") globalPackages)
@@ -84,10 +88,16 @@ main = do
           , packageName first `Map.notMember` globalPackages
           ]
       ranked = rank candidates
-  writeFile candidatesFile $ unlines $ tableRow candidateHeader : map (tableRow . candidateRow) ranked
-  writeFile sampleFile $ unlines $
+  writeFile (outputDirectory </> "candidates.tsv") $ unlines $ tableRow candidateHeader : map (tableRow . candidateRow) ranked
+  writeFile (outputDirectory </> "sample.tsv") $ unlines $
     tableRow (candidateHeader <> ["reason"])
       : [tableRow (candidateRow rankedCandidate <> [reason]) | (rankedCandidate, reason) <- sampleOf ranked]
+  writeFile (outputDirectory </> "pkg-config-modules") $ unlines $ Set.toList $ Set.fromList
+    [ unPkgconfigName moduleName
+    | package <- allPackages packageIndex
+    , buildInfo <- conditionalBuildInfos (srcpkgDescription package)
+    , PkgconfigDependency moduleName _ <- pkgconfigDepends buildInfo
+    ]
   where
     parsePackageId text = maybe (die $ "not a package id: " <> text) pure (simpleParsec text)
 
@@ -141,6 +151,18 @@ candidateOf compilerVersion globalPackages SourcePackage{srcpkgPackageId, srcpkg
         , not (version `withinRange` depVerRange dependency) ->
             Unsatisfied (WrongVersion [version])
       _ -> Satisfied
+
+-- | The build information of every component, in every conditional
+-- branch.
+conditionalBuildInfos :: GenericPackageDescription -> [BuildInfo]
+conditionalBuildInfos generic = concat
+  [ concatMap (toList . fmap libBuildInfo) (maybeToList (condLibrary generic))
+  , concatMap (toList . fmap libBuildInfo . snd) (condSubLibraries generic)
+  , concatMap (toList . fmap foreignLibBuildInfo . snd) (condForeignLibs generic)
+  , concatMap (toList . fmap buildInfo . snd) (condExecutables generic)
+  , concatMap (toList . fmap testBuildInfo . snd) (condTestSuites generic)
+  , concatMap (toList . fmap benchmarkBuildInfo . snd) (condBenchmarks generic)
+  ]
 
 -- | Test suites and benchmarks aren't built when the package is a
 -- dependency, so they are recorded but not sampled.
