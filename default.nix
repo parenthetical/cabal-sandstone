@@ -70,13 +70,16 @@ rec {
       };
     in forkPackages;
 
-  haskellPackages = pkgs.haskellPackages.override {
+  # GHC 9.14, the compiler that the projects the tool builds need.
+  haskellPackages = pkgs.haskell.packages.ghc914.override {
     overrides = lib.composeExtensions
       (import (hnixStoreSource + "/overlay.nix") pkgs null)
       (self: super: {
         # A flake input already holds only the committed files, so there's
         # nothing to filter.
-        sandstone = self.callCabal2nix "sandstone"
+        # It and the tool depend on hnix-store, whose profiling build is
+        # off.
+        sandstone = pkgs.haskell.lib.disableLibraryProfiling (self.callCabal2nix "sandstone"
           (if builtins.isPath sandstoneSource
             then haskellSource sandstoneSource [
               (sandstoneSource + "/CHANGELOG.md")
@@ -86,17 +89,43 @@ rec {
               (sandstoneSource + "/src-bin")
             ]
             else sandstoneSource)
-          {};
+          {});
 
-        cabal-sandstone-unwrapped = pkgs.haskell.lib.dontHaddock (self.callCabal2nix "cabal-sandstone"
+        cabal-sandstone-unwrapped = pkgs.haskell.lib.disableLibraryProfiling (pkgs.haskell.lib.dontHaddock (self.callCabal2nix "cabal-sandstone"
           (haskellSource ./cabal-sandstone [
             ./cabal-sandstone/cabal-sandstone.cabal
             ./cabal-sandstone/app
             ./cabal-sandstone/src
           ])
-          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver hackage-security hooks-exe; });
+          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver hackage-security hooks-exe; }));
 
-        hnix-store-json = pkgs.haskell.lib.dontCheck super.hnix-store-json;
+        hnix-store-json = pkgs.haskell.lib.disableLibraryProfiling (pkgs.haskell.lib.dontCheck super.hnix-store-json);
+        # With GHC 9.14, the profiling build can't link the splices that
+        # dependent-sum-template's deriveGEq runs.
+        hnix-store-aterm = pkgs.haskell.lib.disableLibraryProfiling super.hnix-store-aterm;
+        hnix-store-core = pkgs.haskell.lib.disableLibraryProfiling super.hnix-store-core;
+        hnix-store-nar = pkgs.haskell.lib.disableLibraryProfiling super.hnix-store-nar;
+        hnix-store-remote = pkgs.haskell.lib.disableLibraryProfiling super.hnix-store-remote;
+        hnix-store-tests = pkgs.haskell.lib.disableLibraryProfiling super.hnix-store-tests;
+
+        # Their bounds exclude GHC 9.14's base, containers or
+        # template-haskell.
+        constraints-extras = pkgs.haskell.lib.doJailbreak super.constraints-extras;
+        dependent-map = pkgs.haskell.lib.doJailbreak super.dependent-map;
+        dependent-monoidal-map = pkgs.haskell.lib.doJailbreak super.dependent-monoidal-map;
+        dependent-sum-aeson-orphans = pkgs.haskell.lib.doJailbreak super.dependent-sum-aeson-orphans;
+        dependent-sum-template = pkgs.haskell.lib.doJailbreak super.dependent-sum-template;
+        tasty-hspec = pkgs.haskell.lib.doJailbreak super.tasty-hspec;
+        # Its tests need a local web server.
+        HTTP = pkgs.haskell.lib.dontCheck super.HTTP;
+        # The release doesn't compile with containers 0.8, which GHC 9.14
+        # ships. alga's master has the fix.
+        algebraic-graphs = pkgs.haskell.lib.appendPatch (pkgs.haskell.lib.doJailbreak super.algebraic-graphs)
+          (pkgs.fetchpatch {
+            url = "https://github.com/snowleopard/alga/commit/86534a23a31c223845ad4ee1d627c2ad38c52e93.patch";
+            excludes = [ "algebraic-graphs.cabal" ];
+            hash = "sha256-24vDj2zyrKWmRnfTlm+ldYyVSj6fhvO36RowtYeoptY=";
+          });
 
         cabalFork = cabalForkPackages self;
       });
