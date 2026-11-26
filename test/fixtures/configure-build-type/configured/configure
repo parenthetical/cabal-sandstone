@@ -1,0 +1,6 @@
+#!/bin/sh
+# Defines a CPP macro with programs that autoconf scripts run. Cabal runs
+# this in the build directory and reads configured.buildinfo from there.
+macro=$(echo CONFIGURED | sed 's/ED$/E_SCRIPT_ANSWER/' | grep ANSWER)
+answer=$(echo "40 2" | awk '{ print $1 + $2 }')
+printf 'executable: configured\ncpp-options: -D%s=%s\n' "$macro" "$answer" > configured.buildinfo

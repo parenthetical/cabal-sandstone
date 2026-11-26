@@ -37,7 +37,6 @@ import Distribution.PackageDescription
   ( BuildInfo (otherModules)
   , BuildType (Simple)
   , Library (exposedModules, libBuildInfo)
-  , buildType
   , lookupComponent
   )
 import Distribution.Types.Component (Component (CLib))
@@ -124,7 +123,7 @@ type UnitDerivations = Map UnitId UnitDerivation
 isBuiltWhole :: ElaboratedConfiguredPackage -> Bool
 isBuiltWhole unit = case elabPkgOrComp unit of
   ElabPackage _ -> True
-  ElabComponent _ -> buildType (elabPkgDescription unit) /= Simple
+  ElabComponent _ -> elabSetupBuildType unit /= Simple
 
 projectBuilder :: IO ()
 projectBuilder = do
@@ -356,9 +355,12 @@ projectBuilder = do
                           , installSource = sourceDirectory
                           , installConfigureArguments =
                               configureArgumentsFor unitName ghcText
-                                (planArguments (UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit)))
+                                (planArguments $ case inLibraryBuildTypeOf unit of
+                                  Just _ -> UnderstoodByThisProgram
+                                  Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit))
                                 [rendered installed <> "/package.conf.d" | installed <- installedDependencies]
                           , installCompiledModules = Nothing
+                          , installInLibraryBuildType = inLibraryBuildTypeOf unit
                           , installSetupDependencies = SetupDependencies
                               { setupPackageIds = map unitText setupUnitIds
                               , setupInstalledPackages = map rendered installedSetupPackages
@@ -494,6 +496,16 @@ data ConfigureArgumentCompatibility
   | -- | A @Setup.hs@ compiled against the given version of the Cabal
     -- library, which doesn't have the options of later versions.
     UnderstoodByCabalVersion Version
+
+-- | The build type whose hooks the install derivation runs with the Cabal
+-- library in-process, as cabal-install does for a unit that doesn't use its
+-- package's Setup.hs. 'Nothing' for a unit that does.
+inLibraryBuildTypeOf :: ElaboratedConfiguredPackage -> Maybe BuildType
+inLibraryBuildTypeOf unit = case elabSetupScriptStyle unit of
+  SetupCustomExplicitDeps -> Nothing
+  SetupCustomImplicitDeps -> Nothing
+  SetupNonCustomExternalLib -> Just (elabSetupBuildType unit)
+  SetupNonCustomInternalLib -> Just (elabSetupBuildType unit)
 
 -- | A Setup.hs with setup-depends is compiled against the Cabal library
 -- that the plan chose for it, the others against the compiler's.

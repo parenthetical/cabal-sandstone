@@ -23,7 +23,11 @@ import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Distribution.Pretty (prettyShow)
-import Distribution.Simple (defaultMainArgs)
+import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
+import Distribution.Parsec (eitherParsec)
+import Distribution.Simple (defaultMainArgs, defaultMainWithSetupHooksArgs)
+import Distribution.Types.BuildType (BuildType)
+import Distribution.Verbosity (defaultVerbosityHandles)
 import Distribution.Simple.Configure (getPersistBuildConfig)
 import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
 import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
@@ -35,6 +39,7 @@ import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
 import System.Process (callProcess)
 
+import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
 import CabalSandstone.SystemDependencies
 
@@ -58,6 +63,9 @@ data InstallInputs = InstallInputs
   -- objects and interfaces of its modules, and the directory of the
   -- build tree that they belong in. 'Nothing' for a unit that its
   -- package's @Setup.hs@ builds whole.
+  , installInLibraryBuildType :: Maybe BuildType
+  -- ^ For a unit that is built whole without its package's @Setup.hs@:
+  -- the build type whose hooks the Cabal library runs in-process.
   , installSetupDependencies :: SetupDependencies
   , installBuildTools :: [Text]
   -- ^ The store paths of the installed executables that the unit needs
@@ -81,6 +89,7 @@ installEnvironment inputs =
   , ("configureArguments", argumentLines (installConfigureArguments inputs))
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
   , ("outputDirectory", maybe "" snd (installCompiledModules inputs))
+  , ("inLibraryBuildType", maybe "" (T.pack . prettyShow) (installInLibraryBuildType inputs))
   , ("buildTools", argumentLines (installBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (installPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (installSystemDependencies inputs))
@@ -139,6 +148,15 @@ useProgramsAndSystemDependencies firstDirectories buildTools pkgConfigDirectoryL
 runCabal :: [Text] -> IO ()
 runCabal = defaultMainArgs . map T.unpack
 
+-- | Run a command of the Cabal library with the hooks that cabal-install
+-- uses for a build type when it doesn't compile the package's Setup.hs.
+runCabalWithHooks :: BuildType -> [Text] -> IO ()
+runCabalWithHooks buildType =
+  defaultMainWithSetupHooksArgs
+    (buildTypeSetupHooks builderVerbosity Nothing (makeSymbolicPath "dist") buildType)
+    defaultVerbosityHandles
+    . map T.unpack
+
 defaultSetupScript :: String
 defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
 
@@ -148,6 +166,7 @@ installUnitBuilder = do
   source <- getEnv "source"
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   compiledModules <- getEnv "compiledModules"
+  inLibraryBuildType <- getEnv "inLibraryBuildType"
   outputDirectory <- getEnv "outputDirectory"
   buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
   pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
@@ -178,6 +197,8 @@ installUnitBuilder = do
   runSetup <-
     if isBuiltPerModule
       then pure runCabal
+      else if not (null inLibraryBuildType)
+      then runCabalWithHooks <$> either fail pure (eitherParsec inLibraryBuildType)
       else do
         hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
         unless hasSetup $ writeFile "Setup.hs" defaultSetupScript

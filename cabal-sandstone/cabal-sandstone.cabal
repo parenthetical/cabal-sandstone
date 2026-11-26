@@ -49,6 +49,7 @@ library
     , directory
     , filepath
     , hackage-security
+    , hooks-exe
     , hnix-store-core
     , hnix-store-remote
     , process

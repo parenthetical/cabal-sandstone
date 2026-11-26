@@ -94,7 +94,7 @@ rec {
             ./cabal-sandstone/app
             ./cabal-sandstone/src
           ])
-          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver hackage-security; });
+          { inherit (self.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver hackage-security hooks-exe; });
 
         hnix-store-json = pkgs.haskell.lib.dontCheck super.hnix-store-json;
 

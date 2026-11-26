@@ -518,6 +518,7 @@ unitPlanBuilder = do
                 configureArgumentsFor installName ghcText planConfigureArguments
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
+            , installInLibraryBuildType = Nothing
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools
             , installPkgConfigDirectoryLists = map renderStorePath pkgConfigDirectoryLists

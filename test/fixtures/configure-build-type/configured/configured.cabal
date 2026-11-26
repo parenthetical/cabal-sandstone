@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          configured
+version:       0.1
+build-type:    Configure
+extra-source-files: configure
+
+executable configured
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    base
+  default-language: Haskell2010
