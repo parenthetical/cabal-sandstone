@@ -3,7 +3,15 @@
   # changes, or the flake's inputs.
   sandstoneSource ? ./sandstone,
   cabalSource ? ./cabal,
-  hnixStoreSource ? ./hnix-store,
+  # Upstream hnix-store at the commit that flake.lock pins, with its
+  # submodule, which hnix-store's overlay reads test data from.
+  hnixStoreSource ?
+    let lockedHnixStore = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.hnix-store-source.locked;
+    in builtins.fetchGit {
+      inherit (lockedHnixStore) url rev;
+      submodules = true;
+      shallow = true;
+    },
   pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
 }:

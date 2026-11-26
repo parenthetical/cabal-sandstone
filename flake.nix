@@ -4,8 +4,7 @@
   # Relative URLs resolve against this flake's directory. A flake that takes
   # this one as an input resolves them against its own directory when it has
   # to fetch them, so it has to override them with absolute URLs. cabal is a
-  # shallow clone, and hnix-store's overlay needs its Nix submodule from
-  # GitHub.
+  # shallow clone.
   inputs = {
     sandstone-source = {
       url = "git+file:./sandstone?ref=cabal-sandstone";
@@ -15,8 +14,10 @@
       url = "git+file:./cabal?ref=cabal-build-backend&shallow=1";
       flake = false;
     };
+    # hnix-store's overlay reads test data from its submodule, the Nix
+    # repository. default.nix fetches the commit that flake.lock pins.
     hnix-store-source = {
-      url = "git+file:./hnix-store?ref=master&submodules=1&shallow=1";
+      url = "git+https://github.com/haskell-nix/hnix-store?ref=master&submodules=1&shallow=1";
       flake = false;
     };
   };

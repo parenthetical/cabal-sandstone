@@ -4,6 +4,3 @@
 [submodule "cabal"]
 	path = cabal
 	url = git@code.obsidian.systems:src/cabal.git
-[submodule "hnix-store"]
-	path = hnix-store
-	url = https://github.com/haskell-nix/hnix-store
