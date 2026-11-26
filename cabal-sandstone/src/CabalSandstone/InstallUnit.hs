@@ -1,22 +1,24 @@
 -- | The builder of an install derivation: it configures a unit, links
 -- it and installs it to the derivation's output.
 --
--- A unit of a package with @build-type: Simple@ is built with the Cabal
--- library that this program is linked with. Its Haskell modules come
--- from compile derivations, so Cabal only compiles the other sources and
--- links. A unit of any other package is built whole by the package's own
--- @Setup.hs@.
+-- A unit without a custom @Setup.hs@ is built with the Cabal library
+-- that this program is linked with, running the hooks of its build type
+-- as cabal-install does. When its Haskell modules come from compile
+-- derivations, Cabal only compiles the other sources and links. A unit
+-- with a custom @Setup.hs@ is built whole by that @Setup.hs@.
 module CabalSandstone.InstallUnit
   ( installUnitBuilder
   , InstallInputs (..)
   , SetupDependencies (..)
   , installEnvironment
-  , runCabal
+  , runCabalWithHooks
+  , parseBuildType
+  , firstProgramDirectories
   , configureArgumentsFor
   , useProgramsAndSystemDependencies
   ) where
 
-import Control.Monad (forM_, unless, when)
+import Control.Monad (forM_, mfilter, unless, when)
 import Data.ByteString qualified as BS
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -25,8 +27,8 @@ import Data.Text.IO qualified as T
 import Distribution.Pretty (prettyShow)
 import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
 import Distribution.Parsec (eitherParsec)
-import Distribution.Simple (defaultMainArgs, defaultMainWithSetupHooksArgs)
-import Distribution.Types.BuildType (BuildType)
+import Distribution.Simple (defaultMainWithSetupHooksArgs)
+import Distribution.Types.BuildType (BuildType (Simple))
 import Distribution.Verbosity (defaultVerbosityHandles)
 import Distribution.Simple.Configure (getPersistBuildConfig)
 import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
@@ -61,11 +63,11 @@ data InstallInputs = InstallInputs
   , installCompiledModules :: Maybe (Text, Text)
   -- ^ For a unit that is built per module: the directory tree with the
   -- objects and interfaces of its modules, and the directory of the
-  -- build tree that they belong in. 'Nothing' for a unit that its
-  -- package's @Setup.hs@ builds whole.
+  -- build tree that they belong in. 'Nothing' for a unit that is built
+  -- whole.
   , installInLibraryBuildType :: Maybe BuildType
-  -- ^ For a unit that is built whole without its package's @Setup.hs@:
-  -- the build type whose hooks the Cabal library runs in-process.
+  -- ^ The build type whose hooks the Cabal library runs in-process.
+  -- 'Nothing' for a unit with a custom @Setup.hs@.
   , installSetupDependencies :: SetupDependencies
   , installBuildTools :: [Text]
   -- ^ The store paths of the installed executables that the unit needs
@@ -149,19 +151,24 @@ useProgramsAndSystemDependencies firstDirectories buildTools pkgConfigDirectoryL
     setEnv (T.unpack variable) (T.unpack value)
 
 -- | Run a command of the Cabal library on the package in the current
--- directory, as the @Setup.hs@ of a package with @build-type: Simple@
--- does.
-runCabal :: [Text] -> IO ()
-runCabal = defaultMainArgs . map T.unpack
-
--- | Run a command of the Cabal library with the hooks that cabal-install
--- uses for a build type when it doesn't compile the package's Setup.hs.
+-- directory, with the hooks that cabal-install uses for a build type when
+-- it doesn't compile the package's Setup.hs.
 runCabalWithHooks :: BuildType -> [Text] -> IO ()
 runCabalWithHooks buildType =
   defaultMainWithSetupHooksArgs
     (buildTypeSetupHooks builderVerbosity Nothing (makeSymbolicPath "dist") buildType)
     defaultVerbosityHandles
     . map T.unpack
+
+parseBuildType :: String -> IO BuildType
+parseBuildType = either fail pure . eitherParsec
+
+-- | The directories that come first on PATH: coreutils, and the programs
+-- that ./configure scripts run unless the build type is Simple. Cabal runs
+-- such a script for build-type Configure, and a custom Setup.hs can too.
+firstProgramDirectories :: Text -> Text -> Maybe BuildType -> [Text]
+firstProgramDirectories coreutils configureScriptTools buildType =
+  (coreutils <> "/bin") : [configureScriptTools <> "/bin" | buildType /= Just Simple]
 
 defaultSetupScript :: String
 defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
@@ -172,7 +179,7 @@ installUnitBuilder = do
   source <- getEnv "source"
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   compiledModules <- getEnv "compiledModules"
-  inLibraryBuildType <- getEnv "inLibraryBuildType"
+  inLibraryBuildType <- traverse parseBuildType . mfilter (not . null) . Just =<< getEnv "inLibraryBuildType"
   outputDirectory <- getEnv "outputDirectory"
   buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
   pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
@@ -193,35 +200,31 @@ installUnitBuilder = do
       prefix = T.unpack (placeholderPrefix name)
       isBuiltPerModule = not (null compiledModules)
 
-  -- A unit built whole can run a ./configure script, through Cabal's
-  -- build-type Configure or its package's own Setup.hs.
-  let firstDirectories = (coreutils <> "/bin") : [configureScriptTools <> "/bin" | not isBuiltPerModule]
-  useProgramsAndSystemDependencies firstDirectories buildTools pkgConfigDirectoryLists systemDependencies
+  useProgramsAndSystemDependencies
+    (firstProgramDirectories coreutils configureScriptTools inLibraryBuildType)
+    buildTools pkgConfigDirectoryLists systemDependencies
   callProcess "cp" ["-r", "--no-preserve=mode", source, work]
   setCurrentDirectory work
 
-  runSetup <-
-    if isBuiltPerModule
-      then pure runCabal
-      else if not (null inLibraryBuildType)
-      then runCabalWithHooks <$> either fail pure (eitherParsec inLibraryBuildType)
-      else do
-        hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
-        unless hasSetup $ writeFile "Setup.hs" defaultSetupScript
-        setupSource <- (\isLiterate -> if isLiterate then "Setup.lhs" else "Setup.hs") <$> doesFileExist "Setup.lhs"
-        -- A Setup.hs with setup-depends sees those packages only, as it
-        -- does when cabal compiles it.
-        let setupPackageArguments
-              | null setupPackageIdArguments = []
-              | otherwise =
-                  ["-hide-all-packages"]
-                    <> concat [["-package-db", T.unpack installed </> "package.conf.d"] | installed <- setupInstalled]
-                    <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
-            setupExecutable = buildTop </> "Setup"
-        callProcess (ghcBin </> "ghc") $
-          ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
-            <> setupPackageArguments
-        pure (callProcess setupExecutable . map T.unpack)
+  runSetup <- case inLibraryBuildType of
+    Just buildType -> pure (runCabalWithHooks buildType)
+    Nothing -> do
+      hasSetup <- (||) <$> doesFileExist "Setup.hs" <*> doesFileExist "Setup.lhs"
+      unless hasSetup $ writeFile "Setup.hs" defaultSetupScript
+      setupSource <- (\isLiterate -> if isLiterate then "Setup.lhs" else "Setup.hs") <$> doesFileExist "Setup.lhs"
+      -- A Setup.hs with setup-depends sees those packages only, as it
+      -- does when cabal compiles it.
+      let setupPackageArguments
+            | null setupPackageIdArguments = []
+            | otherwise =
+                ["-hide-all-packages"]
+                  <> concat [["-package-db", T.unpack installed </> "package.conf.d"] | installed <- setupInstalled]
+                  <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
+          setupExecutable = buildTop </> "Setup"
+      callProcess (ghcBin </> "ghc") $
+        ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
+          <> setupPackageArguments
+      pure (callProcess setupExecutable . map T.unpack)
 
   runSetup ("configure" : configureArguments)
   when isBuiltPerModule $ do

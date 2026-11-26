@@ -13,9 +13,11 @@ module CabalSandstone.Project
   , unitText
   ) where
 
+import Control.Monad (mfilter)
 import Control.Monad.IO.Class (liftIO)
 import Control.Monad.Trans.Class (lift)
 import Control.Monad.Trans.State (StateT, evalStateT, gets, modify)
+import Data.Maybe (isNothing)
 import Data.ByteString.Lazy qualified as LBS
 import Data.Functor.Identity (runIdentity)
 import Distribution.Client.HashValue (showHashValue)
@@ -35,7 +37,7 @@ import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLoc
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
   ( BuildInfo (otherModules)
-  , BuildType (Simple)
+  , BuildType (Configure, Simple)
   , Library (exposedModules, libBuildInfo)
   , lookupComponent
   )
@@ -120,10 +122,16 @@ unitDerivationPath = \case
 
 type UnitDerivations = Map UnitId UnitDerivation
 
+-- | Simple or Configure for a component that cabal-install configures
+-- in-process, so that its modules can be built separately. 'Nothing' for a
+-- unit built whole.
+perModuleBuildType :: ElaboratedConfiguredPackage -> Maybe BuildType
+perModuleBuildType unit = case elabPkgOrComp unit of
+  ElabPackage _ -> Nothing
+  ElabComponent _ -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf unit)
+
 isBuiltWhole :: ElaboratedConfiguredPackage -> Bool
-isBuiltWhole unit = case elabPkgOrComp unit of
-  ElabPackage _ -> True
-  ElabComponent _ -> elabSetupBuildType unit /= Simple
+isBuiltWhole = isNothing . perModuleBuildType
 
 projectBuilder :: IO ()
 projectBuilder = do
@@ -337,9 +345,8 @@ projectBuilder = do
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools
                 installedSetupPackages = map installedUnit setupDerivations
                 planArguments compatibility = map T.pack $ configureArguments compatibility installPlan sharedConfig unit
-            derivation <-
-              if isBuiltWhole unit
-                then do
+            derivation <- case perModuleBuildType unit of
+                Nothing -> do
                   let installedDependencies = map installedUnit dependencyDerivations
                   Right install <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation program tools unitName ValueOutput ["builder", "install-unit"]
@@ -373,7 +380,7 @@ projectBuilder = do
                           }
                       )
                   pure (InstallDerivation install)
-                else do
+                Just buildType -> do
                   -- Written from the plan, so dependents configure
                   -- without waiting for this unit's plan. Its inputs
                   -- don't change with the sources, so an edit finds it
@@ -414,6 +421,7 @@ projectBuilder = do
                           , configureBuildTools = map rendered buildTools
                           , configurePkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , configureSystemDependencies = map renderStorePath systemDependencies
+                          , configureBuildType = buildType
                           }
                       )
                   let configured = built (opaque configureDerivation)
@@ -445,6 +453,7 @@ projectBuilder = do
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies
                           , unitIsLibrary = isLibrary
+                          , unitBuildType = buildType
                           }
                       )
                   pure (UnitPlanDerivation plan plannedRegistration)

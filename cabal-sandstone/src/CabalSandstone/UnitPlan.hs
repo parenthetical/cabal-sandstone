@@ -35,6 +35,8 @@ import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
+import Distribution.Pretty (prettyShow)
+import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
@@ -99,6 +101,8 @@ data UnitPlanInputs = UnitPlanInputs
   , unitIsLibrary :: Bool
   -- ^ A library's plan writes a module map for the units that depend on
   -- it.
+  , unitBuildType :: BuildType
+  -- ^ The build type whose hooks the install derivation runs.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -115,6 +119,7 @@ unitPlanEnvironment inputs =
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
+  , ("buildType", T.pack (prettyShow (unitBuildType inputs)))
   ]
 
 renderDependencyUnit :: DependencyUnit -> Text
@@ -151,6 +156,8 @@ data ConfigureUnitInputs = ConfigureUnitInputs
   , configureBuildTools :: [Text]
   , configurePkgConfigDirectoryLists :: [Text]
   , configureSystemDependencies :: [Text]
+  , configureBuildType :: BuildType
+  -- ^ The build type whose hooks configure runs.
   }
 
 -- | The variables of a configure derivation. They name the dependencies'
@@ -174,6 +181,7 @@ configureUnitEnvironment inputs =
   , ("buildTools", argumentLines (configureBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (configurePkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (configureSystemDependencies inputs))
+  , ("buildType", T.pack (prettyShow (configureBuildType inputs)))
   ]
 
 -- | Configure a unit on its package's skeleton and write its compiler
@@ -190,12 +198,16 @@ configureUnitBuilder = do
   pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
   systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
   coreutilsPath <- T.pack <$> getEnv "coreutils"
+  configureScriptTools <- T.pack <$> getEnv "configureScriptTools"
+  buildType <- parseBuildType =<< getEnv "buildType"
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
       packageDbOf name = dependencyDirectory name <> "/package.conf.d"
-  useProgramsAndSystemDependencies [coreutilsPath <> "/bin"] buildTools pkgConfigDirectoryLists systemDependencies
+  useProgramsAndSystemDependencies
+    (firstProgramDirectories coreutilsPath configureScriptTools (Just buildType))
+    buildTools pkgConfigDirectoryLists systemDependencies
   callProcess "cp" ["-r", "--no-preserve=mode", skeleton, work]
   forM_ databases $ \(name, database) -> do
     let packageDb = work </> T.unpack (packageDbOf name)
@@ -204,8 +216,8 @@ configureUnitBuilder = do
       PlannedRegistration registration -> callProcess "cp" ["-r", "--no-preserve=mode", T.unpack registration, packageDb]
       InstalledDatabase installed -> createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
   withCurrentDirectory work $ do
-    runCabal $ "configure" : configureArgumentsFor installName ghc planConfigureArguments (map (packageDbOf . fst) databases)
-    runCabal ["build", "--write-haskell-module-commands=" <> T.pack commandsFile]
+    runCabalWithHooks buildType $ "configure" : configureArgumentsFor installName ghc planConfigureArguments (map (packageDbOf . fst) databases)
+    runCabalWithHooks buildType ["build", "--write-haskell-module-commands=" <> T.pack commandsFile]
   createDirectoryIfMissing True outputPath
   callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", outputPath </> "dist"]
   -- ghc doesn't read the configuration, and the configuration changes
@@ -258,6 +270,7 @@ unitPlanBuilder = do
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   isLibrary <- not . null <$> getEnv "isLibrary"
+  buildType <- parseBuildType =<< getEnv "buildType"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
@@ -507,7 +520,7 @@ unitPlanBuilder = do
                 configureArgumentsFor installName ghcText planConfigureArguments
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
-            , installInLibraryBuildType = Nothing
+            , installInLibraryBuildType = Just buildType
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools
             , installPkgConfigDirectoryLists = map renderStorePath pkgConfigDirectoryLists
