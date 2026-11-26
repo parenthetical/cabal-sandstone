@@ -127,3 +127,15 @@ run_cabal "$scratch/root-package-checkout" "$scratch/root-package-checkout.log" 
 expect_compiled "$scratch/root-package-checkout.log" ""
 expect_not_built "$scratch/root-package-checkout.log" "-inplace.drv.drv" "the library's unit plan"
 expect_not_built "$scratch/root-package-checkout.log" "project.drv.drv" "the project derivation"
+
+# Cabal compiles the modules of a dynamic executable with -osuf dyn_o and
+# -hisuf dyn_hi.
+run_cabal "$scratch/project" "$scratch/dynamic.log" build all --enable-executable-dynamic
+expect_compiled "$scratch/dynamic.log" "Main "
+dynamic_report=$(cd "$scratch/project" && "$cabal" list-bin report --enable-executable-dynamic -w "$ghc/bin/ghc")
+expect_output "$("$dynamic_report")" "total area: 16"
+if ! ldd "$dynamic_report" | grep -q 'libHS'; then
+  echo "FAIL: $dynamic_report isn't linked against Haskell shared libraries" >&2
+  exit 1
+fi
+echo "ok: the dynamic executable is linked against Haskell shared libraries"
