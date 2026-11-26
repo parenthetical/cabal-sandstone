@@ -156,6 +156,13 @@ rec {
     cp ${cabal-sandstone-unwrapped}/bin/cabal-sandstone-${kind} $out/bin/
   '');
 
+  # Without the builder executables, which the wrapper's closure already
+  # holds in their own copies.
+  cabal-sandstone-command = pkgs.runCommand "cabal-sandstone-command" {} ''
+    mkdir -p $out/bin
+    cp ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/
+  '';
+
   # The fork's cabal executable, which runs CABAL_BUILD_BACKEND to build
   # the plan's units.
   cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
@@ -196,9 +203,9 @@ rec {
             ${lib.optionalString (systemDependencies != [])
               "--set-default CABAL_SANDSTONE_SYSTEM_DEPENDENCIES ${lib.escapeShellArg (lib.concatMapStringsSep " " derivingPath systemDependencies)}"}
           )
-          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
+          makeWrapper ${cabal-sandstone-command}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
           # The program for the cabal fork's CABAL_BUILD_BACKEND.
-          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
+          makeWrapper ${cabal-sandstone-command}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
             "''${wrapperArguments[@]}" --add-flags build-backend
         '';
 
