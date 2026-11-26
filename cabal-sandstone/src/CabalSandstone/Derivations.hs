@@ -134,6 +134,7 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
       , opaque (bash tools)
       , opaque (coreutils tools)
       , opaque (lndir tools)
+      , opaque (configureScriptTools tools)
       ] <> inputPaths
   , platform = "x86_64-linux"
   , builder = T.pack (executable program)

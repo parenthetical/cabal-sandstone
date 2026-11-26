@@ -186,7 +186,7 @@ buildCommand arguments = do
     traverse (either fail pure . parseDerivingPath)
       =<< orFromEnvironment (pkgConfigMapPath options) "CABAL_SANDSTONE_PKG_CONFIG_MAP"
   systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
-  tools <- toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpperAscii name
+  tools <- toolsFromEnvironment wrapperVariable
   program <- builderProgramFromExecutable
 
   let root = projectDirectory options
@@ -289,7 +289,3 @@ buildCommand arguments = do
       <> storeArguments
       <> ["build", "-L", "--print-out-paths", T.unpack installable]
       <> linkArguments
-  where
-    toUpperAscii character
-      | character >= 'a' && character <= 'z' = toEnum (fromEnum character - 32)
-      | otherwise = character

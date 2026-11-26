@@ -153,6 +153,7 @@ installUnitBuilder = do
   pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
   systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
   coreutils <- T.pack <$> getEnv "coreutils"
+  configureScriptTools <- T.pack <$> getEnv "configureScriptTools"
   setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
   setupInstalled <- fromArgumentLines . T.pack <$> getEnv "setupPackageDbs"
   isRegistered <- not . null <$> getEnv "isRegistered"
@@ -167,7 +168,10 @@ installUnitBuilder = do
       prefix = T.unpack (placeholderPrefix name)
       isBuiltPerModule = not (null compiledModules)
 
-  useProgramsAndSystemDependencies [coreutils <> "/bin"] buildTools pkgConfigDirectoryLists systemDependencies
+  -- A unit built whole can run a ./configure script, through Cabal's
+  -- build-type Configure or its package's own Setup.hs.
+  let firstDirectories = (coreutils <> "/bin") : [configureScriptTools <> "/bin" | not isBuiltPerModule]
+  useProgramsAndSystemDependencies firstDirectories buildTools pkgConfigDirectoryLists systemDependencies
   callProcess "cp" ["-r", "--no-preserve=mode", source, work]
   setCurrentDirectory work
 

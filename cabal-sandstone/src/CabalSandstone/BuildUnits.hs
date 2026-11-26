@@ -13,7 +13,6 @@ import Control.Concurrent.Async (forConcurrently_)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (IOException, bracket_, try)
 import Control.Monad (forM, forM_, mfilter, unless)
-import Data.Char (toUpper)
 import Data.Foldable (traverse_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
@@ -245,4 +244,4 @@ buildUnitsCommand planFile unitsFile = do
 -- | The programs that the wrapper names in @CABAL_SANDSTONE_BASH@ and the
 -- like.
 toolsOfWrapper :: IO Tools
-toolsOfWrapper = toolsFromEnvironment $ \name -> "CABAL_SANDSTONE_" <> map toUpper name
+toolsOfWrapper = toolsFromEnvironment wrapperVariable

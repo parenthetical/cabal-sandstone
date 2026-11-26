@@ -120,6 +120,10 @@ rec {
       setDefault = variable: derivation:
         lib.optionalString (derivation != null)
           "--set-default ${variable} ${lib.escapeShellArg (derivingPath derivation)}";
+      configureScriptTools = pkgs.buildEnv {
+        name = "configure-script-tools";
+        paths = with pkgs; [ bash coreutils gnused gnugrep gawk diffutils findutils ];
+      };
     in
       pkgs.runCommand "cabal-sandstone"
         { nativeBuildInputs = [ pkgs.makeWrapper ]; }
@@ -128,6 +132,7 @@ rec {
             --set-default CABAL_SANDSTONE_BASH ${pkgs.bash}
             --set-default CABAL_SANDSTONE_COREUTILS ${pkgs.coreutils}
             --set-default CABAL_SANDSTONE_LNDIR ${pkgs.lndir}
+            --set-default CABAL_SANDSTONE_CONFIGURE_SCRIPT_TOOLS ${configureScriptTools}
             --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal}
             --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
             ${setDefault "CABAL_SANDSTONE_GHC" ghc}
