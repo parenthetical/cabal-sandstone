@@ -476,6 +476,25 @@ file changes rarely, but then an edit to one configures the unit
 again); or have the unit plan, which has the real source, copy the real
 boot files over the empty copies in =dist/build=.
 
+*** Stub headers of foreign exports aren't kept
+:PROPERTIES:
+:CUSTOM_ID: problem-stub-headers
+:END:
+
+=erebos-tester= 0.3.6: its executable's =src/main.c= includes
+=Main_stub.h=, the header GHC writes into the stub directory
+(=-stubdir dist/build=) when it compiles a module with =foreign export=.
+Cabal compiles C sources after the Haskell modules, so with =ghc --make=
+the header is there. In the backend, =Main= is compiled in its own
+derivation, which keeps the object and interface files only, and the
+install derivation, where Cabal compiles the C sources, fails: "src/main.c:4:10:
+fatal error: Main_stub.h: No such file or directory". Plain cabal builds
+it.
+
+Mitigations: have a compile derivation keep the =_stub.h= that GHC
+writes, and the module tree put it into the stub directory, where the
+install derivation's Cabal finds it.
+
 *** A compile script longer than one argument may be
 :PROPERTIES:
 :CUSTOM_ID: problem-argument-length
