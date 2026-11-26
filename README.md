@@ -56,7 +56,9 @@ dependencies from the backend.
   interface file. Then each module that imports the edited module, directly
   or through other modules, is compiled again. GHC 9.14 can leave that data
   out with the flag `-fno-write-if-self-recomp`, which the backend passes
-  ([UnitPlan.hs:348](cabal-sandstone/src/CabalSandstone/UnitPlan.hs#L348)).
+  ([UnitPlan.hs:350](cabal-sandstone/src/CabalSandstone/UnitPlan.hs#L350)).
+  With an older compiler the backend stops with an error
+  ([CompilerDescription.hs:46](cabal-sandstone/src/CabalSandstone/CompilerDescription.hs#L46)).
 
 ## Using it on NixOS
 
@@ -154,7 +156,7 @@ them, unless another project's links still point at them.
   from cabal's plan, which is the `ghc` on `PATH` unless `with-compiler`
   says otherwise, and follows its symlinks. If the result isn't in
   `/nix/store`, the backend stops with "the compiler is not in the Nix
-  store" ([BuildUnits.hs:150](cabal-sandstone/src/CabalSandstone/BuildUnits.hs#L150)).
+  store" ([BuildUnits.hs:154](cabal-sandstone/src/CabalSandstone/BuildUnits.hs#L154)).
   A GHC from nixpkgs, such as `haskell.compiler.ghc9141`, works. A GHC
   from ghcup or from another Linux distribution's packages doesn't.
 - A local package with `build-type: Simple` is built from the files that
@@ -166,12 +168,13 @@ them, unless another project's links still point at them.
   which builds in the package's directory, works. A package of another
   build type gets every file in its directory that git tracks or doesn't
   ignore.
-- A package whose build type isn't `Simple`, such as one with a custom
-  `Setup.hs`, is built whole by its own `Setup` program in one derivation
-  ([Project.hs:124](cabal-sandstone/src/CabalSandstone/Project.hs#L124)),
-  because that program can do anything when it builds. So it doesn't get
+- A package with a custom `Setup.hs` or `build-type: Hooks` is built whole
+  in one derivation, by its own `Setup` program or hooks
+  ([Project.hs:128](cabal-sandstone/src/CabalSandstone/Project.hs#L128)),
+  because that code can do anything when it builds. So it doesn't get
   per-module caching: an edit compiles the whole package again, and the
-  units that depend on it wait until all of it is installed.
+  units that depend on it wait until all of it is installed. Packages with
+  `build-type: Simple` or `Configure` are built per module.
 - A package that binds a C library usually names it in `pkgconfig-depends`,
   and cabal normally asks the system's `pkg-config` where that library is.
   The Nix builds run in a sandbox that can't see your system's libraries,
