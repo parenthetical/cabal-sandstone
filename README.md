@@ -74,55 +74,68 @@ features turned on:
   derivations to the store through the Nix daemon. The builds that write
   the per-module derivations need it.
 
-`nix-command` and `flakes` are only for the `nix profile` command below.
-These settings belong to the daemon, so they go in the NixOS
-configuration, not in home-manager. nixos-26.05 has Nix up to 2.34, so take
-Nix 2.36 from nixos-unstable, for example through a second nixpkgs input
-of your system flake:
+This repository's flake has a NixOS module,
+[nix/nixos-module.nix](nix/nixos-module.nix), that turns these features
+on, puts the fork's `cabal` in `environment.systemPackages` and sets
+`CABAL_BUILD_BACKEND` for every login session. The Nix version is up to
+you: nixos-26.05 has Nix up to 2.34, so take Nix 2.36 from
+nixpkgs-unstable. In the flake of your NixOS configuration:
 
 ```nix
-nix.package = pkgs.nixVersions.nix_2_36;  # from nixos-unstable
-nix.settings = {
-  experimental-features = [ "nix-command" "flakes" "ca-derivations" "dynamic-derivations" ];
-  extra-system-features = [ "builder-rpc-v0" ];
-};
+{
+  inputs = {
+    nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
+    nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
+    cabal-sandstone.url = "git+ssh://git@code.obsidian.systems/src/cabal-build-with-sandstone.git";
+  };
+
+  outputs = { nixpkgs, nixpkgs-unstable, cabal-sandstone, ... }: {
+    nixosConfigurations.my-machine = nixpkgs.lib.nixosSystem {
+      system = "x86_64-linux";
+      modules = [
+        ./configuration.nix
+        cabal-sandstone.nixosModules.default
+        {
+          nix.package = nixpkgs-unstable.legacyPackages.x86_64-linux.nixVersions.nix_2_36;
+          programs.cabal-sandstone.enable = true;
+        }
+      ];
+    };
+  };
+}
 ```
 
-After `nixos-rebuild switch`, the `nix` command on `PATH` is 2.36 too. The
-backend runs that `nix`, so make sure that an older one in your user
-profile doesn't come first on `PATH`.
+If `nix.package` is older than 2.36, the module makes `nixos-rebuild` fail
+with an error that says so. Its other options are for C libraries, see
+[Limits](#limits).
 
-Next, clone this repository with its submodules and install two packages
-from its flake:
+code.obsidian.systems serves this repository and the forks of cabal and
+sandstone over SSH only, so the user that evaluates the configuration needs
+SSH access there. `sudo nixos-rebuild switch` evaluates as root, which
+usually doesn't have your SSH key. `nixos-rebuild switch --sudo` evaluates
+and builds as you, and uses sudo only to activate the new system.
+`nix flake update cabal-sandstone` picks up later commits.
 
-- `cabal-fork`: the fork's `cabal`. It is a complete cabal-install, so
-  remove any other cabal-install from your profile first; both provide
-  `bin/cabal`.
-- `cabal-sandstone`: the backend, as `bin/cabal-sandstone-build-backend`.
-
-The flake builds the forks of cabal, sandstone and hnix-store from the
-submodule checkouts, so it only works from a local clone made with
-`--recurse-submodules`, not from a remote flake URL. Cloning needs SSH
-access to code.obsidian.systems.
-
-```sh
-git clone --recurse-submodules git@code.obsidian.systems:src/cabal-build-with-sandstone.git
-nix profile add ./cabal-build-with-sandstone#cabal-fork ./cabal-build-with-sandstone#cabal-sandstone
-export CABAL_BUILD_BACKEND=$HOME/.nix-profile/bin/cabal-sandstone-build-backend
-```
-
-Put the `export` line in your shell's startup file, or set the variable
-with home-manager's `home.sessionVariables`, so that every shell that runs
-cabal has it.
-
-After that, `cabal update` and `cabal build` work as usual. `cabal update`
-downloads Hackage's package index as before: the solver uses it, and the
-backend checks each Hackage package that it fetches against the hash in
-that index ([Project.hs:198](cabal-sandstone/src/CabalSandstone/Project.hs#L198)).
+The variable is set when you log in, so log out and in again after the
+first switch. After that, `cabal update` and `cabal build` work as usual.
+`cabal update` downloads Hackage's package index as before: the solver uses
+it, and the backend checks each Hackage package that it fetches against the
+hash in that index ([Project.hs:198](cabal-sandstone/src/CabalSandstone/Project.hs#L198)).
 cabal has to find a GHC from the Nix store, see [Limits](#limits).
 
-Without `CABAL_BUILD_BACKEND`, the fork builds everything itself, like
-cabal-install does. Turning the variable on or off makes cabal build the
+Some things can come first on `PATH` and hide the programs that the module
+installs:
+
+- Another `cabal`, from your user profile, from home-manager or from a
+  project's development shell. The fork is a complete cabal-install, so
+  remove the other one. A development shell can take `cabal-fork` from
+  this repository's flake instead.
+- An older `nix` in your user profile. The backend runs the `nix` on
+  `PATH`, so that one has to be 2.36 too.
+
+When `CABAL_BUILD_BACKEND` is unset or empty, the fork builds everything
+itself, like cabal-install does. `CABAL_BUILD_BACKEND= cabal build` does
+that for one command. Turning the backend on or off makes cabal build the
 project's local packages again once, because cabal keeps a separate build
 status for each case
 ([PackageFileMonitor.hs:68](cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs#L68)).
@@ -144,19 +157,51 @@ them, unless another project's links still point at them.
   store" ([BuildUnits.hs:150](cabal-sandstone/src/CabalSandstone/BuildUnits.hs#L150)).
   A GHC from nixpkgs, such as `haskell.compiler.ghc9141`, works. A GHC
   from ghcup or from another Linux distribution's packages doesn't.
+- A local package with `build-type: Simple` is built from the files that
+  `cabal sdist` puts in its source tarball, not from its whole directory
+  ([Build.hs:148](cabal-sandstone/src/CabalSandstone/Build.hs#L148)). So a
+  file that a Template Haskell splice or a CPP `#include` reads has to be
+  listed in `extra-source-files` or `data-files`, as it has to be for a
+  Hackage upload. Without that the build fails, even though plain cabal,
+  which builds in the package's directory, works. A package of another
+  build type gets every file in its directory that git tracks or doesn't
+  ignore.
+- A package whose build type isn't `Simple`, such as one with a custom
+  `Setup.hs`, is built whole by its own `Setup` program in one derivation
+  ([Project.hs:124](cabal-sandstone/src/CabalSandstone/Project.hs#L124)),
+  because that program can do anything when it builds. So it doesn't get
+  per-module caching: an edit compiles the whole package again, and the
+  units that depend on it wait until all of it is installed.
 - A package that binds a C library usually names it in `pkgconfig-depends`,
   and cabal normally asks the system's `pkg-config` where that library is.
   The Nix builds run in a sandbox that can't see your system's libraries,
   so the backend has to know which Nix package provides each pkg-config
-  module. It reads that from a map, which `CABAL_SANDSTONE_PKG_CONFIG_MAP`
-  names. The installed backend sets a default map, which has only zlib,
-  glib, libffi, pcre2 and libsysprof-capture ([default.nix:156](default.nix#L156)).
-  For other libraries, build your own backend with the flake's
-  `lib.x86_64-linux.pkgConfigMap` ([nix/pkg-config-map.nix](nix/pkg-config-map.nix)),
-  which makes a map from nixpkgs packages, and
-  `lib.x86_64-linux.cabalSandstoneWith` ([default.nix:106](default.nix#L106)),
-  which builds the backend with that map as its default. The comment at
-  [flake.nix:42](flake.nix#L42) has an example. Then point
-  `CABAL_BUILD_BACKEND` at that package's `bin/cabal-sandstone-build-backend`.
+  module. It reads that from a map of pkg-config modules to Nix packages
+  ([nix/pkg-config-map.nix](nix/pkg-config-map.nix)). cabal's solver treats
+  a module that isn't in the map as missing. With the NixOS module,
+  `programs.cabal-sandstone.pkgConfigPackages` lists the packages whose
+  pkg-config modules, as their `meta.pkgConfigModules` lists them, go into
+  the map. Its default has only zlib. `pkgConfigAdditions` adds modules
+  that a package's metadata doesn't list, by name:
+
+  ```nix
+  programs.cabal-sandstone = {
+    enable = true;
+    pkgConfigPackages = [ pkgs.zlib pkgs.glib ];
+    pkgConfigAdditions = { "glib-2.0" = pkgs.glib; };
+  };
+  ```
+- A C library without a `.pc` file, which a package names in
+  `extra-libraries`, and a program that a build runs, go in
+  `programs.cabal-sandstone.systemDependencies`. The module passes them to
+  the backend as `CABAL_SANDSTONE_SYSTEM_DEPENDENCIES`. Every unit gets
+  all of them: their `bin` directories go on `PATH`, `include` on
+  `C_INCLUDE_PATH` and `lib` on `LIBRARY_PATH`
+  ([SystemDependencies.hs](cabal-sandstone/src/CabalSandstone/SystemDependencies.hs)).
+  A library with a separate dev output needs both outputs, for example
+  `[ (lib.getDev pkgs.lmdb) (lib.getLib pkgs.lmdb) ]`. Each compile
+  derivation takes the list as an input
+  ([UnitPlan.hs:490](cabal-sandstone/src/CabalSandstone/UnitPlan.hs#L490)),
+  so changing it compiles every module again.
 - `cabal install` doesn't use the backend. It builds and installs the way
   cabal-install always does, in cabal's own store.
