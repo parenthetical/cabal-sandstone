@@ -179,6 +179,7 @@ package that has it:
 - =hopenssl= 2.2.5: =crypto= (openssl), like =HsOpenSSL=.
 - =lmdb= 0.2.5: =lmdb= (lmdb), the README's example of a system
   dependency.
+- =pcre-light= 0.4.1.3 (61 reverse dependencies): =pcre= (pcre).
 - =load-font= 0.1.0.3, built whole for its custom Setup.hs: a C source
   includes =fontconfig/fontconfig.h=, and nothing in the cabal file
   names the library, so only a per-package rule would catch it.
@@ -239,7 +240,15 @@ required but it could not be found"). The package records the programs'
 paths, so a fix bakes Nix's store paths into its output, which is what a
 Nix-built package would do anyway.
 
+=hlibsass= 0.1.10.3: its custom =Setup.hs= runs =make= to build the
+bundled libsass ("make: createProcess: posix_spawnp: does not exist").
+Units built whole get =sh=, =sed=, =grep= and =awk= on their =PATH=
+(=configureScriptTools= in [[file:default.nix][default.nix]]), not =make=.
+
 Mitigations, like those for [[#problem-extra-libraries][C libraries]]:
+- Add =make= to =configureScriptTools=, which every unit built whole
+  gets anyway; a custom Setup.hs that builds bundled C code commonly
+  needs it.
 - Per-package rules for programs, as planned: =nix-paths= takes Nix.
 - A map from program names (legacy =build-tools= that aren't Hackage
   executables, and =Setup.hs= checks like this one) to packages, for any
@@ -541,6 +550,9 @@ indefinite units, which have signatures without an implementation, fail:
 - =hasktorch-signatures-types= 0.0.1.0, also signatures only: its unit
   plan reads =Torch/Sig/State.hs= for a module that is a signature,
   =State.hsig=: "withBinaryFile: does not exist".
+- =moo-nad= 0.1.0.2: the compile derivation of =Moo.Prelude= in its
+  indefinite library fails with "Could not find module 'Moo'"; =Moo= is
+  the library's signature.
 The design decisions put Backpack out of scope if it complicates things.
 
 Mitigations: build indefinite units whole, as units with a custom
