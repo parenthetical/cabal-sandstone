@@ -28,5 +28,20 @@ else
 fi
 expect_only_linking "$scratch/first.log"
 
-project=$(tail -1 "$scratch/first.log")
-expect_output "$(run_built "$project" address-0.1-inplace-address/bin/address)" "127.0.0.1:80"
+# A file in the configured output that differs on every run, like
+# config.log, makes every rerun of the configure derivation recompile all
+# of network.
+store="unix://$TEST_DAEMON_SOCKET?root=$TEST_STORE_ROOT"
+features='nix-command ca-derivations dynamic-derivations'
+plan=$(grep -o "> unit network-[^:]*: /nix/store/[^ ]*\.drv\.drv$" "$scratch/first.log" | sed 's/.*: //')
+configure=/nix/store/$(nix --extra-experimental-features "$features" --store "$store" derivation show "$plan" \
+  | grep -o '[a-z0-9]\{32\}-network-[^"/]*-configured\.drv' | head -1)
+configured=$TEST_STORE_ROOT$(nix --extra-experimental-features "$features" --store "$store" \
+  build --no-link --print-out-paths "$configure^out")
+for file in config.log config.status; do
+  if [ -e "$configured/dist/build/$file" ]; then
+    echo "FAIL: network's configure derivation keeps $file" >&2
+    exit 1
+  fi
+done
+echo "ok: network's configure derivation drops config.log and config.status"

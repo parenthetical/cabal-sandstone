@@ -224,6 +224,10 @@ configureUnitBuilder = do
   -- with the package databases.
   removePathForcibly (outputPath </> "dist" </> "setup-config")
   removePathForcibly (outputPath </> "dist" </> "cache")
+  -- A ./configure script's log names the C compiler's temporary files, so
+  -- it differs on every run; ghc reads neither it nor config.status.
+  removePathForcibly (outputPath </> "dist" </> "build" </> "config.log")
+  removePathForcibly (outputPath </> "dist" </> "build" </> "config.status")
   hasCommands <- doesFileExist commandsFile
   if hasCommands
     then copyFile commandsFile (outputPath </> "haskell-module-commands")
