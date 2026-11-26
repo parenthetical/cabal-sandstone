@@ -22,6 +22,7 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, getSymbolicLinkTarget)
 import System.Environment (lookupEnv)
+import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (dropTrailingPathSeparator, normalise, takeFileName, (</>))
 import System.IO (stderr)
 import System.IO.Temp (withSystemTempDirectory)
@@ -219,6 +220,15 @@ buildUnitsCommand planFile unitsFile = do
     either (fail . show) pure projectDerivationOrError
 
   let installable = renderStorePath projectDerivation <> "^out^out"
+  -- A caller can build the derivations of many projects in one nix build,
+  -- which runs their units in parallel. The exit code stops cabal from
+  -- looking for the units, which aren't built.
+  lookupEnv "CABAL_SANDSTONE_PROJECT_DERIVATION_FILE" >>= \case
+    Just projectDerivationFile | not (null projectDerivationFile) -> do
+      T.writeFile projectDerivationFile installable
+      T.hPutStrLn stderr $ "wrote " <> installable <> " to " <> T.pack projectDerivationFile <> " without building it"
+      exitWith (ExitFailure 1)
+    _ -> pure ()
   T.hPutStrLn stderr $ "building " <> installable
   -- The result link keeps the units until they are linked.
   withSystemTempDirectory "cabal-sandstone-result" $ \resultDirectory -> do
