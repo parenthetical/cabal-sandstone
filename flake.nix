@@ -1,17 +1,15 @@
 {
   description = "cabal-sandstone: build a Cabal project as per-module Nix derivations";
 
-  # Relative URLs resolve against this flake's directory. A flake that takes
-  # this one as an input resolves them against its own directory when it has
-  # to fetch them, so it has to override them with absolute URLs. cabal is a
-  # shallow clone.
+  # code.obsidian.systems serves the forks over SSH only. nix-build reads
+  # the submodule checkouts instead, see default.nix.
   inputs = {
     sandstone-source = {
-      url = "git+file:./sandstone?ref=cabal-sandstone";
+      url = "git+ssh://git@code.obsidian.systems/src/sandstone.git?ref=cabal-sandstone";
       flake = false;
     };
     cabal-source = {
-      url = "git+file:./cabal?ref=cabal-build-backend&shallow=1";
+      url = "git+ssh://git@code.obsidian.systems/src/cabal.git?ref=cabal-build-backend&shallow=1";
       flake = false;
     };
     # hnix-store's overlay reads test data from its submodule, the Nix

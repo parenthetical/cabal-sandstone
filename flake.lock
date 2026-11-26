@@ -9,13 +9,13 @@
         "rev": "abcc84437e988101845eda7998b81a43ab16b23c",
         "shallow": true,
         "type": "git",
-        "url": "file:./cabal"
+        "url": "ssh://git@code.obsidian.systems/src/cabal.git"
       },
       "original": {
         "ref": "cabal-build-backend",
         "shallow": true,
         "type": "git",
-        "url": "file:./cabal"
+        "url": "ssh://git@code.obsidian.systems/src/cabal.git"
       }
     },
     "hnix-store-source": {
@@ -54,12 +54,12 @@
         "rev": "ffe90f312e92da5b59d69845c1ee457f1f8f3659",
         "revCount": 83,
         "type": "git",
-        "url": "file:./sandstone"
+        "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
       },
       "original": {
         "ref": "cabal-sandstone",
         "type": "git",
-        "url": "file:./sandstone"
+        "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
       }
     }
   },
