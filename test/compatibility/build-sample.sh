@@ -1,11 +1,17 @@
 #!/usr/bin/env bash
 # Builds the next COUNT (default 50) packages of choose-sample's sample
 # that RESULTS-DIRECTORY/results.tsv doesn't have yet, each as a
-# dependency of a stub package, with the build backend and, if that
-# fails, with plain cabal. When /nix/store has less than
-# MINIMUM_FREE_GIGABYTES (default 40) free, it collects garbage, and
-# stops if that isn't enough. Deleting a passing package's project drops
-# its units' roots.
+# dependency of a stub package, in batches of BATCH_SIZE (default 100).
+# For each batch, cabal plans the packages (PACKAGE_JOBS, default 8, at a
+# time) and the backend writes their project derivations, which one nix
+# build builds together. Then each package is built with the backend
+# again, which links the results, and with plain cabal if that fails.
+# The batch build's signal 9 kills go to kills.tsv, its time and store
+# growth to batches.tsv.
+#
+# Before each batch, when /nix/store has less than MINIMUM_FREE_GIGABYTES
+# (default 40) free, it collects garbage, and stops if that isn't enough.
+# Deleting a passing package's project drops its units' roots.
 #
 # Usage: test/compatibility/build-sample.sh RESULTS-DIRECTORY [COUNT]
 set -euo pipefail
@@ -16,6 +22,9 @@ results=$(mkdir -p "$1" && cd "$1" && pwd)
 count=${2:-50}
 minimum_free_gigabytes=${MINIMUM_FREE_GIGABYTES:-40}
 package_timeout_seconds=${PACKAGE_TIMEOUT_SECONDS:-7200}
+batch_timeout_seconds=${BATCH_TIMEOUT_SECONDS:-14400}
+batch_size=${BATCH_SIZE:-100}
+package_jobs=${PACKAGE_JOBS:-8}
 
 # The index-state of a results directory stays the one it was made with,
 # since its sample depends on it.
@@ -158,49 +167,65 @@ run_logged() {
   return "$status"
 }
 
-has_result() {
-  awk -F '\t' -v name="$1" -v version="$2" '$1 == name && $2 == version { found = 1 } END { exit !found }' "$results/results.tsv"
-}
-
 backend_build() {
+  local project=$1 log=$2
   (cd "$project" && CABAL_BUILD_BACKEND=$results/programs/tool/bin/cabal-sandstone-build-backend \
-     run_logged "$1" "$cabal" build all -w "$ghc")
+     run_logged "$log" "$cabal" build all -w "$ghc")
 }
 
-built=0
-while IFS=$'\t' read -r name version reverse_dependencies _direct library executables _tested features _reason; do
-  [ "$name" != name ] || continue
-  [ "$built" -lt "$count" ] || break
-  if has_result "$name" "$version"; then continue; fi
-  if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
-    echo "collecting garbage: the store's file system has less than $minimum_free_gigabytes GB free" >&2
-    nix-store --gc < /dev/null >> "$results/garbage-collection.log" 2>&1
-    if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
-      echo "stopping: garbage collection left less than $minimum_free_gigabytes GB free" >&2
-      break
-    fi
-  fi
+killed_derivations() {
+  awk '
+    match($0, /Cannot build .\/nix\/store\/[a-z0-9]+-[^\x27]+\.drv/) {
+      candidate = substr($0, RSTART + 58, RLENGTH - 62)
+      next
+    }
+    candidate != "" && /signal 9/ { print candidate }
+    { candidate = "" }
+  ' "$1" | sort -u
+}
 
-  package=$name-$version
-  project=$results/projects/$package
-  logs=$results/logs/$package
+# The sample's lines of the packages that results.tsv doesn't have.
+pending_packages() {
+  awk -F '\t' '
+    NR == FNR { if (FNR > 1) recorded[$1 "\t" $2] = 1; next }
+    FNR > 1 && !(($1 "\t" $2) in recorded)
+  ' "$results/results.tsv" "$results/sample.tsv"
+}
+
+# Writes the package's project, checks its plan, and has the backend
+# write the project derivation for the batch's nix build.
+prepare_package() {
+  local name=$1 version=$2 library=$3 executables=$4
+  local project=$results/projects/$name-$version logs=$results/logs/$name-$version
   rm -rf "$project" "$logs"
   mkdir -p "$logs"
   write_project "$project" "$name" "$version" "$library" "$executables"
-  echo "$package: checking the plan" >&2
-  built=$((built + 1))
+  if (cd "$project" && PATH=$results/programs/pkg-config-with-every-module:$PATH \
+        run_logged "$logs/plan-check.log" "$cabal" build all --dry-run --builddir=dist-plan-check -w "$ghc"); then
+    (cd "$project" && CABAL_BUILD_BACKEND=$results/programs/tool/bin/cabal-sandstone-build-backend \
+       CABAL_SANDSTONE_PROJECT_DERIVATION_FILE=$logs/project-derivation \
+       run_logged "$logs/project-derivation.log" "$cabal" build all -w "$ghc") || true
+  else
+    touch "$logs/no-plan"
+  fi
+}
 
-  outcome="" backend_failure_kind="" derivation="" plain_failure_kind="" seconds="" growth=""
-  if ! (cd "$project" && PATH=$results/programs/pkg-config-with-every-module:$PATH \
-          run_logged "$logs/plan-check.log" "$cabal" build all --dry-run --builddir=dist-plan-check -w "$ghc"); then
+# Builds the package with the backend after the batch's nix build, which
+# also retries what a kill stopped there, and writes its result line.
+finish_package() {
+  local name=$1 version=$2 reverse_dependencies=$3 features=$4
+  local package=$name-$version
+  local project=$results/projects/$name-$version logs=$results/logs/$name-$version
+  local outcome="" backend_failure_kind="" derivation="" plain_failure_kind="" seconds="" growth=""
+  local used_before start backend_log
+  if [ -e "$logs/no-plan" ]; then
     outcome=no-plan
   else
-    echo "$package: building with the backend" >&2
     used_before=$(used_mebibytes)
     start=$SECONDS
-    if backend_build "$logs/backend.log"; then
+    if backend_build "$project" "$logs/backend.log"; then
       outcome=passed
-    elif [ "$(backend_failure "$logs/backend.log")" = signal-9 ] && backend_build "$logs/backend-retry.log"; then
+    elif [ "$(backend_failure "$logs/backend.log")" = signal-9 ] && backend_build "$project" "$logs/backend-retry.log"; then
       outcome=passed-after-signal-9
     fi
     seconds=$((SECONDS - start))
@@ -234,4 +259,61 @@ while IFS=$'\t' read -r name version reverse_dependencies _direct library execut
   case $outcome in
     passed | passed-after-signal-9 | no-plan) rm -rf "$project" ;;
   esac
-done < "$results/sample.tsv"
+}
+
+[ -e "$results/kills.tsv" ] || printf 'batch\tderivation\n' > "$results/kills.tsv"
+[ -e "$results/batches.tsv" ] || printf 'batch\tpackages\tproject-derivations\tseconds\tstore-growth-mib\n' > "$results/batches.tsv"
+mapfile -t pending < <(pending_packages | head -n "$count")
+
+for ((batch_start = 0; batch_start < ${#pending[@]}; batch_start += batch_size)); do
+  batch=("${pending[@]:batch_start:batch_size}")
+  if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
+    echo "collecting garbage: the store's file system has less than $minimum_free_gigabytes GB free" >&2
+    nix-store --gc < /dev/null >> "$results/garbage-collection.log" 2>&1
+    if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
+      echo "stopping: garbage collection left less than $minimum_free_gigabytes GB free" >&2
+      break
+    fi
+  fi
+  batch_name=$(date +%Y%m%dT%H%M%S)
+  batch_directory=$results/batches/$batch_name
+  mkdir -p "$batch_directory"
+
+  echo "batch $batch_name: planning ${#batch[@]} packages" >&2
+  for line in "${batch[@]}"; do
+    IFS=$'\t' read -r name version _reverse_dependencies _direct_reverse_dependencies library executables _rest <<< "$line"
+    prepare_package "$name" "$version" "$library" "$executables" &
+    while [ "$(jobs -rp | wc -l)" -ge "$package_jobs" ]; do wait -n || true; done
+  done
+  wait
+
+  installables=()
+  for line in "${batch[@]}"; do
+    IFS=$'\t' read -r name version _rest <<< "$line"
+    project_derivation_file=$results/logs/$name-$version/project-derivation
+    [ ! -e "$project_derivation_file" ] || installables+=("$(cat "$project_derivation_file")")
+  done
+  echo "batch $batch_name: building ${#installables[@]} project derivations" >&2
+  used_before=$(used_mebibytes)
+  start=$SECONDS
+  if [ "${#installables[@]}" -gt 0 ]; then
+    # The out-links keep what the batch built until its packages link it.
+    timeout --kill-after=60 "$batch_timeout_seconds" \
+      nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
+        build --keep-going --out-link "$batch_directory/result" "${installables[@]}" \
+        < /dev/null > "$batch_directory/build.log" 2>&1 || true
+  fi
+  printf '%s\t%s\t%s\t%s\t%s\n' "$batch_name" "${#batch[@]}" "${#installables[@]}" \
+    "$((SECONDS - start))" "$(($(used_mebibytes) - used_before))" >> "$results/batches.tsv"
+  if [ -e "$batch_directory/build.log" ]; then
+    killed_derivations "$batch_directory/build.log" | sed "s/^/$batch_name\t/" >> "$results/kills.tsv"
+  fi
+
+  for line in "${batch[@]}"; do
+    IFS=$'\t' read -r name version reverse_dependencies _direct_reverse_dependencies _library _executables _tested features _reason <<< "$line"
+    finish_package "$name" "$version" "$reverse_dependencies" "$features" &
+    while [ "$(jobs -rp | wc -l)" -ge "$package_jobs" ]; do wait -n || true; done
+  done
+  wait
+  rm -f "$batch_directory"/result*
+done
