@@ -2,9 +2,10 @@
 # Builds the next COUNT (default 50) packages of choose-sample's sample
 # that RESULTS-DIRECTORY/results.tsv doesn't have yet, each as a
 # dependency of a stub package, with the build backend and, if that
-# fails, with plain cabal. Stops when /nix/store has less than
-# MINIMUM_FREE_GIGABYTES (default 40) free. It doesn't collect garbage,
-# but deleting a passing package's project drops its units' roots.
+# fails, with plain cabal. When /nix/store has less than
+# MINIMUM_FREE_GIGABYTES (default 40) free, it collects garbage, and
+# stops if that isn't enough. Deleting a passing package's project drops
+# its units' roots.
 #
 # Usage: test/compatibility/build-sample.sh RESULTS-DIRECTORY [COUNT]
 set -euo pipefail
@@ -21,8 +22,7 @@ package_timeout_seconds=${PACKAGE_TIMEOUT_SECONDS:-7200}
 [ -e "$results/index-state" ] || echo 2026-11-26T00:00:00Z > "$results/index-state"
 index_state=$(cat "$results/index-state")
 
-# The links keep the programs alive through a garbage collection between
-# runs.
+# The links keep the programs alive through garbage collections.
 mkdir -p "$results/programs"
 nix-build "$repository/test/compatibility" -A tool -o "$results/programs/tool" > /dev/null
 nix-build "$repository/test/compatibility" -A choose-sample -o "$results/programs/choose-sample" > /dev/null
@@ -165,8 +165,12 @@ while IFS=$'\t' read -r name version reverse_dependencies _direct library execut
   [ "$built" -lt "$count" ] || break
   if has_result "$name" "$version"; then continue; fi
   if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
-    echo "stopping: the store's file system has less than $minimum_free_gigabytes GB free" >&2
-    break
+    echo "collecting garbage: the store's file system has less than $minimum_free_gigabytes GB free" >&2
+    nix-store --gc < /dev/null >> "$results/garbage-collection.log" 2>&1
+    if [ "$(free_gigabytes)" -lt "$minimum_free_gigabytes" ]; then
+      echo "stopping: garbage collection left less than $minimum_free_gigabytes GB free" >&2
+      break
+    fi
   fi
 
   package=$name-$version
