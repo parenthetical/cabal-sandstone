@@ -102,7 +102,11 @@ rec {
       });
   };
 
-  inherit (haskellPackages) sandstone cabal-sandstone-unwrapped;
+  inherit (haskellPackages) sandstone;
+
+  # Every builder derivation takes the tool's closure, so keep GHC and the
+  # Haskell libraries out of it.
+  cabal-sandstone-unwrapped = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabal-sandstone-unwrapped;
 
   # The fork's cabal executable, which runs CABAL_BUILD_BACKEND to build
   # the plan's units.
