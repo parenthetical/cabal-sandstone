@@ -121,6 +121,15 @@ What turned out differently from the first plan:
 :END:
 
 The run over the whole sample started on 2026-11-26 and is still going.
+At 18:50 that day, 607 of the 789 packages had a result: 303 passed (one
+after a retry for signal 9), 62 fail with the backend and build with
+plain cabal, 76 fail with plain cabal too (the GTK and GLib packages
+among them because of the harness's map, see [[#problem-harness][its problems]]), 33 need a
+library or program
+that the harness doesn't have, and 133 have no plan. Of the packages
+that plain cabal builds, the backend builds 303 of 365. Each problem
+below names the packages that fail on it; =results.tsv= has the rest.
+
 Of the first 96 packages, 90 passed: among them every feature's
 representative except those below, Backpack (=accelerate-llvm=),
 =build-type: Configure= (=old-time=, and =network= as =HsOpenSSL='s
@@ -164,6 +173,12 @@ package that has it:
   through it.
 - =hmpfr= 0.4.5: =mpfr= (mpfr, which only reaches =plainCabalShell=
   through =flint=).
+- =wireform-columnar-core= 0.1.0.0: =lz4=.
+- =flac= 0.2.1: =FLAC= (flac).
+- =snappy= 0.2.0.4: =snappy= (snappy), like =snappy-c=.
+- =hopenssl= 2.2.5: =crypto= (openssl), like =HsOpenSSL=.
+- =lmdb= 0.2.5: =lmdb= (lmdb), the README's example of a system
+  dependency.
 - =load-font= 0.1.0.3, built whole for its custom Setup.hs: a C source
   includes =fontconfig/fontconfig.h=, and nothing in the cabal file
   names the library, so only a per-package rule would catch it.
@@ -324,7 +339,8 @@ continue on the next line: =pandoc-crossref= 0.3.26 fails in
 =pandoc-types= 1.23.1.2, whose =Text.Pandoc.Definition= names
 =TemplateHaskell= on the third line of its pragma ("Could not load
 '...DataziAesonziTypesziInternal_TaggedObject_con_info'" while running
-=deriveJSON=). Everything that uses pandoc depends on =pandoc-types=.
+=deriveJSON=). Everything that uses pandoc depends on =pandoc-types=;
+=pandoc= 3.14 (108 reverse dependencies) fails through it too.
 =OPTIONS_GHC -XTemplateHaskell= would be missed too.
 
 Mitigations:
@@ -368,23 +384,57 @@ whose inputs are complete:
   =Vulkan.Core10.FuncPointers=, whose =FuncPointers.hs-boot= doesn't
   declare it. The derivation has both outputs of =FuncPointers=, one
   with =FuncPointers.hi=, one with =FuncPointers.hi-boot=.
-Both look like GHC reading a module's boot interface where =ghc --make=
-uses the real one: a module outside the cycle reaches the module both
-through a =SOURCE= import somewhere in its closure and through a normal
-one. Plain cabal compiles both packages with =ghc --make=. Logs:
+
+Reproduced without Nix on 2026-11-26 with
+[[file:/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/reproduce.sh][reproduce.sh]]: it takes Cabal's =ghc --make= command for
+=vulkan= from the backend's configure derivation, the dependencies from
+the harness's plain cabal store, and compiles the 721 modules one-shot,
+a =ghc -c= per module in =ghc -M='s order (=make -j16=). 54 modules fail
+as in the backend (34 for =PFN_vkAllocationFunction=, 20 for =Flags=), and
+the same 54 without =-fobject-determinism= and
+=-fno-write-if-self-recomp=, so the backend's flags aren't the cause.
+=-ddump-if-trace= for =Vulkan.Core10.Buffer= shows GHC reading "[boot]
+interface for ...:Vulkan.Core10.FuncPointers; reason: Need decl for
+PFN_vkVoidFunction", from =FuncPointers.hi-boot=, because =Vulkan.Dynamic=,
+in =Buffer='s dependencies, imports =FuncPointers= with
+={-# SOURCE #-}=. =Buffer= isn't in that cycle, and =ghc --make= has the
+real interface by the time it compiles =Buffer=. Without the =.hi-boot=,
+GHC fails to read it and doesn't fall back to the =.hi=. With the real
+=FuncPointers.hi= copied to =FuncPointers.hi-boot= (and =.dyn_hi= to
+=.dyn_hi-boot=), =Buffer= compiles.
+
+To run it again:
+
+#+begin_src sh
+/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/reproduce.sh WORK-DIRECTORY [backend-flags]
+#+end_src
+
+It depends on the configure derivation's output in the store, which the
+link =configured-vulkan= next to it keeps through garbage collections,
+and on the plain cabal store of the harness; =WORK-DIRECTORY/reproduce.log= gets the
+result. Its logs from 2026-11-26 are next to it in
+=/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/=:
+=with-backend-flags.log= and =with-cabal-flags.log= (the two runs),
+=buffer-if-trace-excerpt.log= (where GHC reads the boot interface),
+=buffer-without-boot-interface.log= and
+=buffer-real-interface-as-boot.log= (the two tests). The backend's logs:
 =cabal-sandstone-compatibility/logs/Agda-2.9.0/backend-retry.log= and
 =.../dear-imgui-impl-vulkan-1.0.0/backend.log=.
 
+So it's GHC's one-shot mode: it reads a boot interface for a module
+outside the cycle. Worth checking GHC's issue tracker and reporting with
+the reproducer. Agda's panic is likely the same; not reproduced yet.
+
 Mitigations:
-- Reproduce outside the backend: compile =vulkan= one-shot (=ghc -c= in
-  dependency order, both =.hi= and =.hi-boot= in the output directory),
-  then without =-fno-write-if-self-recomp= and =-fobject-determinism=.
-  If it fails there, it's a GHC bug in one-shot mode; report it with
-  that reproducer.
-- Give a compile derivation the =.hi-boot= files only of modules in its
-  own cycle, so GHC can't pick a boot interface elsewhere.
-- Build units with =.hs-boot= files whole, with =ghc --make=. The
-  skeleton already knows which units have boot files.
+- In a compile derivation, put the real interface at the =.hi-boot=
+  path of every boot module whose cycle the compiled module isn't part
+  of; modules inside the cycle keep the real =.hi-boot=. That's what
+  =ghc --make= amounts to, and the test above shows GHC accepts it. The
+  unit plan knows the cycles from =ghc -M='s graph.
+- Build units with =.hs-boot= files whole, with =ghc --make=.
+- Have it fixed in GHC.
+- (Ruled out: giving a compile derivation only its own cycle's
+  =.hi-boot= files. GHC then fails to read the missing boot interface.)
 
 *** An executable's main module named with ./
 :PROPERTIES:
@@ -426,6 +476,29 @@ file changes rarely, but then an edit to one configures the unit
 again); or have the unit plan, which has the real source, copy the real
 boot files over the empty copies in =dist/build=.
 
+*** A compile script longer than one argument may be
+:PROPERTIES:
+:CUSTOM_ID: problem-argument-length
+:END:
+
+=haskell-language-server= 2.15.0.0: the compile derivations of its units
+fail before the builder starts: "error: executing '.../bin/bash':
+Argument list too long". A compile derivation runs =bash -c SCRIPT=, and
+for =Paths_haskell_language_server= the script is 132,323 bytes; Linux
+limits one argument to 131,072 bytes (=MAX_ARG_STRLEN=), however much
+room the whole list has (=ARG_MAX= is 2.5 MB here). Sandstone's
+=writeModuleDerivation= ([[file:sandstone/src/Sandstone/CompileModules.hs::207][CompileModules.hs:207]]) passes interfaces as
+separate arguments already, so they don't grow the script, but writes a
+=mkdir= and a =cp= line into it for every working directory entry (here
+the package databases of 209 dependencies) and all GHC flags (a
+=-package-db= per dependency). Any unit with about 200 dependencies hits
+this. Plain cabal builds it.
+
+Mitigations: pass the working directory entries as arguments the way the
+interfaces are passed, and the GHC flags as arguments too, or in a GHC
+response file (=@FILE=) in the store; or write the script to a store file
+and run =bash FILE=.
+
 *** Backpack's indefinite units
 :PROPERTIES:
 :CUSTOM_ID: problem-backpack
@@ -443,6 +516,9 @@ indefinite units, which have signatures without an implementation, fail:
   =Data.Digest.CRC32= = <=Data.Digest.CRC32=>": the install derivation
   looks for =Data/Digest/CRC32.hi= and doesn't find it, since no compile
   derivation wrote a signature's interface.
+- =hasktorch-signatures-types= 0.0.1.0, also signatures only: its unit
+  plan reads =Torch/Sig/State.hs= for a module that is a signature,
+  =State.hsig=: "withBinaryFile: does not exist".
 The design decisions put Backpack out of scope if it complicates things.
 
 Mitigations: build indefinite units whole, as units with a custom
@@ -717,6 +793,11 @@ Reruns pass.
   =20261126T164447= (8 packages, 7 project derivations) lost
   =compile-Distribution.FieldGrammar.Class= (Cabal-syntax) at about
   16:45.
+  The second: batch =20261126T174834= (79 project derivations, 6497
+  derivations built in 36 minutes, load about 11) lost
+  =compile-Futhark.Server= (futhark), one kill in 6497 builds. The two
+  batches of 100 before it, with 43 and 46 project derivations, had
+  none.
 
 ** Ideas
 :PROPERTIES:
