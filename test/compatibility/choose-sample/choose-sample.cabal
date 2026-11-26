@@ -1,0 +1,18 @@
+cabal-version:      3.0
+name:               choose-sample
+version:            0.1.0.0
+synopsis:           Choose the Hackage packages that the compatibility harness builds
+license:            BSD-3-Clause
+build-type:         Simple
+
+executable choose-sample
+  main-is:          Main.hs
+  ghc-options:      -Wall
+  default-language: GHC2021
+  build-depends:
+    , base
+    , Cabal
+    , Cabal-syntax
+    , cabal-install
+    , cabal-install-solver
+    , containers
