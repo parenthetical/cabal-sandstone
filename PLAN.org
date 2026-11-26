@@ -245,6 +245,13 @@ bundled libsass ("make: createProcess: posix_spawnp: does not exist").
 Units built whole get =sh=, =sed=, =grep= and =awk= on their =PATH=
 (=configureScriptTools= in [[file:default.nix][default.nix]]), not =make=.
 
+=liquidhaskell= 0.9.14.1.1 compiles its modules with its own GHC plugin,
+which runs an SMT solver at compile time: "LiquidHaskell requires one of
+the following SMT solvers to be installed: z3, cvc5, cvc4, mathsat".
+=plainCabalShell= has =z3= (it's among the map's libraries); the sandbox
+doesn't. Every package checked with LiquidHaskell needs the solver the
+same way.
+
 Mitigations, like those for [[#problem-extra-libraries][C libraries]]:
 - Add =make= to =configureScriptTools=, which every unit built whole
   gets anyway; a custom Setup.hs that builds bundled C code commonly
@@ -444,6 +451,33 @@ Mitigations:
 - Have it fixed in GHC.
 - (Ruled out: giving a compile derivation only its own cycle's
   =.hi-boot= files. GHC then fails to read the missing boot interface.)
+
+*** A dependency's interfaces miss modules it imports with SOURCE
+:PROPERTIES:
+:CUSTOM_ID: problem-external-boot-imports
+:END:
+
+=ghc-lib= 9.14.1.20251220: the compile derivation of
+=GHC.CmmToAsm.Config= reads =GHC/Utils/Outputable.hi= from its
+dependency =ghc-lib-parser=, whose type synonym =QueryQualifyName=
+mentions =OccName= from =GHC.Types.Name.Occurrence=, and fails: "Failed
+to load interface for 'GHC.Types.Name.Occurrence'. There are files
+missing in the 'ghc-lib-parser-9.14.1.20251220' package". =Outputable.hs=
+imports =Occurrence= with ={-# SOURCE #-}=, and =Occurrence= has a boot
+file. From another package GHC reads the real =.hi=, never a boot
+interface, so a module of =ghc-lib= needs =Occurrence.hi=. A library's
+module map records, for each module, the modules its imports reach in
+=ghc -M='s graph, and drops the boot nodes among them
+([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::552][UnitPlan.hs:552]], =not (hsBoot imported)=). A =SOURCE= import reaches
+only =Occurrence='s boot node, from which the real =Occurrence= isn't
+reachable, so =Occurrence.hi= never gets into the map, and a dependent's
+compile derivation doesn't get it. Plain cabal builds it. Not the same as [[#problem-ghc-panic][the one-shot problem]],
+which is about boot interfaces inside one package.
+
+Mitigations: in the module map, replace a reached boot node with the
+real module and what it reaches (the library's modules are all compiled
+by the time anything outside it compiles); or give a module all
+interfaces of each planned dependency it uses.
 
 *** An executable's main module named with ./
 :PROPERTIES:
