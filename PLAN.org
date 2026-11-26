@@ -180,6 +180,8 @@ package that has it:
 - =lmdb= 0.2.5: =lmdb= (lmdb), the README's example of a system
   dependency.
 - =pcre-light= 0.4.1.3 (61 reverse dependencies): =pcre= (pcre).
+- =FractalArt= 0.2.0.3: =X11= (libX11).
+- =HsHTSLib= 1.9.2.2: =z= (zlib).
 - =load-font= 0.1.0.3, built whole for its custom Setup.hs: a C source
   includes =fontconfig/fontconfig.h=, and nothing in the cabal file
   names the library, so only a per-package rule would catch it.
@@ -349,7 +351,10 @@ whose =Generics.Linear.Instances.Base= turns on Template Haskell with
 names case-insensitively, but =sourceEnablesSplices=
 ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::612][UnitPlan.hs:612]]) only looks at lines that contain =LANGUAGE=. The
 module got planned interfaces only: "cannot find object file for module
-=Generics.Linear.TH= while linking an interpreted expression". The same
+=Generics.Linear.TH= while linking an interpreted expression".
+=sqlc-hs= 0.4.0.0 fails the same way in =trifecta=, whose
+=Text.Trifecta.Rendering= has ={-# language TemplateHaskell #-}= ("Could
+not load '...ControlziLensziTH_makeClassy_closure'"). The same
 line-by-line scan also misses a =LANGUAGE= pragma whose extensions
 continue on the next line: =pandoc-crossref= 0.3.26 fails in
 =pandoc-types= 1.23.1.2, whose =Text.Pandoc.Definition= names
