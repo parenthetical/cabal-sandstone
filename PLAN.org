@@ -182,6 +182,8 @@ package that has it:
 - =pcre-light= 0.4.1.3 (61 reverse dependencies): =pcre= (pcre).
 - =FractalArt= 0.2.0.3: =X11= (libX11).
 - =HsHTSLib= 1.9.2.2: =z= (zlib).
+- =bzlib-conduit= 0.3.0.4: =bz2= (bzip2).
+- =hscurses= 1.5.0.0: =ncurses=, =curses= (ncurses).
 - =load-font= 0.1.0.3, built whole for its custom Setup.hs: a C source
   includes =fontconfig/fontconfig.h=, and nothing in the cabal file
   names the library, so only a per-package rule would catch it.
@@ -192,7 +194,8 @@ just don't use pkg-config.
 its =./configure= script says so ("curl libraries not found, so curl
 package cannot be built"): there is no =extra-libraries= name that a map
 from library names could catch, only a per-package rule. =X11= 1.10.3
-(61) the same: its configure script finds no X libraries.
+(61) the same: its configure script finds no X libraries, and
+=readline= 1.0.3.0: "readline not found, so this package cannot be built".
 
 Mitigations:
 - Per-package rules, as planned: =HsOpenSSL= takes openssl's =out= and
@@ -740,6 +743,33 @@ Not fixed:
   catch this one; the shell's =PKG_CONFIG_PATH= would have to be the
   map's modules and no more, or the map would take every =.pc= file that
   the shell has.
+
+** Next steps
+:PROPERTIES:
+:CUSTOM_ID: compatibility-next-steps
+:END:
+
+Where the first run over the whole sample stopped, 2026-11-27 00:40:
+- =duckdb-haskell= was the last package still building (1,165 C++
+  files, see [[#problem-extra-sources-sequential][extra sources]]); the laptop had slept from 20:19 to
+  00:30. Its line appears in =results.tsv= when the run ends.
+- Not examined: =ymonad= 0.1.0.0 fails linking its executable
+  (undefined references from =YMonad/Launcher.o=).
+- Not tallied: how many packages each problem blocks. Packages that fail
+  through a dependency show the dependency's unit in =results.tsv='s
+  =failed-derivation= column (=hstar= and =sak= through =cpphs=,
+  =vulkan-utils= through =vulkan=, and so on). A tally per problem, with
+  the reverse dependencies, would order the fixes.
+- Stale lines from before the classifier's fixes: =moonlight-planar= and
+  =libclang-bindings= are missing programs (LLVM), =cuda= a missing
+  toolkit, not =plain-cabal-fails=.
+- For the user and John to decide: which problems to fix and how;
+  the review of 2f01949 ([[#compatibility-tooling][the tooling]]); whether to close the harness's
+  map under =Requires= (it blocks the GTK and GLib packages, see
+  [[#problem-harness][the harness's problems]]); [[#signal-9-kills][the signal 9 kills]].
+- After a fix: delete the affected packages' lines from =results.tsv=
+  and run =build-sample.sh= again; it builds only packages without a
+  line, and the store keeps everything else.
 
 * State
 :PROPERTIES:
