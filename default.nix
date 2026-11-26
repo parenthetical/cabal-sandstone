@@ -137,18 +137,24 @@ rec {
   # Haskell libraries out of it.
   cabal-sandstone-unwrapped = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabal-sandstone-unwrapped;
 
-  # Every derivation that the tool writes names this executable as its
-  # builder. Content addressing keeps its path when a new build of the
-  # tool writes the same bytes, as one after an edit to a comment does, so
-  # those derivations don't run again.
-  cabal-sandstone-executable = pkgs.runCommand "cabal-sandstone-executable" {
+  # The kinds of derivation that the tool writes, each with an executable
+  # cabal-sandstone-KIND (CabalSandstone.Derivations.BuilderKind).
+  builderKinds = [
+    "compiler-description" "package-index" "unpack-source" "project-plan" "project"
+    "package-skeleton" "configure-unit" "planned-registration" "unit-plan" "install-unit"
+    "pkg-config-module"
+  ];
+
+  # Content-addressed, so a change to code that an executable doesn't link
+  # keeps its path, and the derivations that run it don't run again.
+  builderExecutables = lib.genAttrs builderKinds (kind: pkgs.runCommand "cabal-sandstone-${kind}" {
     __contentAddressed = true;
     outputHashMode = "recursive";
     outputHashAlgo = "sha256";
   } ''
     mkdir -p $out/bin
-    cp ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone
-  '';
+    cp ${cabal-sandstone-unwrapped}/bin/cabal-sandstone-${kind} $out/bin/
+  '');
 
   # The fork's cabal executable, which runs CABAL_BUILD_BACKEND to build
   # the plan's units.
@@ -181,15 +187,18 @@ rec {
             --set-default CABAL_SANDSTONE_CONFIGURE_SCRIPT_TOOLS ${configureScriptTools}
             --set-default CABAL_SANDSTONE_GIT ${pkgs.gitMinimal}
             --set-default CABAL_SANDSTONE_CACERT ${pkgs.cacert}
+            ${lib.concatMapStringsSep "\n" (kind:
+              "--set-default CABAL_SANDSTONE_${lib.toUpper (lib.replaceStrings [ "-" ] [ "_" ] kind)}_BUILDER ${builderExecutables.${kind}}")
+              builderKinds}
             ${setDefault "CABAL_SANDSTONE_GHC" ghc}
             ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
             ${setDefault "CABAL_SANDSTONE_PKG_CONFIG_MAP" pkgConfigMap}
             ${lib.optionalString (systemDependencies != [])
               "--set-default CABAL_SANDSTONE_SYSTEM_DEPENDENCIES ${lib.escapeShellArg (lib.concatMapStringsSep " " derivingPath systemDependencies)}"}
           )
-          makeWrapper ${cabal-sandstone-executable}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
+          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
           # The program for the cabal fork's CABAL_BUILD_BACKEND.
-          makeWrapper ${cabal-sandstone-executable}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
+          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
             "''${wrapperArguments[@]}" --add-flags build-backend
         '';
 

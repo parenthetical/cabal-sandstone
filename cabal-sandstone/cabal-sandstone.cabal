@@ -73,3 +73,58 @@ executable cabal-sandstone
   build-depends:
     , base
     , cabal-sandstone
+
+-- One executable per kind of derivation that the tool writes, each the
+-- builder of those derivations (CabalSandstone.Derivations.BuilderKind),
+-- so that its bytes change only with the code it runs.
+common builder
+  import:           common
+  hs-source-dirs:   app/builders
+  ghc-options:      -threaded
+  build-depends:
+    , base
+    , cabal-sandstone
+
+executable cabal-sandstone-compiler-description
+  import:           builder
+  main-is:          compiler-description.hs
+
+executable cabal-sandstone-package-index
+  import:           builder
+  main-is:          package-index.hs
+
+executable cabal-sandstone-unpack-source
+  import:           builder
+  main-is:          unpack-source.hs
+
+executable cabal-sandstone-project-plan
+  import:           builder
+  main-is:          project-plan.hs
+
+executable cabal-sandstone-project
+  import:           builder
+  main-is:          project.hs
+
+executable cabal-sandstone-package-skeleton
+  import:           builder
+  main-is:          package-skeleton.hs
+
+executable cabal-sandstone-configure-unit
+  import:           builder
+  main-is:          configure-unit.hs
+
+executable cabal-sandstone-planned-registration
+  import:           builder
+  main-is:          planned-registration.hs
+
+executable cabal-sandstone-unit-plan
+  import:           builder
+  main-is:          unit-plan.hs
+
+executable cabal-sandstone-install-unit
+  import:           builder
+  main-is:          install-unit.hs
+
+executable cabal-sandstone-pkg-config-module
+  import:           builder
+  main-is:          pkg-config-module.hs

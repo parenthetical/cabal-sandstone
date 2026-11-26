@@ -85,13 +85,13 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
       Nothing -> fail $ unitIdText <> " depends on pkg-config modules, and CABAL_SANDSTONE_PKG_CONFIG_MAP isn't set"
     mapStorePath <- either fail pure (storeObjectOf (T.pack mapFile))
     tools <- toolsOfWrapper
-    program <- builderProgramFromExecutable
+    builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
     daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
     resolversOrError <- runStoreRpc daemonSocket $ forM moduleNames $ \moduleName ->
       case Map.lookup moduleName pkgConfigModules of
         Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> unitIdText <> " depends on"
         Just module' -> do
-          Right resolver <- insertDerivation declaredStoreOps (pkgConfigResolver program tools mapStorePath moduleName module')
+          Right resolver <- insertDerivation declaredStoreOps (pkgConfigResolver builders tools mapStorePath moduleName module')
           pure (moduleName, resolver)
     resolvers <- either (fail . show) pure resolversOrError
     createDirectoryIfMissing True environmentDirectory
@@ -136,7 +136,7 @@ buildUnitsCommand planFile unitsFile = do
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
   requests <- either fail pure . parseUnitRequests =<< readFile unitsFile
   tools <- toolsOfWrapper
-  program <- builderProgramFromExecutable
+  builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
   daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
   storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
   systemDependencies <-
@@ -197,7 +197,7 @@ buildUnitsCommand planFile unitsFile = do
       let sources = directorySources <> tarballSources
 
       compilerDescription <- insertBuilder $
-        builderDerivation program tools "compiler-description" ValueOutput ["builder", "compiler-description"]
+        builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
           (ghc : systemDependencies)
           [ ("ghc", rendered ghc)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
@@ -205,7 +205,7 @@ buildUnitsCommand planFile unitsFile = do
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
       insertBuilder $
-        builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
+        builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
           ([opaque plan, compilerDescriptionOutput, ghc] <> map (opaque . snd) sources <> maybe [] pure pkgConfigMap <> systemDependencies)
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)

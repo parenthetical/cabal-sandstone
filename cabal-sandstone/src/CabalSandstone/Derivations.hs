@@ -1,8 +1,11 @@
 -- | The derivations that have cabal-sandstone itself as their builder.
 module CabalSandstone.Derivations
   ( OutputKind (..)
-  , BuilderProgram (..)
-  , builderProgramFromExecutable
+  , BuilderKind (..)
+  , allBuilderKinds
+  , Builders
+  , buildersFromEnvironment
+  , buildersOfBuilder
   , builderDerivation
   , disallowSubstitutes
   , opaque
@@ -16,13 +19,16 @@ module CabalSandstone.Derivations
   , fromArgumentLines
   ) where
 
+import Data.Char (toUpper)
 import Data.Dependent.Sum (DSum (..))
+import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Some (Some (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Traversable (for)
 import Data.Vector qualified as V
-import System.Environment (getExecutablePath)
+import System.Environment (lookupEnv)
 import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.DerivedPath
@@ -44,20 +50,91 @@ data OutputKind
     -- a file or directory for each of the other outputs.
     DerivationOutput [OutputName]
 
--- | The cabal-sandstone executable as a store object.
-data BuilderProgram = BuilderProgram
-  { executable :: FilePath
-  , executableStorePath :: StorePath
-  }
+-- | The kinds of derivation that the tool writes, each run by its own
+-- executable, so that a change to code it doesn't link keeps its store path.
+data BuilderKind
+  = CompilerDescriptionBuilder
+  | PackageIndexBuilder
+  | UnpackSourceBuilder
+  | ProjectPlanBuilder
+  | ProjectBuilder
+  | PackageSkeletonBuilder
+  | ConfigureUnitBuilder
+  | PlannedRegistrationBuilder
+  | UnitPlanBuilder
+  | InstallUnitBuilder
+  | PkgConfigModuleBuilder
+  deriving (Eq, Ord, Show, Enum, Bounded)
 
-builderProgramFromExecutable :: IO BuilderProgram
-builderProgramFromExecutable = do
-  path <- getExecutablePath
-  case T.splitOn "/" (T.pack path) of
-    "" : "nix" : "store" : object : _
-      | Right storePath <- parseStorePath ("/nix/store/" <> object) ->
-          pure $ BuilderProgram path storePath
-    _ -> fail $ "cabal-sandstone runs as the builder of derivations, so it must be installed in the Nix store, but it is at " <> path
+allBuilderKinds :: [BuilderKind]
+allBuilderKinds = [minBound .. maxBound]
+
+-- | The name of the kind's executable after @cabal-sandstone-@.
+builderKindName :: BuilderKind -> Text
+builderKindName = \case
+  CompilerDescriptionBuilder -> "compiler-description"
+  PackageIndexBuilder -> "package-index"
+  UnpackSourceBuilder -> "unpack-source"
+  ProjectPlanBuilder -> "project-plan"
+  ProjectBuilder -> "project"
+  PackageSkeletonBuilder -> "package-skeleton"
+  ConfigureUnitBuilder -> "configure-unit"
+  PlannedRegistrationBuilder -> "planned-registration"
+  UnitPlanBuilder -> "unit-plan"
+  InstallUnitBuilder -> "install-unit"
+  PkgConfigModuleBuilder -> "pkg-config-module"
+
+-- | The kinds of derivation that a builder writes. A derivation names the
+-- executables of these only, so it doesn't change when another kind's
+-- executable does.
+writtenBuilderKinds :: BuilderKind -> [BuilderKind]
+writtenBuilderKinds = \case
+  ProjectBuilder ->
+    [ UnpackSourceBuilder
+    , PackageSkeletonBuilder
+    , ConfigureUnitBuilder
+    , PlannedRegistrationBuilder
+    , UnitPlanBuilder
+    , InstallUnitBuilder
+    , PkgConfigModuleBuilder
+    ]
+  UnitPlanBuilder -> [InstallUnitBuilder]
+  PkgConfigModuleBuilder -> [PkgConfigModuleBuilder]
+  _ -> []
+
+-- | The variable that names a kind's executable in a builder's
+-- environment, such as @installUnitBuilder@. The wrapper's variable is
+-- 'wrapperVariable' of it.
+builderVariable :: BuilderKind -> String
+builderVariable kind = case T.splitOn "-" (builderKindName kind) of
+  first : rest -> T.unpack first <> concatMap capitalized rest <> "Builder"
+  [] -> "Builder"
+  where
+    capitalized word = case T.unpack word of
+      initial : others -> toUpper initial : others
+      [] -> []
+
+-- | The store objects of the builders' executables, by kind.
+newtype Builders = Builders (Map BuilderKind StorePath)
+
+-- | Read the executables of the given kinds from the variables named by
+-- the given function, as 'toolsFromEnvironment' reads the tools.
+buildersFromEnvironment :: (String -> String) -> [BuilderKind] -> IO Builders
+buildersFromEnvironment variableName kinds = fmap (Builders . Map.fromList) $ for kinds $ \kind -> do
+  let variable = variableName (builderVariable kind)
+  value <- lookupEnv variable
+  case value of
+    Nothing -> fail $ "the environment variable " <> variable <> " is not set"
+    Just path -> (,) kind <$> either fail pure (parseStorePath (T.pack path))
+
+-- | The executables that a builder's derivation names: those of the kinds
+-- it writes.
+buildersOfBuilder :: BuilderKind -> IO Builders
+buildersOfBuilder = buildersFromEnvironment id . writtenBuilderKinds
+
+builderStorePath :: Builders -> BuilderKind -> StorePath
+builderStorePath (Builders paths) kind =
+  Map.findWithDefault (error $ "no executable for the builder " <> T.unpack (builderKindName kind)) kind paths
 
 opaque :: StorePath -> SingleDerivedPath
 opaque = SingleDerivedPath_Opaque
@@ -109,19 +186,18 @@ disallowSubstitutes :: (Text, Text)
 disallowSubstitutes = ("allowSubstitutes", "")
 
 builderDerivation
-  :: BuilderProgram
+  :: Builders
   -> Tools
   -> Text
   -- ^ The derivation's name. With a 'DerivationOutput' it must end in
   -- @.drv@.
   -> OutputKind
-  -> [Text]
-  -- ^ The arguments that select the builder.
+  -> BuilderKind
   -> [SingleDerivedPath]
-  -- ^ The inputs, next to the builder itself and its tools.
+  -- ^ The inputs, next to the builders and the tools.
   -> [(Text, Text)]
   -> Derivation
-builderDerivation program tools derivationName outputKind arguments inputPaths environment = Derivation
+builderDerivation builders tools derivationName outputKind kind inputPaths environment = Derivation
   { name = bad derivationName
   , outputs = case outputKind of
       ValueOutput -> outputsFromList [out]
@@ -130,15 +206,16 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
             : [(valueOutput, contentAddressed ContentAddressMethod_NixArchive) | valueOutput <- valueOutputs]
         )
   , inputs = foldMap derivationInputsFromSingleDerivedPath $
-      [ opaque (executableStorePath program)
-      , opaque (bash tools)
+      [opaque (builderStorePath builders builderKind) | builderKind <- kind : writtenBuilderKinds kind]
+      <>
+      [ opaque (bash tools)
       , opaque (coreutils tools)
       , opaque (lndir tools)
       , opaque (configureScriptTools tools)
       ] <> inputPaths
   , platform = "x86_64-linux"
-  , builder = T.pack (executable program)
-  , args = V.fromList arguments
+  , builder = renderStorePath (builderStorePath builders kind) <> "/bin/cabal-sandstone-" <> builderKindName kind
+  , args = V.empty
   , env = Map.fromList $
       [ ("name", derivationName)
       , ("system", "x86_64-linux")
@@ -149,6 +226,9 @@ builderDerivation program tools derivationName outputKind arguments inputPaths e
       <> (case outputKind of
             ValueOutput -> [("out", renderPlaceholder $ createPlaceholder out)]
             DerivationOutput _ -> [("requiredSystemFeatures", "builder-rpc-v0")])
+      <> [ (T.pack (builderVariable written), renderStorePath (builderStorePath builders written))
+         | written <- writtenBuilderKinds kind
+         ]
       <> toolEnvironment tools
       <> environment
   }

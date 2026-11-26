@@ -187,7 +187,7 @@ buildCommand arguments = do
       =<< orFromEnvironment (pkgConfigMapPath options) "CABAL_SANDSTONE_PKG_CONFIG_MAP"
   systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
   tools <- toolsFromEnvironment wrapperVariable
-  program <- builderProgramFromExecutable
+  builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
 
   let root = projectDirectory options
   files <- projectFiles root
@@ -232,7 +232,7 @@ buildCommand arguments = do
         (,) directory <$> insert copy (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
 
       compilerDescription <- insertBuilder $
-        builderDerivation program tools "compiler-description" ValueOutput ["builder", "compiler-description"]
+        builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
           (ghc : systemDependencies)
           [ ("ghc", rendered ghc)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
@@ -241,7 +241,7 @@ buildCommand arguments = do
 
       packageIndex <- for allCabalHashes $ \archive ->
         built . opaque <$> insertBuilder
-          ( builderDerivation program tools "package-index" ValueOutput ["builder", "package-index"]
+          ( builderDerivation builders tools "package-index" ValueOutput PackageIndexBuilder
               [archive]
               [("allCabalHashes", rendered archive)]
           )
@@ -252,7 +252,7 @@ buildCommand arguments = do
       let sourceRepositories = repositoryLines [(repository, rendered source) | (repository, source) <- repositories]
 
       plan <- insertBuilder $
-        builderDerivation program tools "project-plan" ValueOutput ["builder", "project-plan"]
+        builderDerivation builders tools "project-plan" ValueOutput ProjectPlanBuilder
           ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex <> maybe [] pure pkgConfigMap <> map snd repositories)
           [ ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
@@ -263,7 +263,7 @@ buildCommand arguments = do
       let planOutput = built (opaque plan)
 
       insertBuilder $
-        builderDerivation program tools "project.drv" (DerivationOutput []) ["builder", "project"]
+        builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
           ( [planOutput, compilerDescriptionOutput, opaque description, ghc]
               <> map (opaque . snd) sources
               <> map snd repositories

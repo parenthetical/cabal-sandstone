@@ -76,9 +76,9 @@ readPkgConfigMap path =
 
 -- | The resolver of a module. It is the same derivation wherever it is
 -- written, so units and the modules that require it share it.
-pkgConfigResolver :: BuilderProgram -> Tools -> StorePath -> Text -> PkgConfigModule -> Derivation
-pkgConfigResolver program tools mapFile moduleName module' =
-  builderDerivation program tools (resolverName moduleName <> ".drv") (DerivationOutput []) ["builder", "pkg-config-module"]
+pkgConfigResolver :: Builders -> Tools -> StorePath -> Text -> PkgConfigModule -> Derivation
+pkgConfigResolver builders tools mapFile moduleName module' =
+  builderDerivation builders tools (resolverName moduleName <> ".drv") (DerivationOutput []) PkgConfigModuleBuilder
     [opaque mapFile, moduleOutput module']
     [ ("pkgConfigMap", renderStorePath mapFile)
     , ("module", moduleName)
@@ -103,7 +103,7 @@ pkgConfigModuleBuilder = do
   output <- getEnv "moduleOutput"
   statedDirectory <- getEnv "pcFileDirectory"
   tools <- toolsFromEnvironment id
-  program <- builderProgramFromExecutable
+  builders <- buildersOfBuilder PkgConfigModuleBuilder
 
   let pcFileName = T.unpack moduleName <> ".pc"
       candidateDirectories
@@ -115,7 +115,7 @@ pkgConfigModuleBuilder = do
       <> " in " <> List.intercalate " or " candidateDirectories
   required <- requiredModules <$> T.readFile (directory </> pcFileName)
   requiredResolvers <- forM required $ \requiredName -> case Map.lookup requiredName pkgConfigModules of
-    Just requiredModule -> pure (pkgConfigResolver program tools mapFile requiredName requiredModule)
+    Just requiredModule -> pure (pkgConfigResolver builders tools mapFile requiredName requiredModule)
     Nothing -> fail $ "the pkg-config module " <> T.unpack moduleName <> " requires " <> T.unpack requiredName
       <> ", which the pkg-config map doesn't have"
   outputObject <- either fail pure (storeObjectOf (T.pack output))

@@ -264,7 +264,7 @@ unitPlanBuilder = do
   configuredDirectory <- getEnv "configured"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
   tools <- toolsFromEnvironment id
-  program <- builderProgramFromExecutable
+  builders <- buildersOfBuilder UnitPlanBuilder
   platform <- T.pack <$> getEnv "system"
   planName <- T.pack <$> getEnv "name"
   installName <- case T.stripSuffix ".drv" planName of
@@ -509,7 +509,7 @@ unitPlanBuilder = do
     let installedUnits = map dependencyInstalledUnit dependencies
         compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
-      builderDerivation program tools installName ValueOutput ["builder", "install-unit"]
+      builderDerivation builders tools installName ValueOutput InstallUnitBuilder
         ( [opaque skeleton, opaque ghc, compiledModules]
             <> installedUnits
             <> map opaque programInputs

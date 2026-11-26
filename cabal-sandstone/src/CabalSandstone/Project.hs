@@ -152,7 +152,7 @@ projectBuilder = do
       then pure Nothing
       else Just <$> ((,) <$> either fail pure (parseStorePath (T.pack pkgConfigMapPath)) <*> readPkgConfigMap pkgConfigMapPath)
   tools <- toolsFromEnvironment id
-  program <- builderProgramFromExecutable
+  builders <- buildersOfBuilder ProjectBuilder
   scratchDirectory <- getEnv "NIX_BUILD_TOP"
   projectDerivationName <- T.pack <$> getEnv "name"
   linksName <- case T.stripSuffix ".drv" projectDerivationName of
@@ -227,15 +227,15 @@ projectBuilder = do
             Right inserted <- insertFileFromPath remoteStoreOps file (T.pack name <> ".cabal")
             pure (Just inserted)
         Right unpackDerivation <- insertDerivation remoteStoreOps $
-          builderDerivation program tools (T.pack name <> "-source") ValueOutput ["builder", "unpack-source"]
+          builderDerivation builders tools (T.pack name <> "-source") ValueOutput UnpackSourceBuilder
             ([tarball] <> maybe [] (pure . opaque) cabalFile)
             (unpackSourceEnvironment (rendered tarball) (renderStorePath <$> cabalFile))
         let unpacked = built (opaque unpackDerivation)
         -- The unpacked source isn't an input of this derivation, so a
         -- derivation of its own writes the skeleton.
         Right skeletonDerivation <- insertDerivation remoteStoreOps $
-          builderDerivation program tools (T.pack name <> "-skeleton")
-            ValueOutput ["builder", "package-skeleton"] [unpacked] [("source", rendered unpacked)]
+          builderDerivation builders tools (T.pack name <> "-skeleton")
+            ValueOutput PackageSkeletonBuilder [unpacked] [("source", rendered unpacked)]
         pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
 
       packageSourceKey directory
@@ -279,7 +279,7 @@ projectBuilder = do
             directoryLists <- for moduleNames $ \moduleName -> case Map.lookup moduleName pkgConfigModules of
               Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> prettyShow (elabUnitId unit) <> " depends on"
               Just module' -> do
-                Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver program tools mapFile moduleName module')
+                Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver builders tools mapFile moduleName module')
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 
@@ -349,7 +349,7 @@ projectBuilder = do
                 Nothing -> do
                   let installedDependencies = map installedUnit dependencyDerivations
                   Right install <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation program tools unitName ValueOutput ["builder", "install-unit"]
+                    builderDerivation builders tools unitName ValueOutput InstallUnitBuilder
                       ( [opaque ghc, source]
                           <> map opaque systemDependencies
                           <> installedDependencies
@@ -389,7 +389,7 @@ projectBuilder = do
                     if isLibrary
                       then do
                         Right registration <- lift $ insertDerivation remoteStoreOps $
-                          builderDerivation program tools (unitName <> "-registration") ValueOutput ["builder", "planned-registration"]
+                          builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
                             [opaque ghc]
                             [("ghc", ghcText), ("unitName", unitName), ("entry", plannedRegistrationEntry unit)]
                         pure (Just registration)
@@ -405,7 +405,7 @@ projectBuilder = do
                         | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                         ]
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation program tools (unitName <> "-configured") ValueOutput ["builder", "configure-unit"]
+                    builderDerivation builders tools (unitName <> "-configured") ValueOutput ConfigureUnitBuilder
                       ( [opaque ghc, skeleton]
                           <> map opaque systemDependencies
                           <> map (fst . snd) dependencyDatabases
@@ -426,9 +426,9 @@ projectBuilder = do
                       )
                   let configured = built (opaque configureDerivation)
                   Right plan <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation program tools (unitName <> ".drv")
+                    builderDerivation builders tools (unitName <> ".drv")
                       (DerivationOutput (if isLibrary then [modulesOutput] else []))
-                      ["builder", "unit-plan"]
+                      UnitPlanBuilder
                       ( [opaque ghc, source, skeleton, configured]
                           <> map opaque systemDependencies
                           <> concat
