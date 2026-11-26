@@ -190,12 +190,35 @@ package that has it:
 All of these libraries ship =.pc= files, which the map has; the packages
 just don't use pkg-config.
 
-=curl= 1.3.8 (70 reverse dependencies) needs a C library too, but only
-its =./configure= script says so ("curl libraries not found, so curl
-package cannot be built"): there is no =extra-libraries= name that a map
-from library names could catch, only a per-package rule. =X11= 1.10.3
-(61) the same: its configure script finds no X libraries, and
-=readline= 1.0.3.0: "readline not found, so this package cannot be built".
+=curl= 1.3.8 (70 reverse dependencies) fails in its =./configure=
+script ("curl libraries not found, so curl package cannot be built"),
+but its cabal file has =extra-libraries: curl= too, so a map from
+library names covers it. =X11= 1.10.3 (61): its configure script finds
+no X libraries, and its =extra-libraries= miss some it needs.
+=readline= 1.0.3.0 names its library only in its configure script
+("readline not found"), so only a per-package rule covers it.
+
+How haskell.nix does it (checked in a clone of ican-group/haskell.nix
+at 83c3428, 2026-11-26), by default:
+- =lib/system-pkgs.nix= resolves an =extra-libraries= name in nixpkgs
+  overlaid with =lib/system-nixpkgs-map.nix= (about 120 names), so a
+  name that is a nixpkgs attribute needs no entry: every name from this
+  run resolves (=pcre=, =lmdb=, =snappy=, =mpfr=, =ncurses=, =lz4=,
+  =curl=, =readline=, =duckdb= are attributes) except =curses=. A name
+  that resolves nowhere is an evaluation error.
+- =lib/pkgconf-nixpkgs-map.nix= (5,850 lines) maps pkg-config modules to
+  nixpkgs attributes, including every module the harness's map lacked
+  (=glib-2.0=, =cairo=, =xcb=, =libpsl=, =sysprof-capture-4=, =libpq=,
+  =python3-embed=, =mpv=).
+- =modules/configuration-nix.nix= has per-package rules for about 30
+  packages, among them =X11= (Xss, Xinerama), =pcap=, =bindings-GLFW=
+  (Xext), =terminfo= (ncurses) and =postgresql-libpq-configure=
+  (postgresql's dev output and =pg_config=). Not =readline=,
+  =nix-paths= or =liquidhaskell=; users add those in their project's
+  modules.
+So for this tool: generate the library-name map from haskell.nix's two
+maps (or the same scheme: nixpkgs attributes plus an override map), and
+keep per-package rules for what the cabal file doesn't name.
 
 Mitigations:
 - Per-package rules, as planned: =HsOpenSSL= takes openssl's =out= and
