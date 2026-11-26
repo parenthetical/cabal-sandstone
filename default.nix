@@ -137,6 +137,19 @@ rec {
   # Haskell libraries out of it.
   cabal-sandstone-unwrapped = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabal-sandstone-unwrapped;
 
+  # Every derivation that the tool writes names this executable as its
+  # builder. Content addressing keeps its path when a new build of the
+  # tool writes the same bytes, as one after an edit to a comment does, so
+  # those derivations don't run again.
+  cabal-sandstone-executable = pkgs.runCommand "cabal-sandstone-executable" {
+    __contentAddressed = true;
+    outputHashMode = "recursive";
+    outputHashAlgo = "sha256";
+  } ''
+    mkdir -p $out/bin
+    cp ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone
+  '';
+
   # The fork's cabal executable, which runs CABAL_BUILD_BACKEND to build
   # the plan's units.
   cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
@@ -174,9 +187,9 @@ rec {
             ${lib.optionalString (systemDependencies != [])
               "--set-default CABAL_SANDSTONE_SYSTEM_DEPENDENCIES ${lib.escapeShellArg (lib.concatMapStringsSep " " derivingPath systemDependencies)}"}
           )
-          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
+          makeWrapper ${cabal-sandstone-executable}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
           # The program for the cabal fork's CABAL_BUILD_BACKEND.
-          makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
+          makeWrapper ${cabal-sandstone-executable}/bin/cabal-sandstone $out/bin/cabal-sandstone-build-backend \
             "''${wrapperArguments[@]}" --add-flags build-backend
         '';
 

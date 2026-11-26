@@ -21,8 +21,10 @@ mkdir -p "$NIX_CONF_DIR"
 # The daemon takes max-jobs from each client, and a client without a
 # setting sends the default of 1, which builds one derivation at a time.
 # The test store takes outputs from the machine's store, and the
-# realisations of content-addressed derivations there aren't signed.
-printf 'max-jobs = 16\nrequire-sigs = false\n' > "$NIX_CONF_DIR/nix.conf"
+# realisations of content-addressed derivations there aren't signed. The
+# tool's executable is content-addressed, so nix-build needs the features
+# to evaluate it.
+printf 'max-jobs = 16\nrequire-sigs = false\nextra-experimental-features = %s\n' "$features" > "$NIX_CONF_DIR/nix.conf"
 
 export TEST_STORE_ROOT=$store_root
 export TEST_DAEMON_SOCKET=$store_root/nix/var/nix/daemon-socket/socket
