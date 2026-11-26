@@ -492,7 +492,10 @@ separate arguments already, so they don't grow the script, but writes a
 =mkdir= and a =cp= line into it for every working directory entry (here
 the package databases of 209 dependencies) and all GHC flags (a
 =-package-db= per dependency). Any unit with about 200 dependencies hits
-this. Plain cabal builds it.
+this. Plain cabal builds it. Module tree derivations hit it too, with
+units that have many modules: =futhark= 0.29.1 fails in =lsp-types=
+2.4.0.0's =-modules= derivation, whose script names each of its modules
+(=writeModuleTreeDerivation= in the same file).
 
 Mitigations: pass the working directory entries as arguments the way the
 interfaces are passed, and the GHC flags as arguments too, or in a GHC
