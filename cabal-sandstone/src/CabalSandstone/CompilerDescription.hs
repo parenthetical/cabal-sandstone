@@ -4,22 +4,27 @@ module CabalSandstone.CompilerDescription
   ( CompilerDescription (..)
   , compilerDescriptionBuilder
   , readCompilerDescription
+  , requireSupportedCompiler
   , builderVerbosity
   ) where
 
+import Control.Monad (when)
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.IndexUtils (getInstalledPackages)
-import Distribution.Simple.Compiler (Compiler, CompilerFlavor (GHC), PackageDBX (GlobalPackageDB))
+import Distribution.Pretty (prettyShow)
+import Distribution.Simple.Compiler (Compiler, CompilerFlavor (GHC), PackageDBX (GlobalPackageDB), compilerId, compilerVersion)
 import Distribution.Simple.Configure (configCompilerEx)
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
 import Distribution.Simple.Program.Db (ProgramDb, configureAllKnownPrograms, defaultProgramDb, restoreProgramDb)
 import Distribution.Simple.Program.Builtin (builtinPrograms)
 import Distribution.System (Platform)
 import Distribution.Verbosity (Verbosity, defaultVerbosityHandles, mkVerbosity, normal)
+import Distribution.Version (mkVersion)
 import Data.List qualified as List
 import Data.Text qualified as T
 import System.Environment (getEnv, setEnv)
+import System.Exit (die)
 
 import CabalSandstone.Derivations (fromArgumentLines)
 import CabalSandstone.SystemDependencies
@@ -36,6 +41,13 @@ data CompilerDescription = CompilerDescription
 builderVerbosity :: Verbosity
 builderVerbosity = mkVerbosity defaultVerbosityHandles normal
 
+-- | Modules compile with -fno-write-if-self-recomp, which GHC 9.14 added,
+-- because early cutoff compares whole interface files.
+requireSupportedCompiler :: Compiler -> IO ()
+requireSupportedCompiler configured =
+  when (compilerVersion configured < mkVersion [9, 14]) $
+    die $ "cabal-sandstone needs GHC 9.14 or later, not " <> prettyShow (compilerId configured)
+
 compilerDescriptionBuilder :: IO ()
 compilerDescriptionBuilder = do
   ghc <- getEnv "ghc"
@@ -50,6 +62,7 @@ compilerDescriptionBuilder = do
       (Just (ghc </> "bin/ghc-pkg"))
       defaultProgramDb
       builderVerbosity
+  requireSupportedCompiler configuredCompiler
   configuredProgramDb <- configureAllKnownPrograms builderVerbosity compilerProgramDb
   globalPackages <- getInstalledPackages builderVerbosity configuredCompiler [GlobalPackageDB] configuredProgramDb
   LBS.writeFile outputPath $

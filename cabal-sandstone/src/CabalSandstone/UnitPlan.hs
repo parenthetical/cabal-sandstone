@@ -26,7 +26,6 @@ import Data.List qualified as List
 import Data.List.NonEmpty qualified as NEL
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (mapMaybe)
 import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
@@ -236,16 +235,6 @@ parseDependencyDatabase line = case T.splitOn "\t" line of
   [name, "installed", installed] -> Right (name, InstalledDatabase installed)
   _ -> Left $ "not a dependency database: " <> T.unpack line
 
--- | GHC 9.14 and later can leave the data for a module's own
--- recompilation check out of its interface. That data changes with
--- every edit of the source, and modules that import the module don't
--- read it.
-supportsInterfacesWithoutSelfRecompilation :: String -> Bool
-supportsInterfacesWithoutSelfRecompilation numericVersion =
-  case mapMaybe (readMaybe . T.unpack) (T.splitOn "." (T.strip (T.pack numericVersion))) of
-    major : minor : _ -> (major, minor) >= (9 :: Int, 14 :: Int)
-    _ -> False
-
 unitPlanBuilder :: IO ()
 unitPlanBuilder = do
   let storePathFromEnvironment variable = either fail pure . parseStorePath . T.pack =<< getEnv variable
@@ -327,8 +316,6 @@ unitPlanBuilder = do
     createDirectoryIfMissing True (takeDirectory packageDb)
     createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
 
-  ghcVersion <- readProcess (ghcBin </> "ghc") ["--numeric-version"] ""
-
   (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports) <- withCurrentDirectory work $ do
     commands <- lines <$> readFile haskellModuleCommands
     -- Cabal calls the compiler once per way. The modules are compiled
@@ -345,7 +332,9 @@ unitPlanBuilder = do
           Nothing -> []
           Just arguments ->
             filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags arguments)
-              <> ["-fno-write-if-self-recomp" | supportsInterfacesWithoutSelfRecompilation ghcVersion]
+              -- The data for a module's own recompilation check changes
+              -- with every edit of its source, and importers don't read it.
+              <> ["-fno-write-if-self-recomp"]
         outputDirectory = outputDirectoryOf flags
 
     moduleGraphMakefile <- case recordedArguments of

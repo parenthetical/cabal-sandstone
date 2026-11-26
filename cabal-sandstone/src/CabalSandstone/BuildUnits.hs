@@ -39,6 +39,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
+import CabalSandstone.CompilerDescription (requireSupportedCompiler)
 import CabalSandstone.Derivations
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.Project (packageSourceLines, unitText)
@@ -132,6 +133,7 @@ buildPrinted linkArguments derivingPath = do
 buildUnitsCommand :: FilePath -> FilePath -> IO ()
 buildUnitsCommand planFile unitsFile = do
   ProjectPlan{installPlan, sharedConfig} <- readProjectPlan planFile
+  requireSupportedCompiler (pkgConfigCompiler sharedConfig)
   requests <- either fail pure . parseUnitRequests =<< readFile unitsFile
   tools <- toolsOfWrapper
   program <- builderProgramFromExecutable
