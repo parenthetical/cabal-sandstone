@@ -543,7 +543,7 @@ Mitigations: have a compile derivation keep the =_stub.h= that GHC
 writes, and the module tree put it into the stub directory, where the
 install derivation's Cabal finds it.
 
-*** C and C++ sources are compiled one at a time in the install derivation
+*** Extra sources are compiled one at a time in the install derivation
 :PROPERTIES:
 :CUSTOM_ID: problem-extra-sources-sequential
 :END:
@@ -552,13 +552,13 @@ Not a failure but a build that takes hours: =duckdb-haskell= 0.1.0.0
 lists 1,165 C++ files in =cxx-sources= (DuckDB's sources). A unit built
 per module splits only its Haskell modules into compile derivations; its
 install derivation runs Cabal's =build --haskell-modules-are-built=
-([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::233][InstallUnit.hs:233]]), and Cabal compiles C, C++, assembly and Cmm
-sources there in a sequential loop, =traverse_ buildAction sources=
-([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/ExtraSources.hs::276][ExtraSources.hs:276]]), once per way, so about 2,300 =ghc -c= calls in a
-row, in one derivation, and an edit of one C file compiles all of them
-again.
+([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::233][InstallUnit.hs:233]]). There Cabal compiles every other kind of source
+in =buildAllExtraSources= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/ExtraSources.hs::48][ExtraSources.hs:48]]), each kind in a sequential
+loop, =traverse_ buildAction sources= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/ExtraSources.hs::276][ExtraSources.hs:276]]), once per way:
+for =duckdb-haskell= about 2,300 =ghc -c= calls in a row, in one
+derivation, and an edit of one file compiles all of them again.
 
-The fix: a compile derivation per C or C++ source, as for modules.
+The fix: a compile derivation per source, as for modules.
 - The fork already has the mechanism for Haskell modules:
   =HaskellModulesAction= ([[file:cabal/Cabal/src/Distribution/Simple/Setup.hs::190][Setup.hs:190]]) with
   =WriteHaskellModuleCommands=, which writes Cabal's GHC command
@@ -568,14 +568,25 @@ The fix: a compile derivation per C or C++ source, as for modules.
   source's =ghc -c= command per way instead of running it; in the second
   it takes the objects as built and goes on to link.
 - The unit plan writes a content-addressed derivation per source from
-  those commands, with the static and the dynamic object as outputs, so
-  Nix runs them in parallel, an edit compiles one file again, and an
-  unchanged object doesn't relink the unit.
+  those commands, with an object per way as outputs, so Nix runs them in
+  parallel, an edit compiles one file again, and an unchanged object
+  doesn't relink the unit.
 - The install derivation puts the objects where Cabal expects them
   (=dist/build= with the source's path and =.o= or =.dyn_o=).
 - A source's derivation needs the headers it includes: at first every
   header of the package and the include directories that the unit
   already gets, later exactly those that =cc -M= reports.
+
+To do, one kind of source at a time, each the same way:
+- [ ] C: =c-sources=, and an executable's =main-is= that is a C file
+  (=buildCSources=).
+- [ ] C++: =cxx-sources=, and a C++ =main-is= (=buildCxxSources=).
+- [ ] Assembly: =asm-sources= (=buildAsmSources=).
+- [ ] Cmm: =cmm-sources= (=buildCmmSources=); these can include GHC's
+  =Cmm.h= besides the package's headers.
+- [ ] JavaScript: =js-sources= (=buildJsSources=); Cabal compiles them
+  only for GHC's JavaScript backend, so they need a test with that
+  compiler.
 
 *** A compile script longer than one argument may be
 :PROPERTIES:
