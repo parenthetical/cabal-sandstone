@@ -108,10 +108,12 @@ rec {
   # the plan's units.
   cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
 
-  # ghc, packageIndex and pkgConfigMap become the wrapper's defaults as
-  # deriving paths, so building the wrapper doesn't build them but keeps
-  # their .drv files alive.
-  cabalSandstoneWith = { ghc ? null, packageIndex ? null, pkgConfigMap ? null }:
+  # ghc, packageIndex, pkgConfigMap and systemDependencies become the
+  # wrapper's defaults as deriving paths, so building the wrapper doesn't
+  # build them but keeps their .drv files alive. Only the build backend
+  # reads the system dependencies' default; the cabal-sandstone command
+  # takes them from --system-dependency.
+  cabalSandstoneWith = { ghc ? null, packageIndex ? null, pkgConfigMap ? null, systemDependencies ? [] }:
     let
       derivingPath = derivation:
         "${builtins.unsafeDiscardOutputDependency derivation.drvPath}^${derivation.outputName or "out"}";
@@ -131,6 +133,8 @@ rec {
             ${setDefault "CABAL_SANDSTONE_GHC" ghc}
             ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
             ${setDefault "CABAL_SANDSTONE_PKG_CONFIG_MAP" pkgConfigMap}
+            ${lib.optionalString (systemDependencies != [])
+              "--set-default CABAL_SANDSTONE_SYSTEM_DEPENDENCIES ${lib.escapeShellArg (lib.concatMapStringsSep " " derivingPath systemDependencies)}"}
           )
           makeWrapper ${cabal-sandstone-unwrapped}/bin/cabal-sandstone $out/bin/cabal-sandstone "''${wrapperArguments[@]}"
           # The program for the cabal fork's CABAL_BUILD_BACKEND.
