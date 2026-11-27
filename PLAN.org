@@ -237,8 +237,33 @@ doesn't have]]). The backend still builds 418 of 454, and all problems
 together still block 546 candidates; gtk's 148 reverse dependencies
 moved to the gaps in haskell.nix's map. The results and the script from
 before are in =results.tsv.before-pkgconf= and
-=count-blocked-packages.py.before-pkgconf=; the table below is this
-count.
+=count-blocked-packages.py.before-pkgconf=.
+
+Counted again after the six =Requires.private= modules that haskell.nix's
+map lacked ([[#haskell-nix-maps][what to send upstream]]) and the rules' =build-tools=
+([[#package-rules][the per-package rules]]), for which the harness built again the 11 sample
+packages that failed on them. gnutls, sdl2-image and bitspeak pass, and
+plain cabal failed on all three, so they now count among the packages
+that it builds. The other eight get past their resolvers and fail on
+problems that aren't the backend's:
+- gtk, gtk3, bustle and threadscope fail in glib 0.13.12.0's
+  =hsgclosure.c=, "=runIO_closure= undeclared", which GHC 9.14's RTS
+  headers don't declare.
+- nix-serve-ng 1.0.0's =Nix.hsc= includes =nix.hh=, which Nix 2.34's
+  headers don't have.
+- avif: c2hs can't parse libavif 1.4.1's =avif.h= ("Syntax error" at line
+  164); plain cabal fails the same way.
+- cef3-raw names =extra-libraries: cef=, which haskell.nix's map lacks.
+- mpv-bindgen-sys fails on =gbm=, whose entry names mesa, whose =out=
+  doesn't have =gbm.pc=.
+Plain cabal stops earlier on all but avif: =plainCabalShell= lacks the
+=Requires.private= modules, such as =sysprof-capture-4= and =libblake3=,
+which Cabal's =--libs --static= needs. Of the 457 packages that plain
+cabal builds, the backend builds 421, and all problems together block 354
+candidates. The results and the script from before are in
+=results.tsv.before-private-modules-and-c2hs= and
+=count-blocked-packages.py.before-private-modules-and-c2hs=; the table
+below is this count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -248,13 +273,13 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
 |--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
-|                213 |                          1 |                            15 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk, gtk3, sdl2-image, mpv-bindgen-sys and 12 more         |
-|                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more                  |
+|                168 |                          8 |                             6 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy, cef3-raw and 6 more        |
 |                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
 |                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
 |                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                        |
-|                 23 |                          4 |                             1 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython, gnutls        |
 |                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                               |
+|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython                |
+|                 15 |                          1 |                             6 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | mpv-bindgen-sys, sdl3-bindgen-sys, coinor-clp and 4 more   |
 |                  8 |                          3 |                             2 | [[#problem-include-root][Headers relative to an include root]]             | evdev, FreeTypeGL, sindre, dear-imgui-impl-glut and 1 more |
 |                  3 |                          1 |                             0 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz                                                       |
 |                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                                    |
@@ -322,7 +347,8 @@ fails too, for another reason.
 - Together the problems block 1,514 candidates; 1,422 after the
   library-name map, 1,242 after the argument length fix, 716 after the
   include directories fix, 573 after the per-package rules, 546 after
-  boot files and Backpack, and 546 after the .pc parser fix; a candidate that two
+  boot files and Backpack, 546 after the .pc parser fix, and 354 after
+  the six =Requires.private= modules and the rules' =build-tools=; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -575,7 +601,10 @@ and its cabal file doesn't name =c2hs=, so the configure derivation
 doesn't have it: "The program 'c2hs' version >=0.15 is required but it
 could not be found". Plain cabal finds it on the user's =PATH=, if it's
 installed; in =plainCabalShell= it fails earlier, since the shell lacks
-=libtasn1= and =p11-kit-1=, which =gnutls.pc= requires.
+=libtasn1= and =p11-kit-1=, which =gnutls.pc= requires. Fixed with a
+per-package rule in our haskell.nix copy, which the backend reads since
+=build-tools= of rules are read ([[#package-rules][the per-package rules]]). The package's
+real fix is =build-tool-depends: c2hs:c2hs= in its cabal file.
 
 =liquidhaskell= 0.9.14.1.1 compiles its modules with its own GHC plugin,
 which runs an SMT solver at compile time: "LiquidHaskell requires one of
@@ -2294,15 +2323,18 @@ What to send upstream, from the harness so far:
   GStreamer 1.0 modules, which nixpkgs' =meta.pkgConfigModules= lists.
   The map's GStreamer entries name =gstreamer= and =gst-plugins-base=,
   which nixpkgs only has under =gst_all_1=, so they don't resolve.
-  =libdeflate= and =absl_absl_check=, which =libtiff-4= and =protobuf=
-  require, aren't in the map, and libtiff and protobuf don't propagate
-  them, so a haskell.nix build of =sdl2-image= or =libphonenumber= would
-  miss them too (not tried). The harness's run after step 1 found more
-  modules that other modules require: =libdeflate= also for gtk+-3.0 and
-  gdk-2.0, =libdisplay-info= for mpv, =libblake3= for nix-store and
-  =libsharpyuv= for libavif. And entries whose package doesn't have the
-  module's =.pc= file: =coinutils= (osi), =gbm=, =babl=, =libglog=, =lcms=
-  and =liboath=.
+  Modules that other modules name in =Requires.private= and nixpkgs
+  doesn't propagate: =libdeflate= and =Lerc= (libtiff-4), =libsharpyuv=
+  (libavif), =libdisplay-info= (mpv), =dovi= (libplacebo) and =libblake3=
+  (nix-util), in our copy since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::9017456b12a3b875e4e868c223c59c8079058a0b][9017456]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::9017456b12a3b875e4e868c223c59c8079058a0b][review]]), which the
+  superproject has since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3ba7709952d65a0f18573c19fe14cf6a3cc1c15c][3ba7709]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::3ba7709952d65a0f18573c19fe14cf6a3cc1c15c][review]]). A walk over
+  =Requires= and =Requires.private= from the modules that failed, the way
+  the resolver goes, found no others; =absl_absl_check= (protobuf) is in
+  protobuf's entry's outputs, since protobuf propagates abseil. haskell.nix
+  builds don't need these entries: haskell.nix's pkg-config wrapper
+  answers a failed =--libs --static= with a fake flag. And entries whose
+  package doesn't have the module's =.pc= file: =coinutils= (osi), =gbm=,
+  =babl=, =libglog=, =lcms= and =liboath=.
 - Library names where nixpkgs has the library: =uuid=, =zmq=, =curses=,
   =ncursesw=, =panelw=, =OpenCL=, =svm=, =IL=, =Judy=, =lapacke=, =cblas=,
   =dc1394=, =sfml-*=, =LLVM=, opencascade's =TK*=. nixpkgs' Haskell set has
@@ -2313,7 +2345,8 @@ What to send upstream, from the harness so far:
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::52484007e3aa84a38f5f6ba5569fa641fc0a9711][5248400]] and [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::5ad02e5b794fa1f2785eb2854f58a54cfcf78efc][5ad02e5]].
 - Per-package rules: readline (only its configure script names the
   library), load-font (fontconfig), liquidhaskell (z3 at compile time),
-  nix-paths (Nix's programs), HDBC-postgresql (=pg_config=).
+  nix-paths (Nix's programs), HDBC-postgresql (=pg_config=). gnutls
+  (=c2hs= for its =.chs= module) is in our copy since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::a4e202f5b2826c4d9352a079feaf916ed0a813d1][a4e202f]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::a4e202f5b2826c4d9352a079feaf916ed0a813d1][review]]).
 - =pkgs.haskell-nix.extraPkgconfigMappings or {}= in the pkg-config map,
   in our copy since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::29c2f344fc6efe4ed652c7a89402bc545fed4c02][29c2f34]].
 haskell.nix not having a rule doesn't make a package unimportant: its
@@ -2600,6 +2633,36 @@ Decisions in the build that John may want to change:
   derivations once.
 - readline and load-font have no rule in haskell.nix. Their rules belong
   in our copy of haskell.nix, as step 4 says.
+
+The rules' =build-tools= are read since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0dbebc5f29e89f10b156b45ed39367193d1cbaea][0dbebc5]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::0dbebc5f29e89f10b156b45ed39367193d1cbaea][review]]). A rule
+entry also has =programOutputs=, the =bin= outputs of its build tools,
+and a unit gets them with its own build tools (=buildTools=,
+[[file:cabal-sandstone/src/CabalSandstone/Project.hs::372][Project.hs:372]]): on =PATH= in its configure, unit plan and install
+derivations, and as =path= lines of =unit-environment= on the host. Our
+haskell.nix copy has a rule for gnutls's =c2hs= ([[#problem-sandbox-programs][programs that the
+sandbox doesn't have]]). Test: [[file:test/package-rules.sh][package-rules.sh]], whose executable now
+also uses gnutls and prints its =SHA1= digest number, which c2hs reads
+from gnutls's header. The host's =path= lines aren't tested.
+
+*For John to check.* Decisions in reading =build-tools=:
+- haskell.nix's rules name a Haskell build tool through haskell.nix:
+  =pkgs.buildPackages.haskell-nix.tool COMPILER NAME {}= (Sit, gnutls) or
+  =config.hsPkgs.buildPackages.NAME= (BNFC's doctests, closed's readme
+  test). [[file:nix/library-map.nix][nix/library-map.nix]] calls =configuration-nix.nix= with both
+  standing for nixpkgs' =haskellPackages.NAME=, so the tool comes from
+  nixpkgs, in nixpkgs' version and built with nixpkgs' GHC. The
+  alternatives were to build the tool with the backend, which needs the
+  planner to take the rules and add a =build-tool-depends=, or to read
+  only build tools that aren't Haskell packages.
+- The =config= that the adapter passes has =compiler.nix-name=,
+  =compiler.version= (both throw when forced) and =hsPkgs.buildPackages=,
+  the settings that the rules read today. Nix can't catch a missing
+  attribute, so a rule that reads another setting fails the whole map
+  instead of being listed under =settingsNotRead=.
+- A =build-tools= under =mkForce= isn't read: it takes away tools that
+  the cabal file names (mintty's), which are in the plan. Tools that
+  depend on the package's version (llvm-hs's) aren't read, like such
+  =libs=.
 
 **** A possible upstream fix: Cabal passes the directories to configure scripts
 :PROPERTIES:
