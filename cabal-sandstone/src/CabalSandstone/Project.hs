@@ -367,6 +367,7 @@ projectBuilder = do
                                   Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit))
                                 [rendered installed <> "/package.conf.d" | installed <- installedDependencies]
                           , installCompiledModules = Nothing
+                          , installCompiledSources = Nothing
                           , installInLibraryBuildType = inLibraryBuildTypeOf unit
                           , installSetupDependencies = SetupDependencies
                               { setupPackageIds = map unitText setupUnitIds

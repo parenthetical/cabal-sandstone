@@ -1,0 +1,6 @@
+#include "Cmm.h"
+
+extra_sources_increment (W_ x)
+{
+    return (x + 1);
+}

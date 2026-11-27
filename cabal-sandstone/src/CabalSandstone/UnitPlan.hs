@@ -36,6 +36,7 @@ import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
 import Distribution.Pretty (prettyShow)
+import Distribution.Simple.Setup (ExtraSourceCommand (..))
 import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
@@ -186,7 +187,9 @@ configureUnitEnvironment inputs =
 
 -- | Configure a unit on its package's skeleton and write its compiler
 -- calls. The output has the configured build directory, without the
--- configuration itself, and the file of compiler calls.
+-- configuration itself, the file of compiler calls for the Haskell
+-- modules, and for a unit with extra sources, the file of their compiler
+-- calls.
 configureUnitBuilder :: IO ()
 configureUnitBuilder = do
   ghc <- T.pack <$> getEnv "ghc"
@@ -204,6 +207,7 @@ configureUnitBuilder = do
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
+      extraSourceCommandsFile = buildTop </> extraSourceCommandsName
       packageDbOf name = dependencyDirectory name <> "/package.conf.d"
   useProgramsAndSystemDependencies
     (firstProgramDirectories coreutilsPath configureScriptTools (Just buildType))
@@ -217,7 +221,11 @@ configureUnitBuilder = do
       InstalledDatabase installed -> createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
   withCurrentDirectory work $ do
     runCabalWithHooks buildType $ "configure" : configureArgumentsFor installName ghc planConfigureArguments (map (packageDbOf . fst) databases)
-    runCabalWithHooks buildType ["build", "--write-haskell-module-commands=" <> T.pack commandsFile]
+    runCabalWithHooks buildType
+      [ "build"
+      , "--write-haskell-module-commands=" <> T.pack commandsFile
+      , "--write-extra-source-commands=" <> T.pack extraSourceCommandsFile
+      ]
   createDirectoryIfMissing True outputPath
   callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", outputPath </> "dist"]
   -- ghc doesn't read the configuration, and the configuration changes
@@ -232,6 +240,33 @@ configureUnitBuilder = do
   if hasCommands
     then copyFile commandsFile (outputPath </> "haskell-module-commands")
     else writeFile (outputPath </> "haskell-module-commands") ""
+  hasExtraSourceCommands <- doesFileExist extraSourceCommandsFile
+  when hasExtraSourceCommands $
+    copyFile extraSourceCommandsFile (outputPath </> extraSourceCommandsName)
+
+-- | The file of the configure derivation's output with the compiler calls
+-- of the unit's C, C++, assembly and C-- sources. Cabal writes it only for
+-- a unit that has such sources.
+extraSourceCommandsName :: FilePath
+extraSourceCommandsName = "extra-source-commands"
+
+-- | The compiler calls of a unit's extra sources, by source, one call
+-- per way.
+readExtraSourceCommands :: FilePath -> IO [(FilePath, [ExtraSourceCommand])]
+readExtraSourceCommands configuredDirectory = do
+  let file = configuredDirectory </> extraSourceCommandsName
+  exists <- doesFileExist file
+  if not exists
+    then pure []
+    else do
+      fileLines <- lines <$> readFile file
+      commands <- for fileLines $ \line -> case readMaybe line of
+        Just command -> pure command
+        Nothing -> fail $ "not the compiler call of an extra source: " <> line
+      pure
+        [ (source, filter ((== source) . extraSourceFile) commands)
+        | source <- List.nub (map extraSourceFile commands)
+        ]
 
 -- | Write a library's package database entry from before it is built,
 -- with the database's cache.
@@ -261,6 +296,7 @@ unitPlanBuilder = do
   sourceDirectory <- T.pack <$> getEnv "source"
   skeletonDirectory <- T.pack <$> getEnv "skeleton"
   skeleton <- either fail pure (storeObjectOf skeletonDirectory)
+  let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (renderStorePath skeleton)) skeletonDirectory)
   configuredDirectory <- getEnv "configured"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
   tools <- toolsFromEnvironment id
@@ -288,6 +324,8 @@ unitPlanBuilder = do
         | dependency <- dependencies
         , InstalledUnit installed <- [dependencyAvailability dependency]
         ]
+
+  extraSourceCommands <- readExtraSourceCommands configuredDirectory
 
   dependencyMaps <- fmap Map.fromList $ for plannedDependencies $ \(dependency, _, modules) -> do
     text <- T.readFile (T.unpack modules)
@@ -506,11 +544,39 @@ unitPlanBuilder = do
     moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf moduleInputsOf graph lookupVertex
     moduleTree <- writeModuleTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-modules") moduleDrvs
 
+    -- A source can include any file of the package, so it gets the
+    -- skeleton, which has every file but the Haskell modules' contents.
+    -- Its ghc call gets the dependencies' include directories, which only
+    -- their installed entries have.
+    let sourceOptions = options
+          { workingDirectoryEntries =
+              [ WorkingDirectoryEntry "." (opaque skeleton) skeletonSubpath
+              , WorkingDirectoryEntry "dist" (opaque configured) "dist"
+              ]
+                <> map installedPackageDb dependencies
+          }
+    sourceDrvs <- for extraSourceCommands $ \(sourceFile, commands) -> do
+      sourceDrv <- writeSourceDerivation storeDir remoteStoreOps sourceOptions work sourceFile
+        [ SourceCompileCall
+            { sourceCompileArguments = map T.pack (extraSourceCompilerArguments command)
+            , sourceCompileObjectFile = T.pack (extraSourceObjectFile command)
+            }
+        | command <- commands
+        ]
+      liftIO $ T.putStrLn $ "compile " <> T.pack sourceFile <> ": " <> renderStorePath sourceDrv
+      pure sourceDrv
+    sourceObjectTree <-
+      if null sourceDrvs
+        then pure Nothing
+        else Just . builtDerivation <$>
+          writeSourceObjectTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-sources") sourceDrvs
+
     let installedUnits = map dependencyInstalledUnit dependencies
         compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
       builderDerivation builders tools installName ValueOutput InstallUnitBuilder
         ( [opaque skeleton, opaque ghc, compiledModules]
+            <> maybe [] pure sourceObjectTree
             <> installedUnits
             <> map opaque programInputs
             <> map opaque pkgConfigDirectoryLists
@@ -524,6 +590,7 @@ unitPlanBuilder = do
                 configureArgumentsFor installName ghcText planConfigureArguments
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
+            , installCompiledSources = rendered <$> sourceObjectTree
             , installInLibraryBuildType = Just buildType
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools

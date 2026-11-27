@@ -1,0 +1,36 @@
+cabal-version: 3.0
+name:          extra-sources
+version:       0.1
+build-type:    Simple
+-- add.c includes the header next to it and the include directory's
+-- offset.h. A local package's store copy only has the files that sdist
+-- archives, so they have to be listed.
+extra-source-files:
+  cbits/add.h
+  include/offset.h
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  ExtraSources
+  include-dirs:     include
+  c-sources:        cbits/add.c
+  cxx-sources:      cbits/multiply.cpp
+  asm-sources:      cbits/answer.S
+  cmm-sources:      cbits/increment.cmm
+  build-depends:    base
+  default-language: Haskell2010
+
+executable extra-sources-report
+  hs-source-dirs:   app
+  main-is:          Report.hs
+  build-depends:    base, extra-sources
+  default-language: Haskell2010
+
+-- The main function is in C, and calls a function that a Haskell module
+-- exports.
+executable c-main
+  hs-source-dirs:   app
+  main-is:          main.c
+  other-modules:    Exported
+  build-depends:    base, extra-sources
+  default-language: Haskell2010

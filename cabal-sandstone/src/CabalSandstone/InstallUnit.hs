@@ -65,6 +65,10 @@ data InstallInputs = InstallInputs
   -- objects and interfaces of its modules, and the directory of the
   -- build tree that they belong in. 'Nothing' for a unit that is built
   -- whole.
+  , installCompiledSources :: Maybe Text
+  -- ^ For a unit that is built per module and has C, C++, assembly or
+  -- C-- sources: the directory tree with their objects, at their paths in
+  -- the package directory.
   , installInLibraryBuildType :: Maybe BuildType
   -- ^ The build type whose hooks the Cabal library runs in-process.
   -- 'Nothing' for a unit with a custom @Setup.hs@.
@@ -91,6 +95,7 @@ installEnvironment inputs =
   , ("configureArguments", argumentLines (installConfigureArguments inputs))
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
   , ("outputDirectory", maybe "" snd (installCompiledModules inputs))
+  , ("compiledSources", maybe "" id (installCompiledSources inputs))
   , ("inLibraryBuildType", maybe "" (T.pack . prettyShow) (installInLibraryBuildType inputs))
   , ("buildTools", argumentLines (installBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (installPkgConfigDirectoryLists inputs))
@@ -179,6 +184,7 @@ installUnitBuilder = do
   source <- getEnv "source"
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   compiledModules <- getEnv "compiledModules"
+  compiledSources <- getEnv "compiledSources"
   inLibraryBuildType <- traverse parseBuildType . mfilter (not . null) . Just =<< getEnv "inLibraryBuildType"
   outputDirectory <- getEnv "outputDirectory"
   buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
@@ -230,7 +236,11 @@ installUnitBuilder = do
   when isBuiltPerModule $ do
     createDirectoryIfMissing True outputDirectory
     callProcess "cp" ["-r", "--no-preserve=mode", compiledModules </> ".", outputDirectory </> "."]
-  runSetup (["build"] <> ["--haskell-modules-are-built" | isBuiltPerModule])
+  unless (null compiledSources) $
+    callProcess "cp" ["-r", "--no-preserve=mode", compiledSources </> ".", "."]
+  runSetup $
+    ["build"]
+      <> (if isBuiltPerModule then ["--haskell-modules-are-built", "--extra-sources-are-built"] else [])
   runSetup ["copy", "--destdir=" <> T.pack destination]
 
   createDirectoryIfMissing True outputPath
