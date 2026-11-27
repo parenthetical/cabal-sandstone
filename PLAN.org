@@ -791,9 +791,19 @@ Not fixed:
 :END:
 
 Where the first run over the whole sample stopped, 2026-11-27 00:40:
-- =duckdb-haskell= was the last package still building (1,165 C++
-  files, see [[#problem-extra-sources-sequential][extra sources]]); the laptop had slept from 20:19 to
-  00:30. Its line appears in =results.tsv= when the run ends.
+- =duckdb-haskell= has no line in =results.tsv=: the user aborted the
+  run on 2026-11-27 during its plain cabal fallback, which took hours
+  (1,165 C++ files, see [[#problem-extra-sources-sequential][extra sources]]). The backend had failed after
+  about 40 minutes of compiling: "duckdb/third_party/fsst/libfsst.hpp:39:9:
+  error: 'uint8_t' does not name a type", in =fsst_avx512.cpp=, not
+  examined; plain cabal hadn't got that far. Rerun it after the
+  extra sources fix, which the user wants next, so it builds in
+  parallel.
+- The extra sources plan and [[#haskell-nix-maps][the haskell.nix plan]] fit together: one is
+  about how a unit's C and C++ sources compile, the other about which
+  system libraries a unit gets; they meet in the inputs of each
+  source's derivation, which take the include directories of the unit's
+  libraries. Neither needs the other first.
 - Not examined: =ymonad= 0.1.0.0 fails linking its executable
   (undefined references from =YMonad/Launcher.o=).
 - Not tallied: how many packages each problem blocks. Packages that fail
