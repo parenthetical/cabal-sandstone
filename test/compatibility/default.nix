@@ -18,7 +18,11 @@ rec {
 
   pkgConfigMap = repository.testPkgConfigMap;
 
-  tool = repository.cabalSandstoneWith { ghc = repository.testGhc; inherit pkgConfigMap; };
+  tool = repository.cabalSandstoneWith {
+    ghc = repository.testGhc;
+    inherit pkgConfigMap;
+    libraryMap = repository.testLibraryMap;
+  };
 
   # Plain cabal runs on the host, and finds the same libraries through
   # pkg-config, or for extra-libraries through the C compiler's flags.
