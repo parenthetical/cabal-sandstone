@@ -1760,8 +1760,9 @@ What it has, checked on 2026-11-27 at its 267b9d3 against our nixpkgs
   harness's map resolves 125. Only flint, hdf5, rocksdb and sdl3 are in
   ours and not in it. Deriving paths for the whole map take 6 s and
   700 MB (1,702 derivations), so all of it can go in, not only the
-  modules that Hackage names. It reads
-  =pkgs.haskell-nix.extraPkgconfigMappings=, which needs a stub.
+  modules that Hackage names. It read
+  =pkgs.haskell-nix.extraPkgconfigMappings=, which needed a stub; our
+  copy defaults it ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::29c2f344fc6efe4ed652c7a89402bc545fed4c02][29c2f34]]).
 - =lib/system-pkgs.nix=, =extra-libraries= names to packages: nixpkgs'
   attribute of the same name, or =system-nixpkgs-map.nix=. Of the names
   the harness found missing it resolves =ssl=, =crypto=, =bz2=, =GL=,
@@ -1801,7 +1802,15 @@ Steps:
 1. *The pkg-config map from haskell.nix*, for the wrapper and the
    harness, and delete our lists. The tool reads a list of packages per
    module. It closes the harness's map, so the GTK and GLib packages can
-   be tested again.
+   be tested again. Done in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][aca623e]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][review]]):
+   [[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]] writes every module of haskell.nix's map (3,487
+   on our nixpkgs, in 14 s) with the dev outputs of its packages and of
+   what they propagate. A resolver looks for a required module in those
+   outputs first and in the map second. The tests and the wrapper use the
+   whole map; =plainCabalShell= takes the packages of the modules that
+   Hackage names (220 derivations, 2.7 GiB to download once). Our copy
+   has the four modules that only our list had
+   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::d8e38492d4b2f513feabafa0588687c79166e934][d8e3849]]), on its =cabal-sandstone= branch, which isn't pushed yet.
 2. *The library-name map* from =system-pkgs.nix=: the backend gives each
    unit the packages of its own =extra-libraries=, instead of
    =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES= for all units.
@@ -1814,13 +1823,15 @@ Steps:
    requests to haskell.nix.
 
 What to send upstream, from the harness so far:
-- pkg-config modules: flint, hdf5, rocksdb and sdl3 (our harness map has
-  them from their =.pc= files); double-conversion, kvazaar, rustls,
-  sdl3-ttf and the GStreamer 1.0 modules, which nixpkgs'
-  =meta.pkgConfigModules= lists. The map's GStreamer entries name
-  =gstreamer= and =gst-plugins-base=, which nixpkgs only has under
-  =gst_all_1=, so they don't resolve. Its =mpfr= entry is commented out;
-  =rounded= and flint need it.
+- pkg-config modules: flint, hdf5, rocksdb and sdl3, in our copy since
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::d8e38492d4b2f513feabafa0588687c79166e934][d8e3849]]; double-conversion, kvazaar, rustls, sdl3-ttf and the
+  GStreamer 1.0 modules, which nixpkgs' =meta.pkgConfigModules= lists.
+  The map's GStreamer entries name =gstreamer= and =gst-plugins-base=,
+  which nixpkgs only has under =gst_all_1=, so they don't resolve.
+  =libdeflate= and =absl_absl_check=, which =libtiff-4= and =protobuf=
+  require, aren't in the map, and libtiff and protobuf don't propagate
+  them, so a haskell.nix build of =sdl2-image= or =libphonenumber= would
+  miss them too (not tried).
 - Library names where nixpkgs has the library: =uuid=, =zmq=, =curses=,
   =ncursesw=, =panelw=, =OpenCL=, =svm=, =IL=, =Judy=, =lapacke=, =cblas=,
   =dc1394=, =sfml-*=, =LLVM=, opencascade's =TK*=. nixpkgs' Haskell set has
@@ -1830,7 +1841,8 @@ What to send upstream, from the harness so far:
 - Per-package rules: readline (only its configure script names the
   library), load-font (fontconfig), liquidhaskell (z3 at compile time),
   nix-paths (Nix's programs), HDBC-postgresql (=pg_config=).
-- =pkgs.haskell-nix.extraPkgconfigMappings or {}= in the pkg-config map.
+- =pkgs.haskell-nix.extraPkgconfigMappings or {}= in the pkg-config map,
+  in our copy since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::29c2f344fc6efe4ed652c7a89402bc545fed4c02][29c2f34]].
 haskell.nix not having a rule doesn't make a package unimportant: its
 users add rules in their own projects. readline has 21 reverse
 dependencies, liquidhaskell 9, system-uuid and zeromq-haskell 8.
