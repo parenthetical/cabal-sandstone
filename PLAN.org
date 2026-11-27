@@ -914,6 +914,30 @@ interfaces are passed, and the GHC flags as arguments too, or in a GHC
 response file (=@FILE=) in the store; or write the script to a store file
 and run =bash FILE=.
 
+Fixed in sandstone's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::b903568ab45b7776fbc7a9a3eaab26345309e999][b903568]] and [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29751cd8dac524998d3013ce9e9a9742f23967ef][29751cd]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::29751cd8dac524998d3013ce9e9a9742f23967ef][review]]) with the first
+mitigation: compile and source derivations get their working directory
+entries, interface and object links and =ghc= flags as arguments, and the
+module tree gets its outputs as arguments, as the source object tree
+already did. Each script loops over a fixed count of arguments, so its
+length doesn't depend on the unit. The other mitigations were dropped:
+a script in a store file can't hold placeholders, since Nix rewrites them
+only in a derivation's arguments and environment; structured attributes
+(=__json=) would work, since Nix rewrites placeholders in them too, but
+would change the form of every derivation. What's left is the limit on
+all arguments and environment together, =ARG_MAX=, 2.5 MB in a shell here
+(not measured in a sandbox): a module
+tree reaches it at about 12,000 modules. Test: [[file:test/argument-length.sh][argument-length.sh]], a
+library with 800 modules and an executable with 7,000 =ghc-options=, plus
+[[file:test/extra-sources.sh][extra-sources.sh]], [[file:test/template-haskell.sh][template-haskell.sh]] and [[file:test/two-packages.sh][two-packages.sh]] for the
+other derivations whose form changed. The harness hasn't built the
+affected packages again yet: haskell-language-server, futhark (through
+lsp-types), OpenGLRaw and the 5 packages that fail through it.
+
+gcc has a limit of its own that the backend can't lift: it passes all of
+its options to =cc1= in one environment variable, =COLLECT_GCC_OPTIONS=,
+which has the same 128 KiB limit, so a C source or a CPP module with
+about 7,000 =-D= flags fails with plain cabal too.
+
 *** Backpack's indefinite units
 :PROPERTIES:
 :CUSTOM_ID: problem-backpack
