@@ -144,8 +144,9 @@ were in the store, most took 3 to 5 seconds. Logs are in
 
 The problems so far, with possible mitigations, for the user to decide
 with John. Fixed so far: [[#problem-main-module-path][the main module named with ./]], the pragma
-scan in [[#problem-annotations][code that GHC runs at compile time]], [[#problem-argument-length][argument length]] and [[#problem-planned-headers][the include
-directories of dependencies]].
+scan in [[#problem-annotations][code that GHC runs at compile time]], [[#problem-argument-length][argument length]], [[#problem-planned-headers][the include
+directories of dependencies]], [[#package-rules][the per-package rules]], [[#problem-skeleton-boot-files][boot files from
+the skeleton]] and, for all but raaz, [[#problem-backpack][Backpack]].
 
 Most of them come from splitting a unit into a derivation per module
 (include directories, plugins and annotations, the pragma scan, boot
@@ -214,8 +215,19 @@ lack of libpcap in =plainCabalShell=, so pcap now counts among the
 packages that it builds. Of those 453, the backend builds 404. All problems
 together block 573 candidates. The results and the script from before
 are in =results.tsv.before-package-rules= and
-=count-blocked-packages.py.before-package-rules=; the table below is
-this count.
+=count-blocked-packages.py.before-package-rules=.
+
+Counted again after [[#problem-skeleton-boot-files][boot files from the skeleton]] and [[#problem-backpack][Backpack]] were
+fixed, for which the harness built again the 18 sample packages that
+failed on them. 14 pass: dear-imgui-raw and six dear-imgui packages
+built on it, simple-cairo, lzo, hstar, sak, moo-nad and two hasktorch
+signature packages. dear-imgui-impl-glfw, which plain cabal fails on, now
+counts among the packages that plain cabal builds. Of those 454, the
+backend builds 418. All problems together block 546 candidates. The
+results and the script from before are in
+=results.tsv.before-boot-files-and-backpack= and
+=count-blocked-packages.py.before-boot-files-and-backpack=; the table
+below is this count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -223,23 +235,22 @@ not, out of 15,418; the sample packages that fail on it and that plain
 cabal builds; and the sample packages that fail on it where plain cabal
 fails too, for another reason.
 
-| Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                              |
-|--------------------+----------------------------+-------------------------------+-------------------------------------------------+-------------------------------------------------------|
-|                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more             |
-|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                  | gtk, gnutls, cef3-raw                                 |
-|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                         |
-|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk3, sdl2-image, mpv-bindgen-sys and 11 more         |
-|                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays             |
-|                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                   |
-|                 24 |                          8 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                    | dear-imgui-raw, simple-cairo                          |
-|                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                          |
-|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython           |
-|                 13 |                          7 |                             1 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz, digest-sig, hasktorch-signatures-types, moo-nad |
-|                  6 |                          2 |                             1 | [[#problem-include-root][Headers relative to an include root]]             | evdev, FreeTypeGL, sindre                             |
-|                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                               |
-|                  1 |                          1 |                             0 | [[#problem-splice-module-source][A splice that reads another module's source]]     | haskell-debugger                                      |
-|                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                    | erebos-tester                                         |
-|                  1 |                          1 |                             0 | Not examined                                    | ymonad                                                |
+| Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
+|--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
+|                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more                  |
+|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                  | gtk, gnutls, cef3-raw                                      |
+|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
+|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk3, sdl2-image, mpv-bindgen-sys and 11 more              |
+|                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
+|                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                        |
+|                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                               |
+|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython                |
+|                  8 |                          3 |                             2 | [[#problem-include-root][Headers relative to an include root]]             | evdev, FreeTypeGL, sindre, dear-imgui-impl-glut and 1 more |
+|                  3 |                          1 |                             0 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz                                                       |
+|                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                                    |
+|                  1 |                          1 |                             0 | [[#problem-splice-module-source][A splice that reads another module's source]]     | haskell-debugger                                           |
+|                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                    | erebos-tester                                              |
+|                  1 |                          1 |                             0 | Not examined                                    | ymonad                                                     |
 
 - The fixes of [[#problem-main-module-path][the main module named with ./]], which blocked 63
   candidates, and of the pragma scan, which blocked 201, took two
@@ -293,10 +304,15 @@ fails too, for another reason.
   lacks, sindre on =ft2build.h= ([[#problem-include-root][headers relative to an include root]],
   where FreeTypeGL is now too), and aosd in glib; plain cabal fails on
   all three.
+- After boot files and Backpack, dear-imgui-impl-glut and
+  dear-imgui-impl-sdl2 compile their C++ sources and fail on headers
+  that their pkg-config modules' headers include ([[#problem-include-root][headers relative to an
+  include root]]). raaz still fails ([[#problem-backpack][Backpack]]). hasktorch-signatures misses
+  a library in the harness.
 - Together the problems block 1,514 candidates; 1,422 after the
   library-name map, 1,242 after the argument length fix, 716 after the
-  include directories fix, 573 after the per-package rules; a candidate
-  that two
+  include directories fix, 573 after the per-package rules, 546 after
+  boot files and Backpack; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -459,6 +475,15 @@ pkg-config module, only the Haskell package freetype2, which bundles
 FreeType without installing its headers. Mitigation for both: give a
 library map package's include directories from its =.pc= files'
 =Cflags= too.
+
+dear-imgui-impl-glut 1.0.0 and dear-imgui-impl-sdl2 1.0.0, found after
+the boot file fix, fail in their C++ sources' compile derivations on
+headers that a pkg-config module's header includes without the =.pc=
+file naming them: freeglut's =freeglut_std.h= includes =GL/gl.h=, and
+SDL2's =SDL_syswm.h= includes =X11/Xlib.h=. Plain cabal builds
+dear-imgui-impl-glut, since =plainCabalShell= has every dev output's
+=include= on the compiler's path. The first mitigation above covers
+these.
 
 *** Programs that the sandbox doesn't have
 :PROPERTIES:
@@ -858,6 +883,12 @@ file changes rarely, but then an edit to one configures the unit
 again); or have the unit plan, which has the real source, copy the real
 boot files over the empty copies in =dist/build=.
 
+Fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::61054288d76be6fa661beead7a415756aabe8a94][6105428]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::61054288d76be6fa661beead7a415756aabe8a94][review]]) with the first: the skeleton keeps boot
+files' contents ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][isEmptiedSourceFile]]), so Cabal's copy has them. The
+second would re-implement Cabal's copying in the unit plan. Test:
+[[file:test/preprocessed-boot-file.sh][preprocessed-boot-file.sh]], a library whose =.hsc= module has a boot
+file, in an import cycle.
+
 *** Stub headers of foreign exports aren't kept
 :PROPERTIES:
 :CUSTOM_ID: problem-stub-headers
@@ -1131,6 +1162,21 @@ Setup.hs are (=perModuleBuildType= returns nothing for them); or teach the
 unit plan about signatures: Cabal's flags for an indefinite unit, a
 typecheck-only compile derivation per signature and module, and the
 signatures' interfaces in the install.
+
+Fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::afa4db08167206cc929fae1d65546f0d1301b2f4][afa4db0]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::afa4db08167206cc929fae1d65546f0d1301b2f4][review]]) with the first: a unit with signatures
+to fill (=elabLinkedInstantiatedWith=) and an instantiation
+(=elabInstantiatedWith=) are built whole ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::134][perModuleBuildType]]). Test:
+[[file:test/backpack.sh][backpack.sh]]: a library uses a signature-only library, and an
+executable fills the hole with a third library's module. raaz 0.3.12
+still fails, in the
+compile derivation of its executable's =Command.Rand=, which imports
+=Raaz.Random.Internal= from the instantiated sublibrary =random-api=:
+"requested module raaz-0.3.12-l-random-api-...:Internal differs from name
+found in the interface file
+raaz-0.3.12-l-random-api-...[Entropy=<Entropy>,Implementation=<Implementation>]:Internal".
+GHC finds the indefinite unit's interface where it expects the
+instantiated unit's. Not examined further; building units that depend
+on an instantiation whole might be enough.
 
 *** Bugs found by reading the code
 :PROPERTIES:
