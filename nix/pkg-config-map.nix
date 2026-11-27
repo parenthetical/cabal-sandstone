@@ -14,25 +14,7 @@
 
 let
   inherit (pkgs) lib;
-
-  derivingPath = output:
-    "${builtins.unsafeDiscardOutputDependency output.drvPath}^${output.outputName or "out"}";
-
-  # nixpkgs refuses to evaluate some packages here, such as those for
-  # another platform, and a few of the map's entries aren't packages.
-  evaluates = package: lib.isDerivation package && (builtins.tryEval package.drvPath).success;
-
-  # stdenv gives a build the packages that its inputs propagate, so a .pc
-  # file's Requires can name a module that only those have.
-  withPropagated = packages: map (entry: entry.package) (builtins.genericClosure {
-    startSet = map closureEntry packages;
-    operator = entry:
-      map closureEntry (lib.filter evaluates (lib.flatten (entry.package.propagatedBuildInputs or [])));
-  });
-  closureEntry = package: {
-    key = builtins.unsafeDiscardStringContext (derivingPath (lib.getDev package));
-    inherit package;
-  };
+  inherit (import ./package-outputs.nix { inherit lib; }) derivingPath evaluates withPropagated;
 
   moduleEntry = packages: {
     derivingPaths = lib.unique (map (package: derivingPath (lib.getDev package)) (withPropagated packages));
