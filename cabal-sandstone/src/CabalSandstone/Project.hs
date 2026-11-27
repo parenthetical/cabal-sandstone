@@ -9,6 +9,7 @@
 -- because that program can do anything when it builds.
 module CabalSandstone.Project
   ( projectBuilder
+  , extraLibraryNamesOf
   , packageSourceLines
   , unitText
   ) where
@@ -155,7 +156,7 @@ projectBuilder = do
       else Just <$> ((,) <$> either fail pure (parseStorePath (T.pack pkgConfigMapPath)) <*> readPkgConfigMap pkgConfigMapPath)
   -- Empty without a map.
   libraryMapPath <- getEnv "libraryMap"
-  libraryMap <- if null libraryMapPath then pure Nothing else Just <$> readLibraryMap libraryMapPath
+  maybeLibraryMap <- if null libraryMapPath then pure Nothing else Just <$> readLibraryMap libraryMapPath
   tools <- toolsFromEnvironment id
   builders <- buildersOfBuilder ProjectBuilder
   scratchDirectory <- getEnv "NIX_BUILD_TOP"
@@ -291,9 +292,9 @@ projectBuilder = do
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 
-      libraryOutputsOfUnit unit = case libraryMap of
+      libraryOutputsOfUnit unit = case maybeLibraryMap of
         Nothing -> LibraryOutputs [] []
-        Just libraryMap' -> libraryOutputsOf libraryMap' (extraLibraryNamesOf unit)
+        Just libraryMap -> libraryOutputsOf libraryMap (extraLibraryNamesOf unit)
 
       unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
       unitDerivation unitId = do

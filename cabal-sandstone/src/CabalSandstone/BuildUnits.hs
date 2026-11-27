@@ -13,7 +13,7 @@ import Control.Concurrent.Async (forConcurrently_)
 import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
 import Control.Exception (IOException, bracket_, try)
 import Control.Monad (forM, forM_, mfilter, unless)
-import Data.Foldable (traverse_)
+import Data.Foldable (for_, traverse_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import Data.List qualified as List
@@ -42,8 +42,9 @@ import Sandstone.WriteDerivation (StoreOperations (..))
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
 import CabalSandstone.CompilerDescription (requireSupportedCompiler)
 import CabalSandstone.Derivations
+import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), libraryOutputsOf, readLibraryMap)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
-import CabalSandstone.Project (packageSourceLines, unitText)
+import CabalSandstone.Project (extraLibraryNamesOf, packageSourceLines, unitText)
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 
@@ -70,9 +71,9 @@ pkgConfigModulesCommand =
   builtPkgConfigMap >>= traverse_ (\(mapFile, PkgConfigMap{pkgConfigModules}) ->
     putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules])
 
--- | Print the PATH entry for pkg-config and the PKG_CONFIG_PATH with
--- which cabal configures a unit on the host. Links in the given
--- directory keep them alive.
+-- | Print the PATH entry for pkg-config, the PKG_CONFIG_PATH and the
+-- directories of the unit's extra-libraries with which cabal configures a
+-- unit on the host. Links in the given directory keep them alive.
 unitEnvironmentCommand :: FilePath -> String -> FilePath -> IO ()
 unitEnvironmentCommand planFile unitIdText environmentDirectory = do
   ProjectPlan{installPlan} <- readProjectPlan planFile
@@ -104,6 +105,26 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
       [ "path " <> pkgConfig </> "bin"
       , "env PKG_CONFIG_PATH=" <> List.intercalate ":" pkgConfigDirectories
       ]
+
+  maybeLibraryMap <- builtLibraryMap
+  for_ maybeLibraryMap $ \libraryMap -> do
+    let LibraryOutputs{includeOutputs, libraryOutputs} = libraryOutputsOf libraryMap (extraLibraryNamesOf unit)
+        outputs = List.nub (includeOutputs <> libraryOutputs)
+    createDirectoryIfMissing True environmentDirectory
+    builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->
+      (,) output <$> buildLinked (environmentDirectory </> "library-output-" <> show index) output
+    putStr $ unlines $
+      ["extra-include-dir " <> path </> "include" | (output, path) <- builtOutputs, output `elem` includeOutputs]
+        <> ["extra-lib-dir " <> path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
+
+-- | The library-name map that CABAL_SANDSTONE_LIBRARY_MAP names, built.
+builtLibraryMap :: IO (Maybe LibraryMap)
+builtLibraryMap = do
+  libraryMap <-
+    traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
+      =<< lookupEnv "CABAL_SANDSTONE_LIBRARY_MAP"
+  for libraryMap $ \derivingPath ->
+    readLibraryMap =<< buildPrinted ["--no-link"] derivingPath
 
 -- | The pkg-config map that CABAL_SANDSTONE_PKG_CONFIG_MAP names, built.
 -- It is a deriving path; building it builds none of the libraries.
