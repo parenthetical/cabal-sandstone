@@ -37,7 +37,7 @@ import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
-  ( BuildInfo (extraLibs, otherModules)
+  ( BuildInfo (extraLibs, includeDirs, installIncludes, otherModules)
   , BuildType (Configure, Simple)
   , Library (exposedModules, libBuildInfo)
   , enabledBuildInfos
@@ -57,10 +57,10 @@ import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), confi
 import Distribution.Backpack (OpenModule (..), abstractUnitId)
 import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
 import Distribution.Types.UnitId (UnitId, mkUnitId, newSimpleUnitId)
-import Distribution.Utils.Path (makeSymbolicPath)
+import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Version (Version)
 import System.Environment (getEnv, lookupEnv)
-import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
+import System.FilePath (dropTrailingPathSeparator, isAbsolute, makeRelative, normalise, (</>))
 import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
@@ -332,15 +332,18 @@ projectBuilder = do
                 unitName = unitText unitId
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
-                -- A library that is built whole has no module map, so the
-                -- unit can't tell which of the interfaces of that
-                -- library's own dependencies its modules read. The unit
-                -- waits for all of them to be installed.
+                -- Wait for a library to be installed when it's built whole,
+                -- so it has no module map, or when its installed
+                -- registration can have include directories. Also wait for
+                -- its own dependencies, since the unit can't tell which of
+                -- their interfaces an installed library's interfaces name.
                 librariesToWaitFor = List.nub
                   [ needed
-                  | wholeDependency <- libraryDependencies
-                  , maybe False isBuiltWhole (Map.lookup wholeDependency configuredUnits)
-                  , needed <- wholeDependency : dependencyClosure wholeDependency
+                  | awaited <- libraryDependencies
+                  , Just awaitedUnit <- [Map.lookup awaited configuredUnits]
+                  , isBuiltWhole awaitedUnit
+                      || getsIncludeDirectoriesWhenInstalled (libraryOutputsOfUnit awaitedUnit) awaitedUnit
+                  , needed <- awaited : dependencyClosure awaited
                   ]
                 dependencies =
                   [ DependencyUnit
@@ -601,6 +604,20 @@ reexportedModules unit =
 unitText :: UnitId -> Text
 unitText = storeNameify . T.pack . prettyShow
 
+-- | Whether a library's installed registration can have include
+-- directories that 'plannedRegistrationEntry' doesn't write, counting
+-- those that a configure script's @.buildinfo@ can add. A unit's hsc2hs,
+-- CPP and C compiler see those of all its dependencies, direct or not.
+getsIncludeDirectoriesWhenInstalled :: LibraryOutputs -> ElaboratedConfiguredPackage -> Bool
+getsIncludeDirectoriesWhenInstalled outputs unit =
+  not (null (installIncludes buildInfo))
+    || any (isAbsolute . getSymbolicPath) (includeDirs buildInfo)
+    || not (null (elabExtraIncludeDirs (withLibraryDirectories outputs unit)))
+    || not (null (elabPkgConfigDependencies unit))
+    || inLibraryBuildTypeOf unit == Just Configure
+  where
+    buildInfo = maybe mempty libBuildInfo (libraryOf unit)
+
 -- | A library's package database entry before it is built. Its
 -- interfaces are next to the database, in @interfaces@, where a compile
 -- derivation links the ones it reads.
@@ -612,9 +629,15 @@ plannedRegistrationEntry unit = registrationFields unit <> T.unlines
   , "import-dirs: ${pkgroot}/interfaces"
   ]
   where
-    (exposed, hidden) = case lookupComponent (elabPkgDescription unit) (CLibName (libraryNameOf unit)) of
-      Just (CLib library) -> (exposedModules library, otherModules (libBuildInfo library))
-      _ -> ([], [])
+    (exposed, hidden) = case libraryOf unit of
+      Just library -> (exposedModules library, otherModules (libBuildInfo library))
+      Nothing -> ([], [])
+
+-- | The library that a library unit builds.
+libraryOf :: ElaboratedConfiguredPackage -> Maybe Library
+libraryOf unit = case lookupComponent (elabPkgDescription unit) (CLibName (libraryNameOf unit)) of
+  Just (CLib library) -> Just library
+  _ -> Nothing
 
 -- | The fields of a library unit's package database entry that the
 -- plan states, apart from its modules.

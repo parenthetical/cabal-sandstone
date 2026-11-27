@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          configured-provider
+version:       0.1
+build-type:    Configure
+extra-source-files: configure include/configured-provider.h
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  ConfiguredProvider
+  build-depends:    base
+  default-language: Haskell2010

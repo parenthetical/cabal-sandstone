@@ -1,0 +1,5 @@
+#!/bin/sh
+# Names the header that dependents include only in the .buildinfo, as a
+# configure script that looks for a system library does. Cabal reads
+# configured-provider.buildinfo from the directory it runs this in.
+printf 'include-dirs: include\ninstall-includes: configured-provider.h\n' > configured-provider.buildinfo
