@@ -187,11 +187,18 @@ them, unless another project's links still point at them.
 - A C library that a package names in `extra-libraries` comes from a
   second map, of library names to Nix packages
   ([nix/library-map.nix](nix/library-map.nix)), which has the names of
-  haskell.nix's `lib/system-nixpkgs-map.nix`. A unit gets the `include`
+  haskell.nix's `lib/system-nixpkgs-map.nix`. The same file has the
+  `libs` of haskell.nix's per-package rules
+  (`modules/configuration-nix.nix`), for packages whose cabal file
+  doesn't name everything they need, such as X11's Xinerama or
+  postgresql-libpq-configure's `pg_config`. A unit gets the `include`
   and `lib` directories of its own libraries as `--extra-include-dirs`
   and `--extra-lib-dirs`, and Cabal records them in a library's
-  registration, so the units that depend on it link against them too. A
-  name that the map doesn't have adds nothing.
+  registration, so the units that depend on it link against them too.
+  Cabal doesn't pass those flags to a configure script, so the unit's
+  configure and install derivations also put the libraries' `bin`,
+  `include` and `lib` directories on `PATH`, `C_INCLUDE_PATH` and
+  `LIBRARY_PATH`. A name that the map doesn't have adds nothing.
 - With the NixOS module, `programs.cabal-sandstone.pkgConfigAdditions` and
   `libraryAdditions` add entries to the two maps or replace them, by name:
 

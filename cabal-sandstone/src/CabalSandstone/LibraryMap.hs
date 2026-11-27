@@ -1,15 +1,17 @@
 -- | The library-name map: the names that units list in
 -- @extra-libraries@, each with the outputs whose @include@ and @lib@
--- directories a unit with the name gets. A Nix expression writes it
--- (nix/library-map.nix), so the tool doesn't know the package set.
+-- directories a unit with the name gets, and haskell.nix's per-package
+-- rules, which give a component of a package outputs that its cabal file
+-- doesn't name. A Nix expression writes it (nix/library-map.nix), so the
+-- tool doesn't know the package set.
 module CabalSandstone.LibraryMap
   ( LibraryMap
   , LibraryOutputs (..)
   , readLibraryMap
-  , libraryOutputsOf
+  , componentLibraryOutputs
   ) where
 
-import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, withObject, (.:))
+import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeFileStrict, withObject, (.:))
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -23,7 +25,28 @@ data LibraryOutputs = LibraryOutputs
   , libraryOutputs :: [SingleDerivedPath]
   }
 
-newtype LibraryMap = LibraryMap (Map Text LibraryOutputs)
+instance Semigroup LibraryOutputs where
+  first <> second = LibraryOutputs
+    { includeOutputs = List.nub (includeOutputs first <> includeOutputs second)
+    , libraryOutputs = List.nub (libraryOutputs first <> libraryOutputs second)
+    }
+
+instance Monoid LibraryOutputs where
+  mempty = LibraryOutputs [] []
+
+data ComponentRule = ComponentRule
+  { ruleOutputs :: LibraryOutputs
+  , replacesExtraLibraries :: Bool
+  -- ^ From haskell.nix's mkForce: the component gets the rule's outputs
+  -- instead of those of its @extra-libraries@.
+  }
+
+data LibraryMap = LibraryMap
+  { librariesByName :: Map Text LibraryOutputs
+  , rulesByPackage :: Map Text (Map Text ComponentRule)
+  -- ^ By package name, then by component name as Cabal prints it, such as
+  -- @lib@ or @exe:NAME@.
+  }
 
 instance FromJSON LibraryOutputs where
   parseJSON = withObject "library outputs" $ \object ->
@@ -31,20 +54,40 @@ instance FromJSON LibraryOutputs where
     where
       derivingPaths = traverse (either fail pure . parseDerivingPath)
 
+instance FromJSON ComponentRule where
+  parseJSON = withObject "component rule" $ \object ->
+    ComponentRule <$> parseJSON (Object object) <*> object .: "replacesExtraLibraries"
+
 instance FromJSON LibraryMap where
-  parseJSON = withObject "library-name map" $ \object -> LibraryMap <$> object .: "libraries"
+  parseJSON = withObject "library-name map" $ \object ->
+    LibraryMap <$> object .: "libraries" <*> object .: "packages"
 
 readLibraryMap :: FilePath -> IO LibraryMap
 readLibraryMap path =
   eitherDecodeFileStrict path >>= either (\problem -> fail $ "cannot read the library-name map " <> path <> ": " <> problem) pure
 
--- | The outputs of the given library names. A name that the map doesn't
--- have adds nothing, so the unit's configure reports the library missing
--- unless the toolchain or a system dependency has it.
-libraryOutputsOf :: LibraryMap -> [Text] -> LibraryOutputs
-libraryOutputsOf (LibraryMap libraries) names = LibraryOutputs
-  { includeOutputs = List.nub (concatMap includeOutputs mappedOutputs)
-  , libraryOutputs = List.nub (concatMap libraryOutputs mappedOutputs)
-  }
+-- | The outputs that a unit's components get: those of their rules, and
+-- those of its @extra-libraries@ names unless a rule replaces them. A
+-- name that the map doesn't have adds nothing, so the unit's configure
+-- reports the library missing unless the toolchain or a system dependency
+-- has it.
+componentLibraryOutputs
+  :: LibraryMap
+  -> Text
+  -> [Text]
+  -- ^ The names of the components that the unit builds.
+  -> [Text]
+  -- ^ The names in their @extra-libraries@.
+  -> LibraryOutputs
+componentLibraryOutputs LibraryMap{librariesByName, rulesByPackage} packageName componentNames libraryNames =
+  namedOutputs <> foldMap ruleOutputs rules
   where
-    mappedOutputs = [outputs | name <- names, Just outputs <- [Map.lookup name libraries]]
+    rules =
+      [ rule
+      | Just componentRules <- [Map.lookup packageName rulesByPackage]
+      , componentName <- componentNames
+      , Just rule <- [Map.lookup componentName componentRules]
+      ]
+    namedOutputs
+      | any replacesExtraLibraries rules = mempty
+      | otherwise = mconcat [outputs | name <- libraryNames, Just outputs <- [Map.lookup name librariesByName]]

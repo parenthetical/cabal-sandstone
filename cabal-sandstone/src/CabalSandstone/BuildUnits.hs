@@ -42,9 +42,9 @@ import Sandstone.WriteDerivation (StoreOperations (..))
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
 import CabalSandstone.CompilerDescription (requireSupportedCompiler)
 import CabalSandstone.Derivations
-import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), libraryOutputsOf, readLibraryMap)
+import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
-import CabalSandstone.Project (extraLibraryNamesOf, packageSourceLines, unitText)
+import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
 import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
 
@@ -108,7 +108,7 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
 
   maybeLibraryMap <- builtLibraryMap
   for_ maybeLibraryMap $ \libraryMap -> do
-    let LibraryOutputs{includeOutputs, libraryOutputs} = libraryOutputsOf libraryMap (extraLibraryNamesOf unit)
+    let LibraryOutputs{includeOutputs, libraryOutputs} = libraryOutputsFor libraryMap unit
         outputs = List.nub (includeOutputs <> libraryOutputs)
     createDirectoryIfMissing True environmentDirectory
     builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->

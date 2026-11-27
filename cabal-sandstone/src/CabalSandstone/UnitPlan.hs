@@ -346,12 +346,14 @@ unitPlanBuilder = do
       programInputs = buildTools <> systemDependencies
 
   -- Cabal runs preprocessors, and ghc runs the programs that a module
-  -- names with -pgmF.
+  -- names with -pgmF. Like the configure derivation, they find the library
+  -- outputs on the search paths too.
+  let searchPathDependencies = systemDependencies <> libraryOutputs
   useProgramsAndSystemDependencies
     [renderStorePath (coreutils tools) <> "/bin"]
     (map renderStorePath buildTools)
     (map renderStorePath pkgConfigDirectoryLists)
-    (map renderStorePath systemDependencies)
+    (map renderStorePath searchPathDependencies)
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
   -- The configured build directory has the generated modules and headers
@@ -601,7 +603,7 @@ unitPlanBuilder = do
             , installSetupDependencies = SetupDependencies [] []
             , installBuildTools = map renderStorePath buildTools
             , installPkgConfigDirectoryLists = map renderStorePath pkgConfigDirectoryLists
-            , installSystemDependencies = map renderStorePath systemDependencies
+            , installSystemDependencies = map renderStorePath searchPathDependencies
             , installIsRegistered = isLibrary
             , installName = installName
             }

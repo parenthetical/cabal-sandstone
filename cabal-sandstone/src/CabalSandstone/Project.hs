@@ -9,7 +9,7 @@
 -- because that program can do anything when it builds.
 module CabalSandstone.Project
   ( projectBuilder
-  , extraLibraryNamesOf
+  , libraryOutputsFor
   , packageSourceLines
   , unitText
   ) where
@@ -41,9 +41,10 @@ import Distribution.PackageDescription
   , BuildType (Configure, Simple)
   , Library (exposedModules, libBuildInfo)
   , enabledBuildInfos
+  , enabledComponents
   , lookupComponent
   )
-import Distribution.Types.Component (Component (CLib), componentBuildInfo)
+import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -292,9 +293,7 @@ projectBuilder = do
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 
-      libraryOutputsOfUnit unit = case maybeLibraryMap of
-        Nothing -> LibraryOutputs [] []
-        Just libraryMap -> libraryOutputsOf libraryMap (extraLibraryNamesOf unit)
+      libraryOutputsOfUnit unit = foldMap (`libraryOutputsFor` unit) maybeLibraryMap
 
       unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
       unitDerivation unitId = do
@@ -329,6 +328,10 @@ projectBuilder = do
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
             let unitLibraryOutputs = libraryOutputsOfUnit unit
                 libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
+                -- A configure script doesn't see Cabal's extra include and lib
+                -- directories, so the library outputs also go on the search
+                -- paths, as stdenv puts a build's inputs there.
+                searchPathDependencies = map renderStorePath systemDependencies <> map rendered libraryOutputInputs
                 unitName = unitText unitId
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
@@ -394,7 +397,7 @@ projectBuilder = do
                               }
                           , installBuildTools = map rendered buildTools
                           , installPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
-                          , installSystemDependencies = map renderStorePath systemDependencies
+                          , installSystemDependencies = searchPathDependencies
                           , installIsRegistered = isLibrary
                           , installName = unitName
                           }
@@ -446,7 +449,7 @@ projectBuilder = do
                           , configureDependencyDatabases = [(name, database) | (name, (_, database)) <- dependencyDatabases]
                           , configureBuildTools = map rendered buildTools
                           , configurePkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
-                          , configureSystemDependencies = map renderStorePath systemDependencies
+                          , configureSystemDependencies = searchPathDependencies
                           , configureBuildType = buildType
                           }
                       )
@@ -578,6 +581,15 @@ configureArguments compatibility plan shared unit =
           }
       }
 
+-- | The outputs of the C libraries that the unit's components get from
+-- their @extra-libraries@ and from per-package rules.
+libraryOutputsFor :: LibraryMap -> ElaboratedConfiguredPackage -> LibraryOutputs
+libraryOutputsFor libraryMap unit =
+  componentLibraryOutputs libraryMap
+    (T.pack (prettyShow (packageName unit)))
+    (map (T.pack . prettyShow) (componentNamesOf unit))
+    (extraLibraryNamesOf unit)
+
 -- | The @extra-libraries@ of the components that the unit builds.
 extraLibraryNamesOf :: ElaboratedConfiguredPackage -> [Text]
 extraLibraryNamesOf unit = List.nub $ concatMap extraLibs $ case elabPkgOrComp unit of
@@ -585,6 +597,11 @@ extraLibraryNamesOf unit = List.nub $ concatMap extraLibs $ case elabPkgOrComp u
     Just name | Just component' <- lookupComponent (elabPkgDescription unit) name -> [componentBuildInfo component']
     _ -> []
   ElabPackage _ -> enabledBuildInfos (elabPkgDescription unit) (elabEnabledSpec unit)
+
+componentNamesOf :: ElaboratedConfiguredPackage -> [ComponentName]
+componentNamesOf unit = case elabPkgOrComp unit of
+  ElabComponent component -> maybe [] pure (compComponentName component)
+  ElabPackage _ -> map componentName (enabledComponents (elabPkgDescription unit) (elabEnabledSpec unit))
 
 -- | Like haskell.nix's builder, so Cabal passes the directories to the
 -- compiler and records them in the library's registration, from which
