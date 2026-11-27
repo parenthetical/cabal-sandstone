@@ -1,10 +1,10 @@
 #!/usr/bin/env bash
 # Builds an executable with pkgconfig-depends on gobject-2.0 that calls a
 # GObject function through its header. gobject-2.0.pc requires glib-2.0,
-# which the test map has as an addition, and libffi privately;
-# glib-2.0.pc privately requires libpcre2-8 and sysprof-capture-4. The
-# package's other executable has no pkgconfig-depends and doesn't get the
-# resolvers.
+# and libffi privately, which gobject-2.0's own outputs have;
+# glib-2.0.pc privately requires libpcre2-8 and sysprof-capture-4, which
+# come from their own resolvers. The package's other executable has no
+# pkgconfig-depends and doesn't get the resolvers.
 #
 # Usage: test/test-store.sh test/pkg-config-requires.sh
 set -euo pipefail
@@ -47,7 +47,7 @@ echo "ok: only the unit with pkgconfig-depends has the resolver as input"
 # A map with one more module gives the units new resolvers, but their
 # outputs stay the same, so nothing is configured, compiled or linked
 # again.
-changed_map=$(nix-instantiate "$repository/test/pkg-config-map-with-libpng.nix" --store daemon)
+changed_map=$(nix-instantiate "$repository/test/pkg-config-map-with-addition.nix" --store daemon)
 TEST_PKG_CONFIG_MAP=$changed_map build_logged "$scratch/project" "$scratch/changed-map.log"
 # An earlier run of the test can have built the new resolver already, so
 # the check compares the derivations instead of looking for a build.

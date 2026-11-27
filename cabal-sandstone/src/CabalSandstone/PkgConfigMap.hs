@@ -1,13 +1,16 @@
 -- | The pkg-config map: the pkg-config modules that units can depend
--- on, each with the deriving path of the output that has its @.pc@
--- file, and the @pkg-config@ program. A Nix expression writes it, so
--- the tool doesn't know the package set.
+-- on, each with the deriving paths of the outputs that a build with the
+-- module gets, one of which has its @.pc@ file, and the @pkg-config@
+-- program. A Nix expression writes it, so the tool doesn't know the
+-- package set.
 --
 -- A @.pc@ file names the modules that it requires, not their store
--- paths. A resolver derivation per module builds the module's output,
--- reads its @.pc@ file and writes the resolvers of the required modules.
+-- paths. A resolver derivation per module builds the module's outputs,
+-- reads its @.pc@ file and those of the required modules that the
+-- outputs have, and writes the resolvers of the other required modules.
 -- Its output is a derivation whose output lists the pkg-config
--- directories of the module and of everything that it requires.
+-- directories of the module's outputs and of everything that it
+-- requires.
 module CabalSandstone.PkgConfigMap
   ( PkgConfigMap (..)
   , PkgConfigModule (..)
@@ -23,12 +26,13 @@ import Data.Aeson (FromJSON (..), eitherDecodeFileStrict, withObject, withText, 
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
-import Data.Maybe (fromMaybe)
+import Data.Maybe (fromMaybe, listToMaybe)
+import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Data.Vector qualified as V
-import System.Directory (doesFileExist)
+import System.Directory (doesDirectoryExist, doesFileExist)
 import System.Environment (getEnv)
 import System.FilePath ((</>))
 import System.Nix.Derivation
@@ -44,10 +48,10 @@ import CabalSandstone.Derivations
 import CabalSandstone.Tools
 
 data PkgConfigModule = PkgConfigModule
-  { moduleOutput :: SingleDerivedPath
+  { moduleOutputs :: [SingleDerivedPath]
   , pcFileDirectory :: Maybe Text
-  -- ^ The directory of the module's @.pc@ file in the output, when it
-  -- isn't @lib/pkgconfig@ or @share/pkgconfig@.
+  -- ^ The directory of the @.pc@ files in the outputs, when it isn't
+  -- @lib/pkgconfig@ or @share/pkgconfig@.
   }
 
 data PkgConfigMap = PkgConfigMap
@@ -62,8 +66,8 @@ instance FromJSON DerivingPathText where
 
 instance FromJSON PkgConfigModule where
   parseJSON = withObject "pkg-config module" $ \object -> do
-    DerivingPathText output <- object .: "derivingPath"
-    PkgConfigModule output <$> object .:? "subpath"
+    outputs <- object .: "derivingPaths"
+    PkgConfigModule [output | DerivingPathText output <- outputs] <$> object .:? "subpath"
 
 instance FromJSON PkgConfigMap where
   parseJSON = withObject "pkg-config map" $ \object -> do
@@ -79,10 +83,10 @@ readPkgConfigMap path =
 pkgConfigResolver :: Builders -> Tools -> StorePath -> Text -> PkgConfigModule -> Derivation
 pkgConfigResolver builders tools mapFile moduleName module' =
   builderDerivation builders tools (resolverName moduleName <> ".drv") (DerivationOutput []) PkgConfigModuleBuilder
-    [opaque mapFile, moduleOutput module']
+    (opaque mapFile : moduleOutputs module')
     [ ("pkgConfigMap", renderStorePath mapFile)
     , ("module", moduleName)
-    , ("moduleOutput", rendered (moduleOutput module'))
+    , ("moduleOutputs", T.unwords (map rendered (moduleOutputs module')))
     , ("pcFileDirectory", fromMaybe "" (pcFileDirectory module'))
     ]
 
@@ -100,25 +104,40 @@ pkgConfigModuleBuilder = do
   mapFile <- either fail pure (parseStorePath (T.pack mapPath))
   PkgConfigMap{pkgConfigModules} <- readPkgConfigMap mapPath
   moduleName <- T.pack <$> getEnv "module"
-  output <- getEnv "moduleOutput"
+  outputs <- words <$> getEnv "moduleOutputs"
   statedDirectory <- getEnv "pcFileDirectory"
   tools <- toolsFromEnvironment id
   builders <- buildersOfBuilder PkgConfigModuleBuilder
 
-  let pcFileName = T.unpack moduleName <> ".pc"
-      candidateDirectories
-        | null statedDirectory = [output </> "lib/pkgconfig", output </> "share/pkgconfig"]
-        | otherwise = [output </> statedDirectory]
-  directory <- filterM (\candidate -> doesFileExist (candidate </> pcFileName)) candidateDirectories >>= \case
-    found : _ -> pure found
-    [] -> fail $ "the output of the pkg-config module " <> T.unpack moduleName <> " doesn't have " <> pcFileName
-      <> " in " <> List.intercalate " or " candidateDirectories
-  required <- requiredModules <$> T.readFile (directory </> pcFileName)
-  requiredResolvers <- forM required $ \requiredName -> case Map.lookup requiredName pkgConfigModules of
-    Just requiredModule -> pure (pkgConfigResolver builders tools mapFile requiredName requiredModule)
-    Nothing -> fail $ "the pkg-config module " <> T.unpack moduleName <> " requires " <> T.unpack requiredName
-      <> ", which the pkg-config map doesn't have"
-  outputObject <- either fail pure (storeObjectOf (T.pack output))
+  let candidateDirectories
+        | null statedDirectory = concatMap (\output -> [output </> "lib/pkgconfig", output </> "share/pkgconfig"]) outputs
+        | otherwise = map (</> statedDirectory) outputs
+  directories <- filterM doesDirectoryExist candidateDirectories
+  let pcFileOf name = do
+        let pcFileName = T.unpack name <> ".pc"
+        fmap (</> pcFileName) . listToMaybe
+          <$> filterM (\directory -> doesFileExist (directory </> pcFileName)) directories
+  pcFileOf moduleName >>= \case
+    Nothing -> fail $ "the outputs of the pkg-config module " <> T.unpack moduleName <> " don't have "
+      <> T.unpack moduleName <> ".pc in " <> List.intercalate " or " candidateDirectories
+    Just _ -> pure ()
+  -- A required module that the outputs have adds its own requirements;
+  -- one that they don't have gets its map entry's resolver.
+  let resolversOf _ [] = pure []
+      resolversOf visited (name : pending)
+        | name `Set.member` visited = resolversOf visited pending
+        | otherwise = pcFileOf name >>= \case
+            Just pcFile -> do
+              required <- requiredModules <$> T.readFile pcFile
+              resolversOf (Set.insert name visited) (pending <> required)
+            Nothing -> case Map.lookup name pkgConfigModules of
+              Just requiredModule ->
+                (pkgConfigResolver builders tools mapFile name requiredModule :)
+                  <$> resolversOf (Set.insert name visited) pending
+              Nothing -> fail $ "the pkg-config module " <> T.unpack moduleName <> " requires " <> T.unpack name
+                <> ", which neither its outputs nor the pkg-config map have"
+  requiredResolvers <- resolversOf Set.empty [moduleName]
+  outputObjects <- traverse (either fail pure . storeObjectOf . T.pack) outputs
 
   socketPath <- builderSocketPath
   result <- runBuilderRpc socketPath $ do
@@ -130,17 +149,17 @@ pkgConfigModuleBuilder = do
       { name = bad (resolverName moduleName)
       , outputs = outputsFromList [out]
       , inputs = foldMap derivationInputsFromSingleDerivedPath $
-          [opaque (bash tools), opaque (coreutils tools), opaque outputObject] <> requiredDirectoryLists
+          [opaque (bash tools), opaque (coreutils tools)] <> map opaque outputObjects <> requiredDirectoryLists
       , platform = "x86_64-linux"
       , builder = renderStorePath (bash tools) <> "/bin/bash"
       , args = V.fromList
           [ "-c"
-          , "set -eu; { echo \"$directory\"; for list in $requiredDirectoryLists; do cat \"$list\"; done; } | sort -u > \"$out\""
+          , "set -eu; { for directory in $directories; do echo \"$directory\"; done; for list in $requiredDirectoryLists; do cat \"$list\"; done; } | sort -u > \"$out\""
           ]
       , env = Map.fromList
           [ ("out", renderPlaceholder (createPlaceholder out))
           , ("PATH", renderStorePath (coreutils tools) <> "/bin")
-          , ("directory", T.pack directory)
+          , ("directories", T.unwords (map T.pack directories))
           , ("requiredDirectoryLists", T.unwords (map rendered requiredDirectoryLists))
           , disallowSubstitutes
           ]

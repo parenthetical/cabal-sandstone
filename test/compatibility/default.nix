@@ -1,9 +1,13 @@
 # What test/compatibility/build-sample.sh runs.
-{ repository ? import ../.. {} }:
+#
+# pkgConfigModulesFile: the pkg-config modules that Hackage packages
+#   name, one per line, as choose-sample writes them. plainCabalShell
+#   gets the packages that haskell.nix's map has for them.
+{ repository ? import ../.. {}, pkgConfigModulesFile ? null }:
 
 let
   inherit (repository) pkgs haskellPackages;
-  libraries = import ./pkg-config-libraries.nix { inherit pkgs; };
+  inherit (pkgs) lib;
 in
 rec {
   # It reads the package index with the cabal fork's cabal-install, like
@@ -12,14 +16,17 @@ rec {
     inherit (haskellPackages.cabalFork) Cabal Cabal-syntax cabal-install cabal-install-solver;
   });
 
-  pkgConfigMap = import ../../nix/pkg-config-map.nix { inherit (libraries) pkgs packages additions; };
+  pkgConfigMap = repository.testPkgConfigMap;
 
   tool = repository.cabalSandstoneWith { ghc = repository.testGhc; inherit pkgConfigMap; };
 
   # Plain cabal runs on the host, and finds the same libraries through
   # pkg-config, or for extra-libraries through the C compiler's flags.
-  plainCabalShell = pkgs.mkShell {
-    packages = [ pkgs.pkg-config ];
-    buildInputs = libraries.libraries;
-  };
+  plainCabalShell =
+    assert lib.assertMsg (pkgConfigModulesFile != null) "plainCabalShell needs pkgConfigModulesFile";
+    pkgs.mkShell {
+      packages = [ pkgs.pkg-config ];
+      buildInputs = pkgConfigMap.packagesOf
+        (lib.filter (name: name != "") (lib.splitString "\n" (builtins.readFile pkgConfigModulesFile)));
+    };
 }

@@ -229,13 +229,11 @@ rec {
     sha256 = "17cgbbxq95566z4bkqkm1k0rf93f4k14k2apdj1xzlp2nkghkb4k";
   };
 
-  # The pkg-config modules of the test fixtures. glib's metadata doesn't
-  # list glib-2.0, which gobject-2.0 requires. The tests that change the
-  # map extend these arguments.
+  # haskell.nix's pkg-config map, for the tests and as the wrapper's
+  # default. The tests that change the map extend these arguments.
   testPkgConfigMapArguments = {
     inherit pkgs;
-    packages = with pkgs; [ zlib glib libffi pcre2 libsysprof-capture ];
-    additions = { "glib-2.0" = pkgs.glib; };
+    haskellNix = ./haskell.nix;
   };
   testPkgConfigMap = import ./nix/pkg-config-map.nix testPkgConfigMapArguments;
 

@@ -239,6 +239,7 @@ finish_package() {
       echo "$package: the backend failed ($backend_failure_kind), building with plain cabal" >&2
       if (cd "$project" && run_logged "$logs/plain.log" \
             nix-shell "$repository/test/compatibility" -A plainCabalShell \
+              --argstr pkgConfigModulesFile "$results/pkg-config-modules" \
               --run "$(printf '%q ' "$cabal" build all --builddir=dist-plain -w "$ghc")"); then
         outcome=backend-fails
       else
