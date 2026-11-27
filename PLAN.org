@@ -1047,7 +1047,9 @@ Where the first run over the whole sample stopped, 2026-11-27 00:40:
   the review of 2f01949 ([[#compatibility-tooling][the tooling]]); [[#signal-9-kills][the signal 9 kills]].
 - [[#haskell-nix-maps][System dependencies from haskell.nix]]: decided on 2026-11-27, for the
   system dependency problems. Its first step replaces the harness's map,
-  which blocks the GTK and GLib packages ([[#problem-harness][the harness's problems]]).
+  which blocks the GTK and GLib packages ([[#problem-harness][the harness's problems]]). John
+  is to check the choice against nixpkgs' Haskell set, which keeps its
+  own copy of the same knowledge.
 - After a fix: delete the affected packages' lines from =results.tsv=
   and run =build-sample.sh= again; it builds only packages without a
   line, and the store keeps everything else.
@@ -1876,6 +1878,26 @@ stubs can go, and other builders can use the same data:
   knowledge, in cabal2nix's library names as recorded in
   =hackage-packages.nix= and in its =configuration-nix.nix= (2,379
   lines). One data set that both use would lift the whole ecosystem.
+
+*For John to check.* The user doesn't feel placed to decide these alone:
+- *Whether haskell.nix is the right source.* nixpkgs' Haskell set keeps
+  an overlapping copy, maintained by other people: cabal2nix's
+  =libNixName= table (=src/Distribution/Nixpkgs/Haskell/FromCabal/Name.hs=
+  in cabal2nix 2.21.3, about 290 names of =extra-libraries= and
+  pkg-config modules, falling back to the nixpkgs attribute of the same
+  name), applied to all of Hackage in =hackage-packages.nix=, and
+  nixpkgs' =configuration-nix.nix=. Of the names the harness found
+  missing, cabal2nix maps =asound= (to =alsa-lib=), =curses=, =ncursesw=
+  and =panelw= (=ncurses=), =uuid= (=libossp_uuid=), =zmq= (=zeromq=), =jvm=
+  (=jdk=) and opencascade's =TK*=, which haskell.nix doesn't. The two
+  don't conflict, but a fix in one doesn't reach the other.
+- *Whether to work towards one data set that both use*, so that nobody
+  fixes the same name twice, and with whom.
+- *Where the rules we need live until haskell.nix merges them.* The
+  proposal: commits on a branch of our haskell.nix copy, in its own
+  format, so a pull request carries them unchanged; and a way for the
+  tool's users to add rules of their own in the same format, as
+  haskell.nix's project modules do.
 
 Costs: haskell.nix is Apache-2.0, and importing its files needs no
 attribution. Its maps support nixpkgs from 23.05 to unstable, so they
