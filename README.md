@@ -190,10 +190,12 @@ them, unless another project's links still point at them.
   second map, of library names to Nix packages
   ([nix/library-map.nix](nix/library-map.nix)), which has the names of
   haskell.nix's `lib/system-nixpkgs-map.nix`. The same file has the
-  `libs` of haskell.nix's per-package rules
+  `libs` and `build-tools` of haskell.nix's per-package rules
   (`modules/configuration-nix.nix`), for packages whose cabal file
-  doesn't name everything they need, such as X11's Xinerama or
-  postgresql-libpq-configure's `pg_config`. A unit gets the `include`
+  doesn't name everything they need, such as X11's Xinerama,
+  postgresql-libpq-configure's `pg_config` or gnutls's `c2hs`. A rule's
+  build tools go on the unit's `PATH` with its own; a Haskell build tool
+  comes from nixpkgs' `haskellPackages`. A unit gets the `include`
   and `lib` directories of its own libraries as `--extra-include-dirs`
   and `--extra-lib-dirs`, and Cabal records them in a library's
   registration, so the units that depend on it link against them too.

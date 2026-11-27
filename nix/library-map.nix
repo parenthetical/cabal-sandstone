@@ -4,11 +4,13 @@
 # writing it doesn't build them. Names without packages, such as m or
 # pthread, come with the toolchain.
 #
-# It also has the libs of haskell.nix's per-package rules
+# It also has the libs and build-tools of haskell.nix's per-package rules
 # (modules/configuration-nix.nix), by package and by component under
 # Cabal's name for it (lib, exe:NAME, ...). A rule with mkForce replaces
-# the libraries of the component's extra-libraries. Settings that aren't
-# read, such as patches, are listed under settingsNotRead.
+# the libraries of the component's extra-libraries. Haskell build tools,
+# which haskell.nix builds itself, come from nixpkgs' haskellPackages.
+# Settings that aren't read, such as patches, are listed under
+# settingsNotRead.
 #
 # haskellNix: haskell.nix's source.
 # additions: names to add or replace, each with a package or a list of
@@ -39,11 +41,26 @@ let
     in
       if packages != [] && evaluatingPackages == [] then null else libraryEntry evaluatingPackages;
 
-  # The rules need haskell.nix's module configuration only in settings
-  # that aren't read here.
+  # A rule names a Haskell build tool through haskell.nix's tool function
+  # or its plan's build packages. nixpkgs' haskellPackages stands in for
+  # both.
+  haskellTools = pkgs.buildPackages.haskellPackages;
+  needsModuleConfiguration = throw "configuration-nix.nix: this setting needs haskell.nix's module configuration";
+  # The rules read only these settings of haskell.nix's module
+  # configuration. A setting that isn't here fails the whole map, since
+  # Nix can't catch a missing attribute.
+  configuration = {
+    compiler = { nix-name = needsModuleConfiguration; version = needsModuleConfiguration; };
+    hsPkgs.buildPackages = haskellTools;
+  };
   packageRules = (import (haskellNix + "/modules/configuration-nix.nix") {
-    inherit pkgs lib;
-    config = throw "configuration-nix.nix: this setting needs haskell.nix's module configuration";
+    inherit lib;
+    pkgs = pkgs // {
+      buildPackages = pkgs.buildPackages // {
+        haskell-nix.tool = _compilerNixName: name: _arguments: haskellTools.${name};
+      };
+    };
+    config = configuration;
   }).packages;
 
   # Without haskell.nix's module system, mkIf and mkForce stay wrapped.
@@ -67,16 +84,46 @@ let
 
   # Null for libs under a false mkIf, libs that depend on the package's
   # version, and libs whose packages don't evaluate.
-  ruleEntryOf = libsSetting:
+  libsEntryOf = libsSetting:
     let
       libs = unwrapped libsSetting;
       entry = if libs == null || builtins.isFunction libs then null else entryOf libs;
     in
       if entry == null then null else entry // { replacesExtraLibraries = isForced libsSetting; };
 
+  evaluatesHere = value: let forced = builtins.tryEval (evaluates value); in forced.success && forced.value;
+
+  # The outputs with the programs, for PATH. Null for build-tools under a
+  # false mkIf, under mkForce, which takes away tools that the cabal file
+  # names, tools that depend on the package's version, and tools that
+  # don't evaluate.
+  programOutputsOf = toolsSetting:
+    let
+      tools = unwrapped toolsSetting;
+      toolList = lib.toList tools;
+      evaluatingTools = lib.filter evaluatesHere toolList;
+    in
+      if tools == null || isForced toolsSetting || lib.any builtins.isFunction toolList || evaluatingTools == []
+      then null
+      else map (tool: derivingPath (lib.getBin tool)) evaluatingTools;
+
+  # A component's entry, with the settings that it reads. Null when it
+  # reads none.
+  componentEntryOf = settings:
+    let
+      libsEntry = if settings ? libs then libsEntryOf settings.libs else null;
+      programOutputs = if settings ? build-tools then programOutputsOf settings.build-tools else null;
+      withoutLibraries = { includeOutputs = []; libraryOutputs = []; replacesExtraLibraries = false; };
+    in
+      if libsEntry == null && programOutputs == null then null
+      else (if libsEntry == null then withoutLibraries else libsEntry) // {
+        programOutputs = if programOutputs == null then [] else programOutputs;
+        readSettings = lib.optional (libsEntry != null) "libs" ++ lib.optional (programOutputs != null) "build-tools";
+      };
+
   ruleEntriesOf = rule:
     lib.filterAttrs (_: entry: entry != null)
-      (lib.mapAttrs (_: settings: if settings ? libs then ruleEntryOf settings.libs else null)
+      (lib.mapAttrs (_: componentEntryOf)
         (componentsOf (if isPlainAttrs rule then rule.components or {} else {})));
 
   # The paths of a rule's settings, down to values that are not plain
@@ -100,12 +147,14 @@ let
         (lib.last kindAndName)
       ];
   readPaths = lib.concatLists (lib.mapAttrsToList
-    (package: entries: map (component: [ package "components" ] ++ componentPathOf component ++ [ "libs" ]) (lib.attrNames entries))
+    (package: entries: lib.concatLists (lib.mapAttrsToList
+      (component: entry: map (setting: [ package "components" ] ++ componentPathOf component ++ [ setting ]) entry.readSettings)
+      entries))
     ruleEntries);
 in
 pkgs.writeText "library-map.json" (builtins.toJSON {
   libraries = lib.filterAttrs (_: entry: entry != null) (lib.mapAttrs (_: entryOf) (haskellNixMap // additions));
-  packages = ruleEntries;
+  packages = lib.mapAttrs (_: lib.mapAttrs (_: entry: removeAttrs entry [ "readSettings" ])) ruleEntries;
   settingsNotRead = map (lib.concatStringsSep ".")
     (lib.filter (path: !(lib.elem path readPaths))
       (lib.concatLists (lib.mapAttrsToList (package: settingPaths [ package ]) packageRules)));

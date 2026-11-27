@@ -369,7 +369,7 @@ projectBuilder = do
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = elabRequiresRegistration unit
-                buildTools = map installedUnit buildToolDerivations <> pkgConfigTools
+                buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 installedSetupPackages = map installedUnit setupDerivations
                 planArguments compatibility = map T.pack $
                   configureArguments compatibility installPlan sharedConfig (withLibraryDirectories unitLibraryOutputs unit)

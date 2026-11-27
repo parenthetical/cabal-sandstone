@@ -71,9 +71,10 @@ pkgConfigModulesCommand =
   builtPkgConfigMap >>= traverse_ (\(mapFile, PkgConfigMap{pkgConfigModules}) ->
     putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules])
 
--- | Print the PATH entry for pkg-config, the PKG_CONFIG_PATH and the
--- directories of the unit's extra-libraries with which cabal configures a
--- unit on the host. Links in the given directory keep them alive.
+-- | Print the PATH entries for pkg-config and the programs of the unit's
+-- rules, the PKG_CONFIG_PATH and the directories of the unit's
+-- extra-libraries with which cabal configures a unit on the host. Links in
+-- the given directory keep them alive.
 unitEnvironmentCommand :: FilePath -> String -> FilePath -> IO ()
 unitEnvironmentCommand planFile unitIdText environmentDirectory = do
   ProjectPlan{installPlan} <- readProjectPlan planFile
@@ -108,14 +109,15 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
 
   maybeLibraryMap <- builtLibraryMap
   for_ maybeLibraryMap $ \libraryMap -> do
-    let LibraryOutputs{includeOutputs, libraryOutputs} = libraryOutputsFor libraryMap unit
-        outputs = List.nub (includeOutputs <> libraryOutputs)
+    let LibraryOutputs{includeOutputs, libraryOutputs, programOutputs} = libraryOutputsFor libraryMap unit
+        outputs = List.nub (includeOutputs <> libraryOutputs <> programOutputs)
     createDirectoryIfMissing True environmentDirectory
     builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->
       (,) output <$> buildLinked (environmentDirectory </> "library-output-" <> show index) output
     putStr $ unlines $
       ["extra-include-dir " <> path </> "include" | (output, path) <- builtOutputs, output `elem` includeOutputs]
         <> ["extra-lib-dir " <> path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
+        <> ["path " <> path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
 
 -- | The library-name map that CABAL_SANDSTONE_LIBRARY_MAP names, built.
 builtLibraryMap :: IO (Maybe LibraryMap)

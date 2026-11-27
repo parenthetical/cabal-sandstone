@@ -1,8 +1,10 @@
 #!/usr/bin/env bash
-# Builds an executable that uses postgresql-libpq and X11 from Hackage.
-# Their configure scripts need what haskell.nix's per-package rules give
-# them: pg_config on the PATH, and Xinerama and Xss, which X11's cabal
-# file doesn't name.
+# Builds an executable that uses postgresql-libpq, X11 and gnutls from
+# Hackage. They need what haskell.nix's per-package rules give them, which
+# their cabal files don't name: postgresql-libpq-configure's configure
+# script runs pg_config, X11's needs Xinerama and Xss, and Cabal runs c2hs
+# on gnutls's .chs module, which takes GNUTLS_DIG_SHA1 (3) from gnutls's
+# header.
 #
 # Usage: test/test-store.sh test/package-rules.sh
 set -euo pipefail
@@ -19,4 +21,4 @@ build_logged "$scratch/project" "$scratch/build.log"
 expect_only_linking "$scratch/build.log"
 
 project=$(tail -1 "$scratch/build.log")
-expect_output "$(run_built "$project" libpq-and-x11-0.1-inplace-libpq-and-x11/bin/libpq-and-x11)" "(True,True,True,97)"
+expect_output "$(run_built "$project" package-rules-0.1-inplace-package-rules/bin/package-rules)" "(True,True,True,97,3)"

@@ -1,9 +1,9 @@
 -- | The library-name map: the names that units list in
 -- @extra-libraries@, each with the outputs whose @include@ and @lib@
 -- directories a unit with the name gets, and haskell.nix's per-package
--- rules, which give a component of a package outputs that its cabal file
--- doesn't name. A Nix expression writes it (nix/library-map.nix), so the
--- tool doesn't know the package set.
+-- rules, which give a component of a package libraries and programs that
+-- its cabal file doesn't name. A Nix expression writes it
+-- (nix/library-map.nix), so the tool doesn't know the package set.
 module CabalSandstone.LibraryMap
   ( LibraryMap
   , LibraryOutputs (..)
@@ -11,7 +11,7 @@ module CabalSandstone.LibraryMap
   , componentLibraryOutputs
   ) where
 
-import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeFileStrict, withObject, (.:))
+import Data.Aeson (FromJSON (..), Value (Object), eitherDecodeFileStrict, withObject, (.!=), (.:), (.:?))
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
@@ -23,16 +23,20 @@ import CabalSandstone.Derivations (parseDerivingPath)
 data LibraryOutputs = LibraryOutputs
   { includeOutputs :: [SingleDerivedPath]
   , libraryOutputs :: [SingleDerivedPath]
+  , programOutputs :: [SingleDerivedPath]
+  -- ^ From the @build-tools@ of haskell.nix's rules: the outputs whose
+  -- @bin@ directories the unit gets on @PATH@, as for its own build tools.
   }
 
 instance Semigroup LibraryOutputs where
   first <> second = LibraryOutputs
     { includeOutputs = List.nub (includeOutputs first <> includeOutputs second)
     , libraryOutputs = List.nub (libraryOutputs first <> libraryOutputs second)
+    , programOutputs = List.nub (programOutputs first <> programOutputs second)
     }
 
 instance Monoid LibraryOutputs where
-  mempty = LibraryOutputs [] []
+  mempty = LibraryOutputs [] [] []
 
 data ComponentRule = ComponentRule
   { ruleOutputs :: LibraryOutputs
@@ -50,7 +54,10 @@ data LibraryMap = LibraryMap
 
 instance FromJSON LibraryOutputs where
   parseJSON = withObject "library outputs" $ \object ->
-    LibraryOutputs <$> (derivingPaths =<< object .: "includeOutputs") <*> (derivingPaths =<< object .: "libraryOutputs")
+    LibraryOutputs
+      <$> (derivingPaths =<< object .: "includeOutputs")
+      <*> (derivingPaths =<< object .: "libraryOutputs")
+      <*> (derivingPaths =<< object .:? "programOutputs" .!= [])
     where
       derivingPaths = traverse (either fail pure . parseDerivingPath)
 
