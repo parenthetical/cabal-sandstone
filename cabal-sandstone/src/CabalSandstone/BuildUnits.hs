@@ -9,13 +9,13 @@ module CabalSandstone.BuildUnits
   , unitEnvironmentCommand
   ) where
 
-import Control.Concurrent.Async (forConcurrently_)
-import Control.Concurrent.QSem (newQSem, signalQSem, waitQSem)
-import Control.Exception (IOException, bracket_, try)
+import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, mfilter, unless)
+import Control.Monad.IO.Class (liftIO)
 import Data.Foldable (for_, traverse_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
+import System.Nix.Store.Remote (addPermRoot)
 import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T
@@ -283,18 +283,17 @@ buildUnitsCommand planFile unitsFile = do
       [path] -> pure path
       _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
 
-    -- nix-store makes the link an indirect garbage collector root, which
-    -- lasts as long as the link points at the unit. A fresh checkout needs
-    -- a link per unit, and each call is mostly nix-store's start-up, so
-    -- several run at once.
-    nixStoreCallSlots <- newQSem 8
-    forConcurrently_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
-      installedFiles <- getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
-      currentLinkTarget <- try (getSymbolicLinkTarget installedFilesLink)
-      unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $
-        bracket_ (waitQSem nixStoreCallSlots) (signalQSem nixStoreCallSlots) $ do
-          _printedLink <- readProcess "nix-store" (storeArguments <> ["--realise", installedFiles, "--add-root", installedFilesLink]) ""
+    -- Each link becomes an indirect garbage collector root, which lasts
+    -- as long as the link points at the unit.
+    rootsOrError <- runStoreRpc daemonSocket $
+      forM_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
+        installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
+        currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)
+        unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
+          installedFilesPath <- either fail pure (parseStorePath (T.pack installedFiles))
+          _root <- addPermRoot installedFilesPath installedFilesLink
           pure ()
+    either (fail . show) pure rootsOrError
 
 -- | The programs that the wrapper names in @CABAL_SANDSTONE_BASH@ and the
 -- like.

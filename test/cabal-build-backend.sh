@@ -65,6 +65,17 @@ expect_backend_not_run() {
 
 run_cabal "$scratch/project" "$scratch/first.log" build all
 expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
+garbage_collector_roots=$(nix-store --gc --print-roots)
+unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
+[ -n "$unit_links" ] || { echo "FAIL: dist-newstyle has no links into the store" >&2; exit 1; }
+for unit_link in $unit_links; do
+  # Nix 2.36 puts the link in quotes.
+  if ! grep -q -F -e "\"$unit_link\" -> " -e "$unit_link -> " <<<"$garbage_collector_roots"; then
+    echo "FAIL: $unit_link isn't a garbage collector root" >&2
+    exit 1
+  fi
+done
+echo "ok: the units' links are garbage collector roots"
 report=$(cd "$scratch/project" && "$cabal" list-bin report -w "$ghc/bin/ghc")
 case $report in
   "$scratch/project/dist-newstyle/build-backend/"*) echo "ok: list-bin names the backend's output" ;;
