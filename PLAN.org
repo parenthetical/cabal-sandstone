@@ -660,7 +660,10 @@ knows, instead of finding it among the flags.
 Fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ba8d33f980e9947008e97ff4000b492d04b9cafd][ba8d33f]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::ba8d33f980e9947008e97ff4000b492d04b9cafd][review]]) with the first: the unit plan
 compares the paths after =normalise=. Test:
 [[file:test/main-module-in-package-directory.sh][main-module-in-package-directory.sh]], an executable with =hs-source-dirs:
-. src= and its main module in the package directory.
+. src= and its main module in the package directory. Since
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::c3c30e7ec551d5d28cbcf589607e93a29434ead8][c3c30e7]] the fork names the main-is file apart from the arguments, and
+the unit plan doesn't compare paths any more ([[#code-reading-bugs][Bugs found by reading the
+code]]).
 
 *** Boot files of preprocessed modules come from the skeleton
 :PROPERTIES:
@@ -952,6 +955,26 @@ build.
   The build backend plans on the host, where cabal reads it. Fix: the
   files that cabal-install reads while planning.
 
+Fixed on 2026-11-27:
+- -main-is: the fork writes the input modules and files apart from the
+  other arguments ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::209839da32fb236e6611be9fa85b80f4d899b342][209839d]]), and links the module that =-main-is= names
+  instead of =Main= when the modules are built elsewhere ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::97666619095219c29286c2a2d1bf0d5a9bc121ea][9766661]]); the
+  unit plan passes the inputs to =ghc -M= only ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::c3c30e7ec551d5d28cbcf589607e93a29434ead8][c3c30e7]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::c3c30e7ec551d5d28cbcf589607e93a29434ead8][review]])). Test:
+  [[file:test/main-is-flag.sh][main-is-flag.sh]].
+- A module name outside ASCII or with an apostrophe: sandstone's store
+  names keep ASCII letters, its compile derivations get =LANG=C.UTF-8=,
+  without which ghc can't encode the file name, and its compile script
+  quotes module paths ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::9b4bcc4518a1faecc8d4aea44a2b356824e1a3f0][9b4bcc4]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::af2153860381f55bb15bcf14f2c573bbd6c8af2e][af21538]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3ef60a89a456e64093800e67e4080a123d86c3e4][3ef60a8]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::3ef60a89a456e64093800e67e4080a123d86c3e4][review]])). Test:
+  [[file:test/module-names.sh][module-names.sh]].
+- The dependency closure: a lazy map keeps each unit's closure
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::2076b088b24585587240012eba642a02768cf8c3][2076b08]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::2076b088b24585587240012eba642a02768cf8c3][review]])). The closures are the same, and a pass over
+  haskell-language-server's plan takes 0.03 s. It runs in the project
+  derivation, which every build after an edit runs again.
+- Imported project files: =cabal sandstone= adds the files that
+  cabal-install's parser finds the project importing ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::7dc709876406d8b1c18e31c6c6ffbe229a9bec1d][7dc7098]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::7dc709876406d8b1c18e31c6c6ffbe229a9bec1d][review]])).
+  Test: [[file:test/project-import.sh][project-import.sh]]. An import of a URL or of a file outside
+  the project stops with a message ([[#known-gaps][Known gaps]]).
+
 *** Programs and libraries that neither build has
 :PROPERTIES:
 :CUSTOM_ID: problem-missing-programs
@@ -1160,6 +1183,9 @@ On 2026-11-26, with GHC 9.14.1:
   plain cabal finds it in the package's directory.
 - Paths in =cabal.project= such as =extra-lib-dirs= stay in the plan file
   as written, absolute ones included.
+- =cabal sandstone= can't plan a project that imports a URL or a file
+  outside the project directory: planning runs in a derivation, which
+  has neither. It stops with a message.
 - Using the self-built tool as the backend day to day needs a wrapper
   script written by hand ([[#dogfooding][Developing the tool with itself]]).
 
@@ -1301,12 +1327,13 @@ GHC, the fork or a library from the start.
 :END:
 
 Three upstream changes would remove most of this list:
-- *The fork writes Cabal's GHC call as a record.* Today it writes
-  =show (ghcPath, renderedArgs)= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::173][Modules.hs:173]]), and the tool parses the
-  text. For extra sources it already writes a record,
-  =ExtraSourceCommand=. =GhcOptions= ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::433][GHC.hs:433]]) has the input modules
-  and files, output directories, suffixes, job count, mode, extensions
-  and include paths as fields.
+- *The fork writes Cabal's GHC call as a record.* Since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::209839da32fb236e6611be9fa85b80f4d899b342][209839d]] it
+  writes a =HaskellModuleCommand= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::173][Modules.hs:173]]) with the input
+  modules and files apart from the other arguments, as it writes an
+  =ExtraSourceCommand= for an extra source. The tool still parses the
+  other arguments' text; =GhcOptions= ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::433][GHC.hs:433]]) has the output
+  directories, suffixes, job count, mode, extensions and include paths
+  as fields too.
 - *GHC's =ghc -M -dep-json=*, on GHC's master since 7ece99a (GHC 10.1,
   not 9.14): JSON Lines with each module's source file, boot flag, CPP
   includes, imports by unit with their level (normal, quote, splice),
@@ -1339,11 +1366,10 @@ Which modules run code at compile time:
   =isDynamic= and =finalModBuildWays= decide that.
 
 Cabal's GHC call, parsed from text (the record removes all of these):
-- =isTarget= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::418][UnitPlan.hs:418]]) finds the module names and the main module's
-  file among the flags, which needed [[#problem-main-module-path][the ./ fix]]. It drops any flag
-  equal to a module name, such as the argument of =-main-is Foo=, and
-  =-main-is= then takes the next flag ([[#code-reading-bugs][a bug]]). Cabal has
-  =ghcOptInputModules= and =ghcOptInputFiles=.
+- Done: =isTarget= found the module names and the main module's file
+  among the flags, which needed [[#problem-main-module-path][the ./ fix]], and dropped the argument of
+  =-main-is Foo= ([[#code-reading-bugs][a bug]]). Since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::c3c30e7ec551d5d28cbcf589607e93a29434ead8][c3c30e7]] the unit plan takes
+  them from the fork's record.
 - =dropParallelFlags= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::25][GhcArguments.hs:25]]) and the =--make= and =-no-link=
   filter: =-jsem= stays, and a user's =+RTS= flags go. Cabal has
   =ghcOptNumJobs=, =ghcOptMode= and =ghcOptNoLink=.
@@ -1420,17 +1446,19 @@ Cabal's package layout, registration and build steps:
   cabal-install has =DistDirLayout=.
 
 cabal-install's planning and fetching:
-- =dependencyClosure= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recurses without memoising, once
-  per path through the plan, which takes 4.2 s per pass on
-  haskell-language-server's plan ([[#code-reading-bugs][a bug]]). cabal-install
-  has =InstallPlan.dependencyClosure=.
+- =dependencyClosure= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recursed once per path through
+  the plan ([[#code-reading-bugs][a bug]]); since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::2076b088b24585587240012eba642a02768cf8c3][2076b08]] a lazy map keeps each unit's
+  closure. It still computes what cabal-install's
+  =InstallPlan.dependencyClosure= could, whose graph also has setup
+  dependencies.
 - =isProjectTarget= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::258][Project.hs:258]]) works out again what =cabal build
   all= selects; cabal-install resolves targets itself.
 - =cabal sandstone= takes its planning inputs by file name
-  ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]); it misses a project's =import:= files ([[#code-reading-bugs][a bug]]). The
-  fork's =readProjectFilesConfig= and =findProjectPackages= (already
-  called in ProjectPlan.hs) and =execRebuild='s list of read files know
-  them.
+  ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]). It missed a project's =import:= files ([[#code-reading-bugs][a bug]]); since
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::7dc709876406d8b1c18e31c6c6ffbe229a9bec1d][7dc7098]] it adds them from cabal-install's =projectSkeletonImports=. The
+  project files and package directories are still found by name;
+  =readProjectFilesConfig= and =findProjectPackages= (already called in
+  ProjectPlan.hs) know them.
 - =hackageTarballUrl= ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::112][PackageIndex.hs:112]]) and the unpack derivation
   ([[file:cabal-sandstone/src/CabalSandstone/PackageSource.hs::85][PackageSource.hs:85]]), which overwrites every =.cabal= file with the
   revision: cabal-install has =packageURI= and =unpackPackageTarball=,
@@ -1454,10 +1482,11 @@ hnix-store, where an upstream fix removes our copy:
   daemon socket, so =nix derivation add= isn't an option there.
 - =parseDerivingPath= and =renderDerivingPath= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::153][Derivations.hs:153]]) swap
   =^= and =!=, since hnix-store still uses =!=.
-- =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]) keeps Unicode letters, while
-  store path names are ASCII (hnix-store's =validStorePathNameChar=, not
-  exported), and doesn't cap the length. A module with a non-ASCII
-  name, which GHC allows, fails in the unit plan ([[#code-reading-bugs][a bug]]).
+- =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]) kept letters outside ASCII,
+  while store path names are ASCII ([[#code-reading-bugs][a bug]]); since sandstone's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::9b4bcc4518a1faecc8d4aea44a2b356824e1a3f0][9b4bcc4]]
+  it keeps ASCII letters only. It still repeats hnix-store's
+  =validStorePathNameChar=, which isn't exported, and doesn't cap the
+  length.
 - =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]) splits a sub-path off a store path with
   =/nix/store= hard-coded; Nix has =toStorePath=.
 - =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]) copies hnix-store-remote's
@@ -1524,10 +1553,10 @@ Common libraries:
   ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::99][PackageIndex.hs:99]]), and the line protocol between the fork's
   =BuildBackend.hs= and the tool's =BuildUnits.hs=, which a tab in a path
   breaks. aeson is a dependency already.
-- =shellQuote= ([[file:sandstone/src/Sandstone/CompileModules.hs::480][CompileModules.hs:480]]) quotes some script values, and
-  module paths go into the scripts unquoted, so a module name with an
-  apostrophe, which GHC allows, breaks the script ([[#code-reading-bugs][a bug]]). Passing paths as
-  arguments or structured attributes avoids quoting.
+- =shellQuote= ([[file:sandstone/src/Sandstone/CompileModules.hs::480][CompileModules.hs:480]]) quotes the values of generated
+  scripts. Module paths went in unquoted, which broke on a module name
+  with an apostrophe ([[#code-reading-bugs][a bug]]); sandstone's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::af2153860381f55bb15bcf14f2c573bbd6c8af2e][af21538]] quotes them. Passing
+  paths as arguments or structured attributes would avoid quoting.
 - Files are copied with =cp= processes and directories walked by hand
   (UnitPlan.hs, InstallUnit.hs, PackageSkeleton.hs, Build.hs) where
   Cabal has =copyDirectoryRecursive= and
