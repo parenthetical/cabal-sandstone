@@ -22,6 +22,7 @@ library
     CabalSandstone.Derivations
     CabalSandstone.GhcArguments
     CabalSandstone.InstallUnit
+    CabalSandstone.LibraryMap
     CabalSandstone.LockFile
     CabalSandstone.ModuleMap
     CabalSandstone.PackageIndex

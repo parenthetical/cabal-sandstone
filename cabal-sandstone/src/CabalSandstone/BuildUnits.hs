@@ -146,6 +146,9 @@ buildUnitsCommand planFile unitsFile = do
   pkgConfigMap <-
     traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
       =<< lookupEnv "CABAL_SANDSTONE_PKG_CONFIG_MAP"
+  libraryMap <-
+    traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
+      =<< lookupEnv "CABAL_SANDSTONE_LIBRARY_MAP"
 
   -- The derivations run the compiler that cabal planned with, so it has
   -- to be in the store.
@@ -207,13 +210,19 @@ buildUnitsCommand planFile unitsFile = do
 
       insertBuilder $
         builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
-          ([opaque plan, compilerDescriptionOutput, ghc] <> map (opaque . snd) sources <> maybe [] pure pkgConfigMap <> systemDependencies)
+          ( [opaque plan, compilerDescriptionOutput, ghc]
+              <> map (opaque . snd) sources
+              <> maybe [] pure pkgConfigMap
+              <> maybe [] pure libraryMap
+              <> systemDependencies
+          )
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", "")
           , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
+          , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           , ("units", argumentLines [T.pack (prettyShow (requestedUnit request)) | request <- requests])
           ]

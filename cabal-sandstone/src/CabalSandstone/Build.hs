@@ -52,6 +52,7 @@ data BuildOptions = BuildOptions
   , nixStore :: Maybe String
   , packageIndexPath :: Maybe Text
   , pkgConfigMapPath :: Maybe Text
+  , libraryMapPath :: Maybe Text
   , lockFilePath :: Maybe FilePath
   , systemDependencyPaths :: [Text]
   , outLink :: Maybe FilePath
@@ -65,6 +66,7 @@ defaultBuildOptions = BuildOptions
   , nixStore = Nothing
   , packageIndexPath = Nothing
   , pkgConfigMapPath = Nothing
+  , libraryMapPath = Nothing
   , lockFilePath = Nothing
   , systemDependencyPaths = []
   , outLink = Just "result"
@@ -84,6 +86,10 @@ usage = unlines
   , "                         the pkg-config modules that packages can depend on, a file"
   , "                         that nix/pkg-config-map.nix writes"
   , "                         (default: $CABAL_SANDSTONE_PKG_CONFIG_MAP)"
+  , "  --library-map DERIVING_PATH"
+  , "                         the C libraries that extra-libraries can name, a file"
+  , "                         that nix/library-map.nix writes"
+  , "                         (default: $CABAL_SANDSTONE_LIBRARY_MAP)"
   , "  --lock-file PATH       the hashes of the project's source-repository-packages"
   , "                         (default: cabal-sandstone.lock.json in the project directory)"
   , "  --system-dependency DERIVING_PATH"
@@ -104,6 +110,7 @@ parseBuildOptions = go defaultBuildOptions
       "--ghc" : value : rest -> go options{ghcDerivingPath = Just (T.pack value)} rest
       "--package-index" : value : rest -> go options{packageIndexPath = Just (T.pack value)} rest
       "--pkg-config-map" : value : rest -> go options{pkgConfigMapPath = Just (T.pack value)} rest
+      "--library-map" : value : rest -> go options{libraryMapPath = Just (T.pack value)} rest
       "--lock-file" : value : rest -> go options{lockFilePath = Just value} rest
       "--system-dependency" : value : rest ->
         go options{systemDependencyPaths = systemDependencyPaths options <> [T.pack value]} rest
@@ -212,6 +219,9 @@ buildCommand arguments = do
   pkgConfigMap <-
     traverse (either fail pure . parseDerivingPath)
       =<< orFromEnvironment (pkgConfigMapPath options) "CABAL_SANDSTONE_PKG_CONFIG_MAP"
+  libraryMap <-
+    traverse (either fail pure . parseDerivingPath)
+      =<< orFromEnvironment (libraryMapPath options) "CABAL_SANDSTONE_LIBRARY_MAP"
   systemDependencies <- traverse (either fail pure . parseDerivingPath) (systemDependencyPaths options)
   tools <- toolsFromEnvironment wrapperVariable
   builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
@@ -296,6 +306,7 @@ buildCommand arguments = do
               <> map (opaque . snd) sources
               <> map snd repositories
               <> maybe [] pure pkgConfigMap
+              <> maybe [] pure libraryMap
               <> systemDependencies
           )
           [ ("plan", rendered planOutput)
@@ -304,6 +315,7 @@ buildCommand arguments = do
           , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
+          , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           ]
     either (fail . show) pure added

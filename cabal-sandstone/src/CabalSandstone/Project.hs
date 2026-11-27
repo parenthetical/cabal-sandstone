@@ -36,12 +36,13 @@ import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
-  ( BuildInfo (otherModules)
+  ( BuildInfo (extraLibs, otherModules)
   , BuildType (Configure, Simple)
   , Library (exposedModules, libBuildInfo)
+  , enabledBuildInfos
   , lookupComponent
   )
-import Distribution.Types.Component (Component (CLib))
+import Distribution.Types.Component (Component (CLib), componentBuildInfo)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -70,6 +71,7 @@ import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
+import CabalSandstone.LibraryMap
 import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
 import CabalSandstone.PackageSkeleton (copySkeleton)
@@ -151,6 +153,9 @@ projectBuilder = do
     if null pkgConfigMapPath
       then pure Nothing
       else Just <$> ((,) <$> either fail pure (parseStorePath (T.pack pkgConfigMapPath)) <*> readPkgConfigMap pkgConfigMapPath)
+  -- Empty without a map.
+  libraryMapPath <- getEnv "libraryMap"
+  libraryMap <- if null libraryMapPath then pure Nothing else Just <$> readLibraryMap libraryMapPath
   tools <- toolsFromEnvironment id
   builders <- buildersOfBuilder ProjectBuilder
   scratchDirectory <- getEnv "NIX_BUILD_TOP"
@@ -286,6 +291,10 @@ projectBuilder = do
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 
+      libraryOutputsOfUnit unit = case libraryMap of
+        Nothing -> LibraryOutputs [] []
+        Just libraryMap' -> libraryOutputsOf libraryMap' (extraLibraryNamesOf unit)
+
       unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
       unitDerivation unitId = do
         known <- gets (Map.lookup unitId)
@@ -317,7 +326,9 @@ projectBuilder = do
             setupDerivations <- traverse unitDerivation setupUnits
             (source, sourceDirectory, skeleton) <- lift $ sourceOf unit
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
-            let unitName = unitText unitId
+            let unitLibraryOutputs = libraryOutputsOfUnit unit
+                libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
+                unitName = unitText unitId
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
                 -- A library that is built whole has no module map, so the
@@ -347,7 +358,8 @@ projectBuilder = do
                 isLibrary = elabRequiresRegistration unit
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools
                 installedSetupPackages = map installedUnit setupDerivations
-                planArguments compatibility = map T.pack $ configureArguments compatibility installPlan sharedConfig unit
+                planArguments compatibility = map T.pack $
+                  configureArguments compatibility installPlan sharedConfig (withLibraryDirectories unitLibraryOutputs unit)
             derivation <- case perModuleBuildType unit of
                 Nothing -> do
                   let installedDependencies = map installedUnit dependencyDerivations
@@ -358,6 +370,7 @@ projectBuilder = do
                           <> installedDependencies
                           <> buildTools
                           <> pkgConfigDirectoryLists
+                          <> libraryOutputInputs
                           <> installedSetupPackages
                       )
                       ( installEnvironment InstallInputs
@@ -415,6 +428,7 @@ projectBuilder = do
                           <> map (fst . snd) dependencyDatabases
                           <> buildTools
                           <> pkgConfigDirectoryLists
+                          <> libraryOutputInputs
                       )
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
@@ -445,6 +459,7 @@ projectBuilder = do
                             ]
                           <> buildTools
                           <> pkgConfigDirectoryLists
+                          <> libraryOutputInputs
                       )
                       ( unitPlanEnvironment UnitPlanInputs
                           { unitGhc = ghcText
@@ -456,6 +471,7 @@ projectBuilder = do
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies
+                          , unitLibraryOutputs = map rendered libraryOutputInputs
                           , unitIsLibrary = isLibrary
                           , unitBuildType = buildType
                           }
@@ -553,6 +569,23 @@ configureArguments compatibility plan shared unit =
           , setupVerbosity = mempty
           }
       }
+
+-- | The @extra-libraries@ of the components that the unit builds.
+extraLibraryNamesOf :: ElaboratedConfiguredPackage -> [Text]
+extraLibraryNamesOf unit = List.nub $ concatMap extraLibs $ case elabPkgOrComp unit of
+  ElabComponent component -> case compComponentName component of
+    Just name | Just component' <- lookupComponent (elabPkgDescription unit) name -> [componentBuildInfo component']
+    _ -> []
+  ElabPackage _ -> enabledBuildInfos (elabPkgDescription unit) (elabEnabledSpec unit)
+
+-- | Like haskell.nix's builder, so Cabal passes the directories to the
+-- compiler and records them in the library's registration, from which
+-- dependents link.
+withLibraryDirectories :: LibraryOutputs -> ElaboratedConfiguredPackage -> ElaboratedConfiguredPackage
+withLibraryDirectories outputs unit = unit
+  { elabExtraIncludeDirs = elabExtraIncludeDirs unit <> [T.unpack (rendered output) <> "/include" | output <- includeOutputs outputs]
+  , elabExtraLibDirs = elabExtraLibDirs unit <> [T.unpack (rendered output) <> "/lib" | output <- libraryOutputs outputs]
+  }
 
 -- | The modules that a library provides from other modules, under the
 -- same name or another one, as ghc-pkg writes them.

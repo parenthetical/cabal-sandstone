@@ -99,6 +99,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The files that list the pkg-config directories of the unit's
   -- pkg-config modules.
   , unitSystemDependencies :: [Text]
+  , unitLibraryOutputs :: [Text]
+  -- ^ The outputs of the unit's @extra-libraries@, whose directories its
+  -- configure arguments name.
   , unitIsLibrary :: Bool
   -- ^ A library's plan writes a module map for the units that depend on
   -- it.
@@ -119,6 +122,7 @@ unitPlanEnvironment inputs =
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
+  , ("libraryOutputs", argumentLines (unitLibraryOutputs inputs))
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   , ("buildType", T.pack (prettyShow (unitBuildType inputs)))
   ]
@@ -314,6 +318,7 @@ unitPlanBuilder = do
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
+  libraryOutputs <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "libraryOutputs"
   let plannedDependencies =
         [ (dependency, registration, modules)
         | dependency <- dependencies
@@ -529,8 +534,9 @@ unitPlanBuilder = do
           , outputDirectory = outputDirectory
           -- Cabal turns what pkg-config reports into flags with the
           -- libraries' include directories, which are in the closures
-          -- of the pkg-config directory lists.
-          , flagInputs = map opaque (pkgConfigDirectoryLists <> systemDependencies)
+          -- of the pkg-config directory lists. The configure arguments
+          -- name the include directories of the library outputs.
+          , flagInputs = map opaque (pkgConfigDirectoryLists <> systemDependencies <> libraryOutputs)
           , toolPaths = map opaque programInputs
           , workingDirectoryEntries =
               -- Cabal's flags name files of the configured build
@@ -579,6 +585,7 @@ unitPlanBuilder = do
             <> installedUnits
             <> map opaque programInputs
             <> map opaque pkgConfigDirectoryLists
+            <> map opaque libraryOutputs
         )
         ( installEnvironment InstallInputs
             { installGhc = ghcText

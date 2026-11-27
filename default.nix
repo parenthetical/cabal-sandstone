@@ -167,12 +167,12 @@ rec {
   # the plan's units.
   cabal-fork = pkgs.haskell.lib.justStaticExecutables haskellPackages.cabalFork.cabal-install;
 
-  # ghc, packageIndex, pkgConfigMap and systemDependencies become the
-  # wrapper's defaults as deriving paths, so building the wrapper doesn't
+  # ghc, packageIndex, pkgConfigMap, libraryMap and systemDependencies
+  # become the wrapper's defaults as deriving paths, so building the wrapper doesn't
   # build them but keeps their .drv files alive. Only the build backend
   # reads the system dependencies' default; the cabal-sandstone command
   # takes them from --system-dependency.
-  cabalSandstoneWith = { ghc ? null, packageIndex ? null, pkgConfigMap ? null, systemDependencies ? [] }:
+  cabalSandstoneWith = { ghc ? null, packageIndex ? null, pkgConfigMap ? null, libraryMap ? null, systemDependencies ? [] }:
     let
       derivingPath = derivation:
         "${builtins.unsafeDiscardOutputDependency derivation.drvPath}^${derivation.outputName or "out"}";
@@ -200,6 +200,7 @@ rec {
             ${setDefault "CABAL_SANDSTONE_GHC" ghc}
             ${setDefault "CABAL_SANDSTONE_PACKAGE_INDEX" packageIndex}
             ${setDefault "CABAL_SANDSTONE_PKG_CONFIG_MAP" pkgConfigMap}
+            ${setDefault "CABAL_SANDSTONE_LIBRARY_MAP" libraryMap}
             ${lib.optionalString (systemDependencies != [])
               "--set-default CABAL_SANDSTONE_SYSTEM_DEPENDENCIES ${lib.escapeShellArg (lib.concatMapStringsSep " " derivingPath systemDependencies)}"}
           )
@@ -209,7 +210,12 @@ rec {
             "''${wrapperArguments[@]}" --add-flags build-backend
         '';
 
-  cabal-sandstone = cabalSandstoneWith { ghc = testGhc; packageIndex = testPackageIndex; pkgConfigMap = testPkgConfigMap; };
+  cabal-sandstone = cabalSandstoneWith {
+    ghc = testGhc;
+    packageIndex = testPackageIndex;
+    pkgConfigMap = testPkgConfigMap;
+    libraryMap = testLibraryMap;
+  };
 
   # A shell with the tool's dependencies, for compiling it with cabal.
   shell = haskellPackages.shellFor {
@@ -236,6 +242,13 @@ rec {
     haskellNix = ./haskell.nix;
   };
   testPkgConfigMap = import ./nix/pkg-config-map.nix testPkgConfigMapArguments;
+
+  # haskell.nix's extra-libraries map, for the tests and as the wrapper's
+  # default.
+  testLibraryMap = import ./nix/library-map.nix {
+    inherit pkgs;
+    haskellNix = ./haskell.nix;
+  };
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path,
   # and the default of the cabal-sandstone package.

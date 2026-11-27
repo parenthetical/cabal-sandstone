@@ -194,9 +194,16 @@ them, unless another project's links still point at them.
     pkgConfigAdditions = { "glib-2.0" = pkgs.glib; };
   };
   ```
-- A C library without a `.pc` file, which a package names in
-  `extra-libraries`, and a program that a build runs, go in
-  `programs.cabal-sandstone.systemDependencies`. The module passes them to
+- A C library that a package names in `extra-libraries` comes from a
+  second map, of library names to Nix packages
+  ([nix/library-map.nix](nix/library-map.nix)), which has the names of
+  haskell.nix's `lib/system-nixpkgs-map.nix`. A unit gets the `include`
+  and `lib` directories of its own libraries as `--extra-include-dirs`
+  and `--extra-lib-dirs`, and Cabal records them in a library's
+  registration, so the units that depend on it link against them too. A
+  name that the map doesn't have adds nothing.
+- A C library that neither map has, and a program that a build runs, go
+  in `programs.cabal-sandstone.systemDependencies`. The module passes them to
   the backend as `CABAL_SANDSTONE_SYSTEM_DEPENDENCIES`. Every unit gets
   all of them: their `bin` directories go on `PATH`, `include` on
   `C_INCLUDE_PATH` and `lib` on `LIBRARY_PATH`

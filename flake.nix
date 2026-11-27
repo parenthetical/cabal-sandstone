@@ -40,7 +40,7 @@
       };
 
       # The tool with another default compiler, package index, pkg-config
-      # map or system dependencies, for example in a home-manager
+      # map, library-name map or system dependencies, for example in a home-manager
       # configuration:
       #
       #   cabal-sandstone.lib.x86_64-linux.cabalSandstoneWith {
@@ -56,6 +56,7 @@
       lib.${system} = {
         inherit (project) cabalSandstoneWith;
         pkgConfigMap = import ./nix/pkg-config-map.nix;
+        libraryMap = import ./nix/library-map.nix;
       };
 
       nixosModules.default = import ./nix/nixos-module.nix {
