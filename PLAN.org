@@ -1959,6 +1959,31 @@ derivation's inputs are the outputs of every module it reads.
   cache.nixos.org, so a first build compiles about 200 packages.
 - The validation package dropped =bindValidation= in 1.2; sandstone has
   its own =andThenValidation=.
+- Nix computes a derivation's store path from its contents and its
+  inputs, but a derivation that a builder writes through builder-rpc gets
+  the references that the daemon's scan finds among the paths the builder
+  can see ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/restricted-store.cc#L302][restricted-store.cc:302]]). So a derivation that names a store
+  path outside the closure of the builder's inputs gets another path than
+  Nix computes. Nix 2.36 records the realisation of a derivation that it
+  builds without resolving under the file's path
+  ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/build/derivation-builder-impl.cc#L707][derivation-builder-impl.cc:707]]) and looks it up under the path it
+  computes ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/outputs-query.cc#L113][outputs-query.cc:113]]). The build succeeds, and the next step
+  that reads its output fails with "cannot operate on output 'out' of the
+  unbuilt derivation" ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/build/derivation-trampoline-goal.cc#L134][derivation-trampoline-goal.cc:134]]). A derivation
+  that Nix resolves isn't affected, since Nix writes its resolved form
+  itself. Found on 2026-11-27 with a dev shell whose =ld= and =strip= came
+  from another nixpkgs than GHC: GHC 9.14's settings don't name them, so
+  cabal takes them from =PATH=, and only local packages' configure
+  derivations failed. The project derivation now has the store objects of
+  the plan's program paths as inputs
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][programStoreObjects]], [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]]), and
+  sandstone fails when the path of a derivation it adds differs from the
+  one its inputs give ([[file:sandstone/src/Sandstone/RemoteStore.hs::192][requireInputsAsReferences]],
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::45c9c483ac411b60116d33bec660d8e7f9de3fb2][45c9c48]]). *Potential upstream issue (Nix):* the realisation is
+  registered under one path and looked up under another. Nix could look
+  it up under the file's path for a derivation that it doesn't resolve,
+  or reject a derivation whose references differ from its inputs when
+  it's added.
 
 * Directions
 :PROPERTIES:
