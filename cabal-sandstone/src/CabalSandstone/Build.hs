@@ -19,15 +19,22 @@ import Data.Traversable (for)
 import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
-import System.FilePath (normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (isAbsolute, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process hiding (env)
 
+import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
+import Distribution.Client.HttpUtils (configureTransport)
+import Distribution.Client.ProjectConfig (readProjectFilesConfig)
+import Distribution.Client.ProjectConfig.Import (projectSkeletonImports)
+import Distribution.Client.ProjectConfig.Types (defaultProjectFileParser)
+import Distribution.Client.RebuildMonad (runRebuild)
 import Distribution.Client.SrcDist (allPackageSourceFiles)
 import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
 import Distribution.PackageDescription (BuildType (Simple), buildType)
 import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Solver.Types.ProjectConfigPath (currentProjectConfigPath)
 import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 
 import Sandstone.CompileModules (storeNameify)
@@ -161,6 +168,26 @@ isPlanningInput :: FilePath -> Bool
 isPlanningInput file =
   takeExtension file == ".cabal" || "cabal.project" `List.isPrefixOf` takeFileName file
 
+-- | The files that the project's files import, relative to the project
+-- root, read with cabal-install's own parser. Planning runs in a
+-- derivation, which can't read files outside the project or fetch a URL.
+projectImports :: FilePath -> IO [FilePath]
+projectImports root = do
+  absoluteRoot <- makeAbsolute root
+  let verbosity = mkVerbosity defaultVerbosityHandles silent
+      distDirLayout = defaultDistDirLayout (ProjectRootImplicit absoluteRoot) Nothing Nothing
+  httpTransport <- configureTransport verbosity [] Nothing
+  skeleton <- runRebuild absoluteRoot $
+    readProjectFilesConfig verbosity defaultProjectFileParser httpTransport distDirLayout
+  for (projectSkeletonImports skeleton) $ \case
+    (Just uri, _) -> fail $ "the project imports " <> show uri <> ", which cabal sandstone can't fetch"
+    (Nothing, path)
+      | isAbsolute file || ".." `elem` splitDirectories file ->
+          fail $ "the project imports " <> file <> ", which isn't in the project directory"
+      | otherwise -> pure (normalise file)
+      where
+        file = currentProjectConfigPath path
+
 copyFileTo :: FilePath -> FilePath -> FilePath -> IO ()
 copyFileTo sourceRoot targetRoot file = do
   createDirectoryIfMissing True (takeDirectory (targetRoot </> file))
@@ -191,7 +218,8 @@ buildCommand arguments = do
 
   let root = projectDirectory options
   files <- projectFiles root
-  let planningInputs = filter isPlanningInput files
+  imports <- projectImports root
+  let planningInputs = List.nub (filter isPlanningInput files <> imports)
       packageDirectories = List.nub [takeDirectory file | file <- files, takeExtension file == ".cabal"]
   unless (not (null packageDirectories)) $
     fail $ "there is no .cabal file in " <> root
