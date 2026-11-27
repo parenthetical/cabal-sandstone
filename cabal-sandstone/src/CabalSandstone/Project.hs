@@ -296,7 +296,7 @@ projectBuilder = do
             directoryLists <- for moduleNames $ \moduleName -> case Map.lookup moduleName pkgConfigModules of
               Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> prettyShow (elabUnitId unit) <> " depends on"
               Just module' -> do
-                Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver builders tools mapFile moduleName module')
+                Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver builders tools mapFile pkgConfigProgram moduleName module')
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 

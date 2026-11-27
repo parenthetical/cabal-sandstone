@@ -93,7 +93,7 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
       case Map.lookup moduleName pkgConfigModules of
         Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> unitIdText <> " depends on"
         Just module' -> do
-          Right resolver <- insertDerivation declaredStoreOps (pkgConfigResolver builders tools mapStorePath moduleName module')
+          Right resolver <- insertDerivation declaredStoreOps (pkgConfigResolver builders tools mapStorePath pkgConfigProgram moduleName module')
           pure (moduleName, resolver)
     resolvers <- either (fail . show) pure resolversOrError
     createDirectoryIfMissing True environmentDirectory

@@ -6,11 +6,11 @@
 --
 -- A @.pc@ file names the modules that it requires, not their store
 -- paths. A resolver derivation per module builds the module's outputs,
--- reads its @.pc@ file and those of the required modules that the
--- outputs have, and writes the resolvers of the other required modules.
--- Its output is a derivation whose output lists the pkg-config
--- directories of the module's outputs and of everything that it
--- requires.
+-- lists the requirements of its @.pc@ file and of those of the required
+-- modules that the outputs have, and writes the resolvers of the other
+-- required modules. Its output is a derivation whose output lists the
+-- pkg-config directories of the module's outputs and of everything that
+-- it requires.
 module CabalSandstone.PkgConfigMap
   ( PkgConfigMap (..)
   , PkgConfigModule (..)
@@ -18,7 +18,6 @@ module CabalSandstone.PkgConfigMap
   , pkgConfigResolver
   , resolvedPkgConfigDirectories
   , pkgConfigModuleBuilder
-  , requiredModules
   ) where
 
 import Control.Monad (filterM, forM)
@@ -30,7 +29,6 @@ import Data.Maybe (fromMaybe, listToMaybe)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.IO qualified as T
 import Data.Vector qualified as V
 import System.Directory (doesDirectoryExist, doesFileExist)
 import System.Environment (getEnv)
@@ -39,6 +37,7 @@ import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import System.Nix.StorePath (StorePath)
+import System.Process (readProcess)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -56,6 +55,9 @@ data PkgConfigModule = PkgConfigModule
 
 data PkgConfigMap = PkgConfigMap
   { pkgConfigProgram :: SingleDerivedPath
+  -- ^ The package of the @bin/pkg-config@ that configuring a unit runs,
+  -- and that resolvers run to list a @.pc@ file's requirements. It has to
+  -- list them without finding their @.pc@ files, as pkgconf does.
   , pkgConfigModules :: Map Text PkgConfigModule
   }
 
@@ -80,11 +82,12 @@ readPkgConfigMap path =
 
 -- | The resolver of a module. It is the same derivation wherever it is
 -- written, so units and the modules that require it share it.
-pkgConfigResolver :: Builders -> Tools -> StorePath -> Text -> PkgConfigModule -> Derivation
-pkgConfigResolver builders tools mapFile moduleName module' =
+pkgConfigResolver :: Builders -> Tools -> StorePath -> SingleDerivedPath -> Text -> PkgConfigModule -> Derivation
+pkgConfigResolver builders tools mapFile pkgConfig moduleName module' =
   builderDerivation builders tools (resolverName moduleName <> ".drv") (DerivationOutput []) PkgConfigModuleBuilder
-    (opaque mapFile : moduleOutputs module')
+    (opaque mapFile : pkgConfig : moduleOutputs module')
     [ ("pkgConfigMap", renderStorePath mapFile)
+    , ("pkgConfig", rendered pkgConfig)
     , ("module", moduleName)
     , ("moduleOutputs", T.unwords (map rendered (moduleOutputs module')))
     , ("pcFileDirectory", fromMaybe "" (pcFileDirectory module'))
@@ -102,7 +105,8 @@ pkgConfigModuleBuilder :: IO ()
 pkgConfigModuleBuilder = do
   mapPath <- getEnv "pkgConfigMap"
   mapFile <- either fail pure (parseStorePath (T.pack mapPath))
-  PkgConfigMap{pkgConfigModules} <- readPkgConfigMap mapPath
+  PkgConfigMap{pkgConfigProgram, pkgConfigModules} <- readPkgConfigMap mapPath
+  pkgConfigExecutable <- (</> "bin/pkg-config") <$> getEnv "pkgConfig"
   moduleName <- T.pack <$> getEnv "module"
   outputs <- words <$> getEnv "moduleOutputs"
   statedDirectory <- getEnv "pcFileDirectory"
@@ -128,11 +132,11 @@ pkgConfigModuleBuilder = do
         | name `Set.member` visited = resolversOf visited pending
         | otherwise = pcFileOf name >>= \case
             Just pcFile -> do
-              required <- requiredModules <$> T.readFile pcFile
+              required <- requiredModules pkgConfigExecutable pcFile
               resolversOf (Set.insert name visited) (pending <> required)
             Nothing -> case Map.lookup name pkgConfigModules of
               Just requiredModule ->
-                (pkgConfigResolver builders tools mapFile name requiredModule :)
+                (pkgConfigResolver builders tools mapFile pkgConfigProgram name requiredModule :)
                   <$> resolversOf (Set.insert name visited) pending
               Nothing -> fail $ "the pkg-config module " <> T.unpack moduleName <> " requires " <> T.unpack name
                 <> ", which neither its outputs nor the pkg-config map have"
@@ -168,23 +172,9 @@ pkgConfigModuleBuilder = do
   either (fail . show) pure result
 
 -- | The modules that a @.pc@ file's @Requires@ and @Requires.private@
--- fields name. @pkg-config --cflags@ reads both. A field lists names
--- separated by commas or spaces, each optionally followed by a version
--- constraint.
-requiredModules :: Text -> [Text]
-requiredModules pcFile = List.nub (concatMap namesOf requirementFields)
-  where
-    requirementFields =
-      [ value
-      | line <- T.lines pcFile
-      , let (field, rest) = T.breakOn ":" line
-      , T.strip field `elem` ["Requires", "Requires.private"]
-      , Just value <- [T.stripPrefix ":" rest]
-      ]
-    namesOf = withoutVersions . concatMap splitOperators . T.words . T.map (\character -> if character == ',' then ' ' else character)
-    isOperatorCharacter character = character `elem` ("<>=!" :: String)
-    splitOperators = T.groupBy (\left right -> isOperatorCharacter left == isOperatorCharacter right)
-    withoutVersions = \case
-      operator : _version : rest | T.all isOperatorCharacter operator -> withoutVersions rest
-      name : rest -> name : withoutVersions rest
-      [] -> []
+-- fields name, which @pkg-config --cflags@ both reads. pkg-config prints
+-- a module per line, followed by its version constraint if it has one.
+requiredModules :: FilePath -> FilePath -> IO [Text]
+requiredModules pkgConfigExecutable pcFile = do
+  requirementLines <- lines <$> readProcess pkgConfigExecutable ["--print-requires", "--print-requires-private", pcFile] ""
+  pure (List.nub [T.pack name | name : _ <- map words requirementLines])

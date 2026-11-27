@@ -183,7 +183,9 @@ them, unless another project's links still point at them.
   module. It reads that from a map of pkg-config modules to Nix packages
   ([nix/pkg-config-map.nix](nix/pkg-config-map.nix)), which has every
   module of haskell.nix's `lib/pkgconf-nixpkgs-map.nix`. cabal's solver
-  treats a module that isn't in the map as missing.
+  treats a module that isn't in the map as missing. The map also names
+  the `pkg-config` that units configure with, pkgconf by default, and the
+  backend runs it to read each module's `Requires`.
 - A C library that a package names in `extra-libraries` comes from a
   second map, of library names to Nix packages
   ([nix/library-map.nix](nix/library-map.nix)), which has the names of

@@ -9,8 +9,16 @@
 #   a package, whose dev output has the .pc file in lib/pkgconfig or
 #   share/pkgconfig, or { package; subpath; } with the directory of the
 #   .pc file in the package's dev output.
-# pkgConfig: the pkg-config program that configuring a unit runs.
-{ pkgs, haskellNix, additions ? {}, pkgConfig ? pkgs.pkg-config }:
+# pkgConfig: a package with the bin/pkg-config that configuring a unit
+#   runs. The resolvers run it too, to list a .pc file's requirements
+#   before they have the required modules' .pc files. pkgconf does that,
+#   and freedesktop pkg-config, which nixpkgs' pkg-config is, fails.
+{ pkgs, haskellNix, additions ? {}
+, pkgConfig ? pkgs.runCommand "pkg-config-pkgconf" {} ''
+    mkdir -p $out/bin
+    ln -s ${pkgs.pkgconf}/bin/pkgconf $out/bin/pkg-config
+  ''
+}:
 
 let
   inherit (pkgs) lib;
@@ -37,4 +45,5 @@ pkgs.writeText "pkg-config-map.json" (builtins.toJSON {
   # The packages of the given modules in haskell.nix's map, for a shell
   # with the same libraries.
   packagesOf = names: lib.unique (lib.filter evaluates (lib.concatMap (name: haskellNixMap.${name} or []) names));
+  inherit pkgConfig;
 }

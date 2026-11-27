@@ -25,11 +25,13 @@ rec {
   };
 
   # Plain cabal runs on the host, and finds the same libraries through
-  # pkg-config, or for extra-libraries through the C compiler's flags.
+  # the map's pkg-config, or for extra-libraries through the C compiler's
+  # flags. pkgs.pkgconf's setup hook passes the buildInputs' pkg-config
+  # directories to the pkgconf wrapper that the map's pkg-config runs.
   plainCabalShell =
     assert lib.assertMsg (pkgConfigModulesFile != null) "plainCabalShell needs pkgConfigModulesFile";
     pkgs.mkShell {
-      packages = [ pkgs.pkg-config ];
+      packages = [ pkgs.pkgconf pkgConfigMap.pkgConfig ];
       buildInputs = pkgConfigMap.packagesOf
         (lib.filter (name: name != "") (lib.splitString "\n" (builtins.readFile pkgConfigModulesFile)));
     };
