@@ -178,9 +178,20 @@ had only the packages of pkg-config modules since step 1, and their
 results were older than that. The results and the script from before
 are in =results.tsv.before-library-name-map= and
 =count-blocked-packages.py.before-library-name-map=; the table below is
-the new count. Before, the C library names blocked 504 candidates, the
-per-package rules 85, argument length 36 and the include directories of
-dependencies 601.
+the count after it. Before, the C library names blocked 504 candidates,
+the per-package rules 85, argument length 36 and the include directories
+of dependencies 601.
+
+Counted again after [[#problem-argument-length][the argument length fix]], for which the harness
+built again the 6 packages that failed on it. haskell-language-server,
+futhark, GLUtil and mandulia pass, so of the 449 packages that plain
+cabal builds, the backend builds 386. Gamgine and monomer fail on the
+include directories of dependencies: =bindings.dsl.h= in bindings-GLFW,
+and nanovg's =install-includes= =fontstash.h= in monomer. All problems
+together block 1,242 candidates. The results and the script from before
+are in =results.tsv.before-argument-length-fix= and
+=count-blocked-packages.py.before-argument-length-fix=; the table below
+is this count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -190,8 +201,7 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                                       | Packages that fail on it                                     |
 |--------------------+----------------------------+-------------------------------+---------------------------------------------------------------+--------------------------------------------------------------|
-|                623 |                         17 |                             3 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, FreeTypeGL and 6 more         |
-|                236 |                          4 |                             2 | [[#problem-argument-length][Argument length]]                                              | OpenGLRaw, haskell-language-server, lsp-types                |
+|                677 |                         17 |                             6 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, bindings-GLFW and 8 more      |
 |                165 |                          8 |                             3 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks               | curl, pcre-light, lmdb, snappy and 5 more                    |
 |                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                               | gtk, gnutls, cef3-raw                                        |
 |                 92 |                          2 |                             5 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font, pcap                               |
@@ -240,7 +250,7 @@ fails too, for another reason.
   needs haskell.nix's per-package rule. The rest are names that
   haskell.nix's map doesn't have.
 - Together the problems block 1,514 candidates; 1,422 after the
-  library-name map; a candidate that two
+  library-name map, 1,242 after the argument length fix; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -929,9 +939,13 @@ all arguments and environment together, =ARG_MAX=, 2.5 MB in a shell here
 tree reaches it at about 12,000 modules. Test: [[file:test/argument-length.sh][argument-length.sh]], a
 library with 800 modules and an executable with 7,000 =ghc-options=, plus
 [[file:test/extra-sources.sh][extra-sources.sh]], [[file:test/template-haskell.sh][template-haskell.sh]] and [[file:test/two-packages.sh][two-packages.sh]] for the
-other derivations whose form changed. The harness hasn't built the
-affected packages again yet: haskell-language-server, futhark (through
-lsp-types), OpenGLRaw and the 5 packages that fail through it.
+other derivations whose form changed. The harness then built the 6
+sample packages that failed on it again: haskell-language-server,
+futhark, GLUtil and mandulia pass, and Gamgine and monomer, which failed
+through OpenGLRaw, now fail on [[#problem-planned-headers][the include directories of dependencies]]
+([[#problem-counts][the counts]]). The batch build lost text's
+=Data.Text.Internal.Reverse= to a [[#signal-9-kills][signal 9 kill]], and the harness's builds
+of each package afterwards finished the rest.
 
 gcc has a limit of its own that the backend can't lift: it passes all of
 its options to =cc1= in one environment variable, =COLLECT_GCC_OPTIONS=,
