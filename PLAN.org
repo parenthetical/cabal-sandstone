@@ -2185,10 +2185,13 @@ to argument length, pcap to the per-package rules.
   dependencies]]. Writing them into =plannedRegistrationEntry= is a
   small change.
 - Step 1 didn't update the NixOS module ([[file:nix/nixos-module.nix][nix/nixos-module.nix]]), which
-  still passes the pkg-config map =packages=, an argument it no longer
-  takes, nor the README's section on it; and the flake has no haskell.nix
-  input, while default.nix reads the submodule's checkout. Not tried. The
-  module doesn't pass a library map yet either.
+  still passed the pkg-config map =packages=, nor the README's section on
+  it, and the flake had no haskell.nix input. Fixed in
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ed5f8eb72b981caf652e4874d3a43a820ea15c08][ed5f8eb]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::ed5f8eb72b981caf652e4874d3a43a820ea15c08][review]]): the flake has our haskell.nix copy as the input
+  =haskell-nix-source=, and the module has =pkgConfigAdditions= and
+  =libraryAdditions=. Checked by evaluating a NixOS configuration with the
+  flake's module (=/tmp/nixos-module-check/check.nix=), not by building
+  one.
 
 ** Gaps in nixpkgs' pkg-config data
 :PROPERTIES:
