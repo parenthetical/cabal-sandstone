@@ -875,6 +875,52 @@ unit plan about signatures: Cabal's flags for an indefinite unit, a
 typecheck-only compile derivation per signature and module, and the
 signatures' interfaces in the install.
 
+*** Bugs found by reading the code
+:PROPERTIES:
+:CUSTOM_ID: code-reading-bugs
+:END:
+
+Found while listing [[#reimplemented-upstream][re-implemented upstream knowledge]], and reproduced on
+2026-11-27 with scratch projects built in the test store
+(=/tmp/bug-experiments/=); plain cabal builds all four projects. No
+package of the sample hits them: the sample's packages that pass use
+=-main-is= in test suites and benchmarks, which the harness doesn't
+build.
+- *A flag argument equal to a module name.* An executable with =main-is:
+  Hello.hs=, =module Hello= and =ghc-options: -main-is Hello=. =isTarget=
+  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::418][UnitPlan.hs:418]]) drops every flag equal to a module name, so
+  =-main-is= takes the next flag, and the compile derivation fails:
+  "Can't parse -main-is "-hide-all-packages" as an identifier or
+  module". The latest versions of 120 Hackage packages use =-main-is=,
+  mostly in test suites and benchmarks, which =cabal test= and =cabal
+  bench= build. Fix: the fork's record of the GHC call
+  ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]), where input modules and files have fields of
+  their own.
+- *A module name that isn't ASCII.* A module =Ärger=: =storeNameify= keeps
+  the =Ä=, sandstone can't add a store object with that name, and the
+  unit plan fails on a pattern match at [[file:sandstone/src/Sandstone/CompileModules.hs::164][CompileModules.hs:164]]. Fix:
+  store names of ASCII characters only, by hnix-store's validator.
+- *A module name with an apostrophe.* A module =Helper'=: the compile
+  derivation's script copies =dist/build/.../Helper'.o= without quotes,
+  bash reads the apostrophe as a quote, and =cp= fails: "missing
+  destination file operand". Fix: quote the paths, or pass them as
+  arguments or structured attributes.
+- *A dependency closure that takes time per path.* =dependencyClosure=
+  ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recurses once per path through the dependency graph,
+  without memoising, and runs for every unit; the number of paths grows
+  exponentially with a plan's depth. haskell-language-server's plan (285
+  units) takes 4.3 million calls, 1.8 million for one unit, and a copy
+  of the function compiled with =-O= takes 4.2 s for one pass over all
+  units; the tool makes more than one. cabal-install's
+  =InstallPlan.dependencyClosure= is memoised.
+- *=cabal sandstone= misses imported project files.* A =cabal.project=
+  with =import: settings.config=: the standalone command puts only
+  =.cabal= files and files named =cabal.project*= into the project
+  description (=isPlanningInput=, [[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]), so the planning
+  derivation fails: "settings.config: withBinaryFile: does not exist".
+  The build backend plans on the host, where cabal reads it. Fix: the
+  files that cabal-install reads while planning.
+
 *** Programs and libraries that neither build has
 :PROPERTIES:
 :CUSTOM_ID: problem-missing-programs
@@ -1231,8 +1277,8 @@ The tool computes things again that GHC, Cabal, Nix or a library already
 computes. Each copy can drift from what upstream does, and we'd maintain
 it forever. Following [[#design-decisions][the design decisions]], each of these should become
 a call of upstream code or arguments, or an upstream change. The lists
-come from reading the code on 2026-11-27; "likely bug" means a bug found
-by reading, not by a test. Don't add to them: a new need goes through
+come from reading the code on 2026-11-27; the bugs among them are
+reproduced in [[#code-reading-bugs][Bugs found by reading the code]]. Don't add to them: a new need goes through
 GHC, the fork or a library from the start.
 
 ** GHC and Cabal knowledge
@@ -1280,9 +1326,9 @@ Which modules run code at compile time:
 
 Cabal's GHC call, parsed from text (the record removes all of these):
 - =isTarget= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::418][UnitPlan.hs:418]]) finds the module names and the main module's
-  file among the flags, which needed [[#problem-main-module-path][the ./ fix]]. Likely bug: it drops
-  any flag equal to a module name, such as the argument of =-main-is
-  Foo=, and =-main-is= then takes the next flag. Cabal has
+  file among the flags, which needed [[#problem-main-module-path][the ./ fix]]. It drops any flag
+  equal to a module name, such as the argument of =-main-is Foo=, and
+  =-main-is= then takes the next flag ([[#code-reading-bugs][a bug]]). Cabal has
   =ghcOptInputModules= and =ghcOptInputFiles=.
 - =dropParallelFlags= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::25][GhcArguments.hs:25]]) and the =--make= and =-no-link=
   filter: =-jsem= stays, and a user's =+RTS= flags go. Cabal has
@@ -1360,13 +1406,14 @@ Cabal's package layout, registration and build steps:
   cabal-install has =DistDirLayout=.
 
 cabal-install's planning and fetching:
-- =dependencyClosure= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recurses without memoising, which
-  is exponential on diamond-shaped plans (not measured). cabal-install
+- =dependencyClosure= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recurses without memoising, once
+  per path through the plan, which takes 4.2 s per pass on
+  haskell-language-server's plan ([[#code-reading-bugs][a bug]]). cabal-install
   has =InstallPlan.dependencyClosure=.
 - =isProjectTarget= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::258][Project.hs:258]]) works out again what =cabal build
   all= selects; cabal-install resolves targets itself.
 - =cabal sandstone= takes its planning inputs by file name
-  ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]); likely bug: it misses a project's =import:= files. The
+  ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]); it misses a project's =import:= files ([[#code-reading-bugs][a bug]]). The
   fork's =readProjectFilesConfig= and =findProjectPackages= (already
   called in ProjectPlan.hs) and =execRebuild='s list of read files know
   them.
@@ -1395,8 +1442,8 @@ hnix-store, where an upstream fix removes our copy:
   =^= and =!=, since hnix-store still uses =!=.
 - =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]) keeps Unicode letters, while
   store path names are ASCII (hnix-store's =validStorePathNameChar=, not
-  exported), and doesn't cap the length. Likely bug: a module with a
-  non-ASCII name, which GHC allows, gets an invalid derivation name.
+  exported), and doesn't cap the length. A module with a non-ASCII
+  name, which GHC allows, fails in the unit plan ([[#code-reading-bugs][a bug]]).
 - =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]) splits a sub-path off a store path with
   =/nix/store= hard-coded; Nix has =toStorePath=.
 - =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]) copies hnix-store-remote's
@@ -1464,8 +1511,8 @@ Common libraries:
   =BuildBackend.hs= and the tool's =BuildUnits.hs=, which a tab in a path
   breaks. aeson is a dependency already.
 - =shellQuote= ([[file:sandstone/src/Sandstone/CompileModules.hs::480][CompileModules.hs:480]]) quotes some script values, and
-  module paths go into the scripts unquoted. Likely bug: a module name
-  with an apostrophe, which GHC allows, breaks the script. Passing paths as
+  module paths go into the scripts unquoted, so a module name with an
+  apostrophe, which GHC allows, breaks the script ([[#code-reading-bugs][a bug]]). Passing paths as
   arguments or structured attributes avoids quoting.
 - Files are copied with =cp= processes and directories walked by hand
   (UnitPlan.hs, InstallUnit.hs, PackageSkeleton.hs, Build.hs) where
