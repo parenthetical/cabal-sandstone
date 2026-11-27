@@ -1701,6 +1701,46 @@ isn't an option: the executables would load GHC's shared libraries
 (GHC's closure is 3.9 GiB) and the tool's own library, whose path changes
 with every edit.
 
+** Kernel time in a batch build
+:PROPERTIES:
+:CUSTOM_ID: measurements-kernel-time
+:END:
+
+2026-11-27, during the harness's batch for [[#library-name-map][the library-name map]], while it
+compiled lens, Cabal and h-raylib, with
+[[file:/home/adriaan/mywork/cabal-benchmark/measure-cpu-split.py][measure-cpu-split.py]] (=/proc/stat=, the =cpu.stat= of
+=nix-daemon.service=, and every process's times sampled every 0.5 s and
+every 50 ms). The daemon runs builds with =use-cgroups = false=, so its
+cgroup holds the daemon and every build, and counts processes that
+exited.
+- The machine had 13 to 15 of its 22 cores busy; 28% of that was kernel
+  time (system, irq, softirq). iowait was 0.1%, so dm-crypt and the disk
+  don't hold it back. The daemon's build directory and =/tmp= have been
+  on tmpfs since 12:42 that day (the user's configs commit 0ac546d), and
+  the user saw a similar kernel share before, which also points away
+  from the disk.
+- The daemon's cgroup used 9 to 10 cores, 28 to 31% of it in the kernel:
+  2.6 to 3.2 cores.
+- GHC spent 5% of its time in the kernel. =cp= in the compile scripts
+  (84 to 87%), =bash= (86%) and the daemon's forked children before they
+  run the builder (=exe=, 39 to 70%) spent most of theirs there. These
+  together account for about 1 core of kernel time.
+- The other 1.5 to 2 cores of kernel time aren't in any process that a
+  50 ms sampler sees: they're spent in the parts of a process's life
+  that are too short, such as the sandbox's setup before the builder
+  starts and its teardown at exit. A sandbox bind-mounts each store path
+  of the derivation's inputs: running compile and install derivations
+  had 172, 198 and 466 mounts (h-raylib's =Camera3D= compile had 455
+  store paths), and the build started about 14 derivations a second.
+  Thousands of mounts and unmounts a second, under the kernel's global
+  mount lock, would explain both the kernel time and the idle cores.
+  Not proven: =perf= isn't installed and =perf_event_paranoid= is 2, so
+  the kernel time isn't attributed to system calls yet. =perf record -a=
+  or bpftrace as root would.
+If it's the mounts, fewer store paths per sandbox would help: sandstone
+gives every module's outputs a store path of its own, and a compile
+derivation's inputs are the outputs of every module it reads.
+
 * Things to know
 :PROPERTIES:
 :CUSTOM_ID: things-to-know
