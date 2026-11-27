@@ -153,10 +153,10 @@ rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
 parseDerivingPath :: Text -> Either String SingleDerivedPath
 parseDerivingPath text =
   either (\invalid -> Left $ "not a deriving path: " <> T.unpack text <> ": " <> show invalid) Right $
-    parseSingleDerivedPath storeDir (T.replace "^" "!" text)
+    parseSingleDerivedPath storeDir text
 
 renderDerivingPath :: SingleDerivedPath -> Text
-renderDerivingPath = T.replace "!" "^" . singleDerivedPathToText storeDir
+renderDerivingPath = singleDerivedPathToText storeDir
 
 -- | A list of command line arguments or paths as the value of one
 -- environment variable.
