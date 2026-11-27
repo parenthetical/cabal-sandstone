@@ -205,8 +205,17 @@ packages that plain cabal builds: the harness runs plain cabal only on a
 package that fails. Of those 452, the backend builds 400. All problems
 together block 716 candidates. The results and the script from before
 are in =results.tsv.before-include-directories-fix= and
-=count-blocked-packages.py.before-include-directories-fix=; the table
-below is this count.
+=count-blocked-packages.py.before-include-directories-fix=.
+
+Counted again after [[#package-rules][the per-package rules]], for which the harness built
+again the 9 sample packages that failed on them. X11, pcap,
+postgresql-libpq and hasql-check pass. Plain cabal fails on pcap for
+lack of libpcap in =plainCabalShell=, so pcap now counts among the
+packages that it builds. Of those 453, the backend builds 404. All problems
+together block 573 candidates. The results and the script from before
+are in =results.tsv.before-package-rules= and
+=count-blocked-packages.py.before-package-rules=; the table below is
+this count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -214,23 +223,23 @@ not, out of 15,418; the sample packages that fail on it and that plain
 cabal builds; and the sample packages that fail on it where plain cabal
 fails too, for another reason.
 
-| Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
-|--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
-|                191 |                          4 |                             5 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | X11, readline, load-font, pcap, postgresql-libpq-configure |
-|                165 |                          8 |                             4 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 5 more                  |
-|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                  | gtk, gnutls, cef3-raw                                      |
-|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
-|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk3, sdl2-image, mpv-bindgen-sys and 11 more              |
-|                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
-|                 24 |                          8 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                    | dear-imgui-raw, simple-cairo                               |
-|                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                               |
-|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython                |
-|                 13 |                          7 |                             1 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz, digest-sig, hasktorch-signatures-types, moo-nad      |
-|                  3 |                          2 |                             0 | Not examined, or open                           | FreeTypeGL, ymonad                                         |
-|                  2 |                          1 |                             0 | [[#problem-include-root][Headers relative to an include root]]             | evdev                                                      |
-|                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                                    |
-|                  1 |                          1 |                             0 | [[#problem-splice-module-source][A splice that reads another module's source]]     | haskell-debugger                                           |
-|                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                    | erebos-tester                                              |
+| Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                              |
+|--------------------+----------------------------+-------------------------------+-------------------------------------------------+-------------------------------------------------------|
+|                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more             |
+|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                  | gtk, gnutls, cef3-raw                                 |
+|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                         |
+|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk3, sdl2-image, mpv-bindgen-sys and 11 more         |
+|                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays             |
+|                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                   |
+|                 24 |                          8 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                    | dear-imgui-raw, simple-cairo                          |
+|                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                          |
+|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython           |
+|                 13 |                          7 |                             1 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz, digest-sig, hasktorch-signatures-types, moo-nad |
+|                  6 |                          2 |                             1 | [[#problem-include-root][Headers relative to an include root]]             | evdev, FreeTypeGL, sindre                             |
+|                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                               |
+|                  1 |                          1 |                             0 | [[#problem-splice-module-source][A splice that reads another module's source]]     | haskell-debugger                                      |
+|                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                    | erebos-tester                                         |
+|                  1 |                          1 |                             0 | Not examined                                    | ymonad                                                |
 
 - The fixes of [[#problem-main-module-path][the main module named with ./]], which blocked 63
   candidates, and of the pragma scan, which blocked 201, took two
@@ -278,9 +287,16 @@ fails too, for another reason.
   whether today's =plainCabalShell= builds it is open. haskell-debugger
   fails on [[#problem-splice-module-source][a splice that reads another module's source]]. EtaMOO,
   haskell-cnc and HaskellTorrent fail with plain cabal too.
+- After [[#package-rules][the per-package rules]], readline and load-font still fail:
+  haskell.nix has no rule for them. Of the packages that failed through
+  X11, xmonad-utils now fails on =extra-libraries: crypt=, which the map
+  lacks, sindre on =ft2build.h= ([[#problem-include-root][headers relative to an include root]],
+  where FreeTypeGL is now too), and aosd in glib; plain cabal fails on
+  all three.
 - Together the problems block 1,514 candidates; 1,422 after the
   library-name map, 1,242 after the argument length fix, 716 after the
-  include directories fix; a candidate that two
+  include directories fix, 573 after the per-package rules; a candidate
+  that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -432,6 +448,18 @@ packages too (=C_INCLUDE_PATH=, as system dependencies get), which is
 what a distribution's =/usr/include= amounts to; or leave it to the
 package, whose header assumes more than its =.pc= file says.
 
+The reverse case: a header that only a =.pc= file's =Cflags= finds.
+FreeType keeps =ft2build.h= in =include/freetype2=. =sindre= 0.6's
+=Xft.hsc= includes libXft's =Xft.h=, which includes =ft2build.h=; the
+library map gives the unit the =include= directories of libXft and what
+it propagates, not =include/freetype2=. Plain cabal fails on it too.
+=FreeTypeGL= 0.0.4's
+C sources include =ft2build.h= and name neither FreeType nor a
+pkg-config module, only the Haskell package freetype2, which bundles
+FreeType without installing its headers. Mitigation for both: give a
+library map package's include directories from its =.pc= files'
+=Cflags= too.
+
 *** Programs that the sandbox doesn't have
 :PROPERTIES:
 :CUSTOM_ID: problem-sandbox-programs
@@ -517,7 +545,8 @@ sandbox is the next question: it is a program from libpq, so it needs a
 rule like those for [[#problem-missing-programs][programs]]. Since [[#problem-planned-headers][the fix]], postgresql-libpq waits for
 postgresql-libpq-configure, whose configure script fails in the sandbox:
 it finds neither pkg-config nor =pg_config=. haskell.nix's per-package
-rule gives it postgresql's dev output and =pg_config=.
+rule gives it postgresql's dev output and =pg_config=; with
+[[#package-rules][the per-package rules]], postgresql-libpq builds.
 
 Mitigations:
 - Wait for such dependencies to be installed, the way a unit already
@@ -2134,7 +2163,7 @@ Steps:
    the expression reports the rules it can't use. A =mkForce= rule
    replaces the libraries that the cabal file names (discount's takes the
    place of =extra-libraries: markdown=), so the map says whether a rule
-   replaces or adds.
+   replaces or adds. Done in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::6fe99f4e56f134d373e811aa54255a75d0dcf47b][6fe99f4]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::6fe99f4e56f134d373e811aa54255a75d0dcf47b][review]]): [[#package-rules][The per-package rules]].
 4. *Upstream what the harness needs*, in our copy first, then as pull
    requests to haskell.nix.
 
@@ -2389,6 +2418,93 @@ to argument length, pcap to the per-package rules.
   =libraryAdditions=. Checked by evaluating a NixOS configuration with the
   flake's module (=/tmp/nixos-module-check/check.nix=), not by building
   one.
+
+*** The per-package rules
+:PROPERTIES:
+:CUSTOM_ID: package-rules
+:END:
+
+Step 3 of [[#haskell-nix-maps][the plan above]], built on 2026-11-27 in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::6fe99f4e56f134d373e811aa54255a75d0dcf47b][6fe99f4]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::6fe99f4e56f134d373e811aa54255a75d0dcf47b][review]]):
+- [[file:nix/library-map.nix][nix/library-map.nix]] calls =configuration-nix.nix= as a plain function
+  and writes the =libs= of each component's rule into the library map's
+  file, under =packages=, by package and by Cabal's component name
+  (=lib=, =exe:NAME=), with the outputs of the packages and of what they
+  propagate. It unwraps =mkIf= and =mkForce=; a =mkForce= rule replaces
+  the outputs of the component's =extra-libraries=. On our nixpkgs it
+  reads 8 rules: X11, odbc, terminfo, discount (=mkForce=),
+  bindings-GLFW, GLFW-b, pcap and postgresql-libpq-configure. The other
+  settings, such as patches, build tools and network's rule for old
+  macOS SDKs, are listed under =settingsNotRead=.
+- The tool gives a unit the outputs of its components' rules with those
+  of its =extra-libraries= ([[file:cabal-sandstone/src/CabalSandstone/LibraryMap.hs::74][componentLibraryOutputs]], [[file:cabal-sandstone/src/CabalSandstone/Project.hs::586][libraryOutputsFor]]).
+- A unit gets these outputs in two ways. As before, as
+  =--extra-include-dirs= and =--extra-lib-dirs=, which Cabal's header
+  checks and GHC's compiles see and the registration records. And now
+  also on =PATH=, =PKG_CONFIG_PATH=, =C_INCLUDE_PATH= and =LIBRARY_PATH= in its configure,
+  unit plan and install derivations ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::334][Project.hs:334]], [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::351][UnitPlan.hs:351]]),
+  because Cabal doesn't pass the flags to a configure script
+  ([[file:cabal/Cabal/src/Distribution/Simple/ConfigureScript.hs::179][ConfigureScript.hs:179]]). That's also why X11 failed with the
+  library map alone: its =extra-libraries= (X11, Xrandr, Xext) were in
+  the map, and its configure script found no X libraries.
+Test: [[file:test/package-rules.sh][package-rules.sh]], an executable that uses postgresql-libpq and
+X11 from Hackage. It checks that libpq loads and that X11 was compiled
+with Xinerama and XScreenSaver, which only the rule names. Without the
+change, X11's configure script fails. The harness's results are in
+[[#problem-counts][the counts]].
+
+*For John to check.* The user picked how a unit gets the packages, the
+fourth of these options; the others are recorded here:
+1. =--system-dependency= for all units: works without code, and every
+   unit gets every rule's packages, so any change rebuilds everything.
+2. Configure flags only, as the library map did: configure scripts don't
+   see them, and programs such as =pg_config= aren't on =PATH=.
+3. The environment only: compile derivations don't get the variables,
+   and the registration doesn't record the directories.
+4. Both, for the rules' and the library map's packages. Chosen: it
+   covers all the packages that the harness found, without a fork
+   change, and it is what haskell.nix's =buildInputs= amount to.
+5. Flags only, with a fork change; see [[#configure-script-flags][below]].
+Decisions in the build that John may want to change:
+- The rules are in the library map's file, not a file of their own, so
+  the tool, the wrapper, the flake, the NixOS module and the tests take
+  them without a new option. The library map now says which C libraries
+  a unit gets, by =extra-libraries= name and by package.
+- Only =libs= is read. Rules with version conditions, and settings that
+  need haskell.nix's module configuration, aren't used.
+- A unit that builds a whole package gets the rules of all its
+  components, and if one of them replaces its =extra-libraries=, none of
+  the names add outputs.
+- The library map's outputs now reach configure scripts too, so every
+  unit with =extra-libraries= has new configure, unit plan and install
+  derivations once.
+- readline and load-font have no rule in haskell.nix. Their rules belong
+  in our copy of haskell.nix, as step 4 says.
+
+**** A possible upstream fix: Cabal passes the directories to configure scripts
+:PROPERTIES:
+:CUSTOM_ID: configure-script-flags
+:END:
+
+The fifth option, for later. Cabal's =runConfigureScript= would add
+=--extra-include-dirs= to the script's =CPPFLAGS= and =--extra-lib-dirs=
+to its =LDFLAGS=; a rule's programs would go in =--extra-prog-path=,
+which Cabal already puts on the script's =PATH=
+([[file:cabal/Cabal/src/Distribution/Simple/ConfigureScript.hs::170][ConfigureScript.hs:170]]). Then a unit gets its libraries in one way,
+as configure flags. Advantages:
+- One mechanism instead of two, inside Cabal, where the flags are known.
+- It fixes the same thing for every Cabal user who passes
+  =extra-include-dirs= in =cabal.project=, so it could go upstream.
+- The builders wouldn't need the library outputs in their environment,
+  and derivations wouldn't change when a library's =bin= or =include=
+  moves.
+Drawbacks:
+- A change to maintain in the fork until upstream takes it.
+- A rule that adds a package only for its =.pc= files needs
+  =PKG_CONFIG_PATH=, which none of the flags set; a configure script
+  that runs =pkg-config= wouldn't find the module. The environment sets
+  it.
+- A configure script that ignores =CPPFLAGS= and =LDFLAGS= still doesn't
+  see the libraries. Autoconf's checks use them.
 
 ** Gaps in nixpkgs' pkg-config data
 :PROPERTIES:
