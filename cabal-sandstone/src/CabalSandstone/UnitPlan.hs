@@ -21,6 +21,7 @@ module CabalSandstone.UnitPlan
 import Control.Monad (forM_, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
+import Data.Char (isSpace)
 import Data.Graph (reachable, vertices)
 import Data.List qualified as List
 import Data.List.NonEmpty qualified as NEL
@@ -676,14 +677,28 @@ nonHaskellFilesBelow directory = filter (not . isHaskellSource) <$> filesBelow d
             else filesBelow path
           else pure [path]
 
--- | Whether a module's @LANGUAGE@ pragmas turn on an extension with
--- splices. @TemplateHaskellQuotes@ has quotes only.
+-- | Whether a module's @LANGUAGE@ or @OPTIONS_GHC@ pragmas turn on an
+-- extension with splices. This also counts pragmas that GHC ignores or
+-- CPP drops, since an extra one only makes the module wait for its
+-- dependencies' objects.
 sourceEnablesSplices :: Text -> Bool
-sourceEnablesSplices source = any enables (filter ("LANGUAGE" `T.isInfixOf`) (T.lines source))
+sourceEnablesSplices source = any enablesSplices (sourcePragmas source)
   where
-    enables line =
-      let withoutQuotesOnly = T.replace "TemplateHaskellQuotes" "" line
-      in "TemplateHaskell" `T.isInfixOf` withoutQuotesOnly || "QuasiQuotes" `T.isInfixOf` line
+    enablesSplices (name, contents)
+      | name == "language" = any (`elem` ["TemplateHaskell", "QuasiQuotes"]) (T.split isExtensionSeparator contents)
+      | name `elem` ["options_ghc", "options"] = any (`elem` ["-XTemplateHaskell", "-XQuasiQuotes"]) (T.words contents)
+      | otherwise = False
+    isExtensionSeparator character = character == ',' || isSpace character
+
+-- | Each pragma of a source, as its name in lowercase and its contents.
+sourcePragmas :: Text -> [(Text, Text)]
+sourcePragmas source = case T.breakOn "{-#" source of
+  (_, rest)
+    | T.null rest -> []
+    | otherwise ->
+        let (pragma, afterPragma) = T.breakOn "#-}" (T.drop 3 rest)
+            (name, contents) = T.break isSpace (T.stripStart pragma)
+        in (T.toLower name, contents) : sourcePragmas (T.drop 3 afterPragma)
 
 dottedName :: Module -> Text
 dottedName = T.intercalate "." . NEL.toList . moduleName
