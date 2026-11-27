@@ -636,17 +636,36 @@ changes the skeleton, so every source of its unit compiles again and the
 unit links again.
 
 To do:
-- [ ] The fork: write the calls of extra sources, and use built ones.
-- [ ] sandstone: a compile derivation for one non-Haskell source.
-- [ ] The backend: the configure derivation writes the calls, the unit
+- [X] The fork: write the calls of extra sources, and use built ones
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::5dd160894a25fd68a086853fde02bbf6be8f970d][5dd1608]]: =--write-extra-source-commands= and
+  =--extra-sources-are-built=).
+- [X] sandstone: a compile derivation for one non-Haskell source
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::0b3646af26e49bc00d62a65bcfd013ab8d5929cb][0b3646a]]: =writeSourceDerivation=, and
+  =writeSourceObjectTreeDerivation=, which gets the objects as arguments).
+- [X] The backend: the configure derivation writes the calls, the unit
   plan writes a derivation per source, the install derivation links
-  their objects. Tested with a fixture that has C and C++ sources, a C
-  =main-is=, assembly and Cmm.
-- [ ] Packages of the sample, built again after deleting their lines
-  from =results.tsv=: =splitmix=, =primitive=, =zlib= (C), =crypton=,
-  =blake3=, =rounded-hw= (assembly), =atomic-primops=,
-  =ghc-stack-profiler=, =ghc-lib-parser= (Cmm), =double-conversion=,
-  =hermes-json=, =digest= (C++), and =duckdb-haskell=.
+  their objects ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4732ecca3ff7eeb4fd35cf678c8d9ba3a19fb06f][4732ecc]]). [[file:test/extra-sources.sh][test/extra-sources.sh]] builds a fixture with
+  C, C++, assembly and Cmm sources and a C =main-is=, and checks that an
+  edit of one source compiles the sources again and no module.
+- [X] Packages of the sample, built again on 2026-11-27 after deleting
+  their lines from =results.tsv= (the old file is
+  =results.tsv.before-extra-source-derivations=): =splitmix=,
+  =primitive=, =zlib= (C), =crypton=, =blake3= (assembly),
+  =atomic-primops=, =ghc-stack-profiler=, =ghc-lib-parser= (Cmm),
+  =double-conversion=, =hermes-json= and =digest= (C++) passed.
+  =rounded-hw= has assembly too, but a custom =Setup.hs=, so it's built
+  whole. =duckdb-haskell=: its 1,164 C++ compile derivations ran in
+  parallel, and the batch of all 12 packages took 599 seconds; the
+  sequential build took hours. It doesn't build, for two reasons that
+  aren't the extra sources':
+  - =fsst_avx512.cpp= doesn't compile with GHC's C++ compiler, GCC 15.2:
+    =libfsst.hpp= uses =uint8_t= without including =<cstdint>=. The same
+    compiler outside any build system fails the same way, so plain cabal
+    would too; with its 1,165 files one at a time, it timed out after
+    the 30 minutes that this run allowed (=PACKAGE_TIMEOUT_SECONDS=1800=).
+  - 141 of the compile derivations were killed with signal 9 in the
+    batch build, and one more in each of the two builds after it
+    ([[#signal-9-kills][signal 9 kills]]).
 
 **** Later: optimizations and follow-ups
 :PROPERTIES:
@@ -874,14 +893,9 @@ Not fixed:
 :END:
 
 Where the first run over the whole sample stopped, 2026-11-27 00:40:
-- =duckdb-haskell= has no line in =results.tsv=: the user aborted the
-  run on 2026-11-27 during its plain cabal fallback, which took hours
-  (1,165 C++ files, see [[#problem-extra-sources-sequential][extra sources]]). The backend had failed after
-  about 40 minutes of compiling: "duckdb/third_party/fsst/libfsst.hpp:39:9:
-  error: 'uint8_t' does not name a type", in =fsst_avx512.cpp=, not
-  examined; plain cabal hadn't got that far. Rerun it after the
-  extra sources fix, which the user wants next, so it builds in
-  parallel.
+- =duckdb-haskell= builds its C++ sources in parallel since the
+  [[#problem-extra-sources-sequential][extra sources]] fix, and fails on a source that GCC 15.2 rejects,
+  as plain cabal would.
 - The extra sources plan and [[#haskell-nix-maps][the haskell.nix plan]] fit together: one is
   about how a unit's C and C++ sources compile, the other about which
   system libraries a unit gets; they meet in the inputs of each
@@ -987,6 +1001,11 @@ On 2026-11-26, with GHC 9.14.1:
   doesn't know the executable directory.
 - An installed unit's link is made before cabal registers it; if cabal
   stops in between, the next run finds it installed but not registered.
+- A local package with =build-type: Simple= enters the store with only
+  the files that =cabal sdist= archives (=packageSourceFiles=,
+  [[file:cabal-sandstone/src/CabalSandstone/Build.hs::148][Build.hs:148]]). A header that no field of the cabal file names, such
+  as one next to a C source, is then missing from its derivations, while
+  plain cabal finds it in the package's directory.
 - Paths in =cabal.project= such as =extra-lib-dirs= stay in the plan file
   as written, absolute ones included.
 - Using the self-built tool as the backend day to day needs a wrapper
@@ -1082,6 +1101,14 @@ Reruns pass.
   =compile-Futhark.Server= (futhark), one kill in 6497 builds. The two
   batches of 100 before it, with 43 and 46 project derivations, had
   none.
+- Batch =20261127T020803= (12 packages, 2026-11-27 at about 02:10) lost
+  141 of =duckdb-haskell='s 1,164 C++ compile derivations, and the two
+  builds after it one each. Each of these runs =g++= on a large DuckDB
+  source, with up to 22 at a time. Again no OOM kill in =memory.events=
+  of =system.slice=, =nix-daemon.service= or =user.slice=; earlyoom
+  reported 37 GB of 54 GB available and 26.7 GB of 64 GB swap free at
+  02:16, and logged no kill. That's the most kills in one build so far,
+  all of them in heavy C++ compiles.
 
 ** Ideas
 :PROPERTIES:
