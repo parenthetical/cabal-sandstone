@@ -66,6 +66,6 @@ wrapperVariable name = "CABAL_SANDSTONE_" <> concatMap upperSnakeCase name
       | otherwise = [toUpper character]
 
 storeObjectOf :: Text -> Either String StorePath
-storeObjectOf path = case T.splitOn "/" path of
-  "" : "nix" : "store" : object : _ -> parseStorePath ("/nix/store/" <> object)
-  _ -> Left $ T.unpack path <> " is not in the Nix store"
+storeObjectOf path =
+  either (\invalid -> Left $ T.unpack path <> " is not in the Nix store: " <> show invalid) (Right . fst) $
+    parsePathAndSubpathFromText storeDir path
