@@ -4,15 +4,10 @@
   sandstoneSource ? ./sandstone,
   cabalSource ? ./cabal,
   haskellNixSource ? ./haskell.nix,
-  # Upstream hnix-store at the commit that flake.lock pins, with its
-  # submodule, which hnix-store's overlay reads test data from.
-  hnixStoreSource ?
-    let lockedHnixStore = (builtins.fromJSON (builtins.readFile ./flake.lock)).nodes.hnix-store-source.locked;
-    in builtins.fetchGit {
-      inherit (lockedHnixStore) url rev;
-      submodules = true;
-      shallow = true;
-    },
+  # hnix-store's overlay reads test data from its own submodule, the Nix
+  # repository, so the checkout needs `git submodule update --init
+  # --recursive`.
+  hnixStoreSource ? ./hnix-store,
   pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
 }:

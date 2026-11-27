@@ -19,7 +19,7 @@
       flake = false;
     };
     # hnix-store's overlay reads test data from its submodule, the Nix
-    # repository. default.nix fetches the commit that flake.lock pins.
+    # repository.
     hnix-store-source = {
       url = "git+https://github.com/haskell-nix/hnix-store?ref=master&submodules=1&shallow=1";
       flake = false;
