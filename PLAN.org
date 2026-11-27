@@ -140,6 +140,55 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
   (=dist/build/NAME/NAME=).
 - The rest of [[#compatibility-next-steps][the harness's next steps]].
 
+** Switching between the backend and plain cabal
+:PROPERTIES:
+:CUSTOM_ID: next-backend-mode-switch
+:END:
+
+Needs a design review, with John. On 2026-11-27 ghcid didn't start in
+this repository after builds with the backend: GHCi found cabal-install's
+inplace registration unusable because of "missing dependencies", such as
+=HTTP-4000.5.0-674b…=. Those are registered only in the backend's store
+of the project, =dist-newstyle/build-backend/store=, and ghcid ran =cabal
+repl= with =CABAL_BUILD_BACKEND= unset, as [[#running-things][running things]] said then, so
+cabal used the user's store (=~/.local/state/cabal/store=), which doesn't
+have them.
+
+The two modes share a =dist-newstyle=: the inplace package database
+(=dist-newstyle/packagedb/COMPILER=), where both register the project's
+libraries, and the caches under =dist-newstyle/cache= and
+=dist-newstyle/build=. Each has its own store: the backend
+=dist-newstyle/build-backend/store=, plain cabal the user's. A unit has
+the same id in both, so an inplace registration that one mode wrote can
+name dependencies that only the other mode's store has.
+
+Not settled: plain cabal should then have planned to build HTTP into its
+own store, but its plan listed only cabal-sandstone. The improved plan's
+cache key has the project config, which carries the backend setting
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::728][ProjectPlanning.hs:728]]), so a switch should invalidate it. Settle that
+first: in a small project with a Hackage dependency and two local
+libraries, build with the backend, then run =cabal repl -v2= in the same
+directory with =CABAL_BUILD_BACKEND= empty, and look at the plan, at the
+package databases GHCi gets, and at whether ghcid's daemon got the
+variable at all.
+
+Options:
+- Keep the modes apart: with a backend, the fork puts everything that
+  names the backend's store under =dist-newstyle/build-backend=, as it
+  does for the store and the inplace links already: the inplace package
+  database, the plan caches and the per-unit caches. A switch then builds
+  again what the other mode built, which costs the backend little, since
+  Nix keeps its builds. The modes can't meet.
+- Make the mode part of every cache and registration: a switch
+  re-registers and builds the inplace units again for the current mode.
+  This is how cabal invalidates otherwise, with more places to get right.
+- Refuse: record the mode in =dist-newstyle=, and when the other mode
+  built it, stop with a message that suggests =--builddir=. A stopgap.
+- In our own work: run ghcid with the backend, as =nix-shell -A shell=
+  sets it, or plain cabal with a =--builddir= of its own.
+[[#next-backend-features][Registration after the link]] is about the same store's consistency;
+review the two together.
+
 ** GHC: which modules need their imports' objects
 :PROPERTIES:
 :CUSTOM_ID: next-ghc-objects-needed
@@ -1711,6 +1760,10 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   its units into cabal's store, which the fork means to avoid: cabal
   built that store's units and the backend can't build on them. Not
   tried.
+- *Switching modes in one =dist-newstyle=.* Plain cabal in a
+  =dist-newstyle= that the backend built finds inplace registrations whose
+  dependencies are only in the backend's store ([[#next-backend-mode-switch][switching between the
+  backend and plain cabal]]).
 - A unit built whole gives its dependents no cutoff: they take its whole
   install output. The same goes for a library whose installed
   registration can have include directories ([[#problem-planned-headers][include directories of
@@ -1776,10 +1829,13 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   [[file:cabal.project][cabal.project]].
 - The whole suite takes about 25 minutes; [[file:test/self-build.sh][test/self-build.sh]] takes about
   10 more after a change to the forks.
-- Typecheck the tool: ghcid in =nix-shell -A shell= with
-  =CABAL_BUILD_BACKEND= unset and a target such as
+- Typecheck the tool: ghcid in =nix-shell -A shell=, which sets
+  =CABAL_BUILD_BACKEND=, with a target such as
   =--target=lib:cabal-sandstone=, since the root project has all the forks'
-  packages. Or =nix-build -A cabal-sandstone=.
+  packages. Don't unset the variable: plain cabal in a =dist-newstyle= that
+  the backend built doesn't find the backend's units ([[#next-backend-mode-switch][switching between
+  the backend and plain cabal]]); give plain cabal a =--builddir= of its own.
+  Or =nix-build -A cabal-sandstone=.
 - Measurement scripts, run only when the user asks:
   [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]], [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]],
   [[file:test/measure-object-determinism.sh][measure-object-determinism.sh]] and [[file:test/measure-cpu-split.py][measure-cpu-split.py]]. The shell
