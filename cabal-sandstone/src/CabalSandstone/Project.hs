@@ -128,11 +128,18 @@ type UnitDerivations = Map UnitId UnitDerivation
 
 -- | Simple or Configure for a component that cabal-install configures
 -- in-process, so that its modules can be built separately. 'Nothing' for a
--- unit built whole.
+-- unit built whole. Backpack's units with signatures and their
+-- instantiations are built whole, since compile derivations don't
+-- typecheck signatures or write their interfaces.
 perModuleBuildType :: ElaboratedConfiguredPackage -> Maybe BuildType
 perModuleBuildType unit = case elabPkgOrComp unit of
   ElabPackage _ -> Nothing
-  ElabComponent _ -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf unit)
+  ElabComponent _
+    | usesBackpackSignatures -> Nothing
+    | otherwise -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf unit)
+  where
+    usesBackpackSignatures =
+      not (Map.null (elabLinkedInstantiatedWith unit)) || not (Map.null (elabInstantiatedWith unit))
 
 isBuiltWhole :: ElaboratedConfiguredPackage -> Bool
 isBuiltWhole = isNothing . perModuleBuildType

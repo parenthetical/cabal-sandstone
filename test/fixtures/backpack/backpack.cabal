@@ -1,0 +1,28 @@
+cabal-version: 3.0
+name:          backpack
+version:       0.1
+build-type:    Simple
+
+library name-signature
+  hs-source-dirs:   name-signature
+  signatures:       Name
+  build-depends:    base
+  default-language: Haskell2010
+
+library greeting
+  hs-source-dirs:   greeting
+  exposed-modules:  Greeting
+  build-depends:    base, backpack:name-signature
+  default-language: Haskell2010
+
+library english-name
+  hs-source-dirs:   english-name
+  exposed-modules:  Name
+  build-depends:    base
+  default-language: Haskell2010
+
+executable greet
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    base, backpack:greeting, backpack:english-name
+  default-language: Haskell2010
