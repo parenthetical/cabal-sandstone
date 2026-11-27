@@ -808,6 +808,8 @@ Where the first run over the whole sample stopped, 2026-11-27 00:40:
   the review of 2f01949 ([[#compatibility-tooling][the tooling]]); whether to close the harness's
   map under =Requires= (it blocks the GTK and GLib packages, see
   [[#problem-harness][the harness's problems]]); [[#signal-9-kills][the signal 9 kills]].
+- [[#haskell-nix-maps][System dependencies from haskell.nix's maps]]: the plan for the system
+  dependency problems; its first step also closes the harness's map.
 - After a fix: delete the affected packages' lines from =results.tsv=
   and run =build-sample.sh= again; it builds only packages without a
   line, and the store keeps everything else.
@@ -1223,6 +1225,57 @@ per-package rules, keyed by Cabal package, for =extra-libraries= without
 a =.pc= file, programs and environment variables, like cargo-dyndrv's
 =extern=. The crawl goes away once nixpkgs' =.pc= files name their
 requirements by store path.
+
+** System dependencies from haskell.nix's maps
+:PROPERTIES:
+:CUSTOM_ID: haskell-nix-maps
+:END:
+
+Plan, not started. Use haskell.nix's knowledge of system dependencies,
+not its builder: its maps and per-package rules are Nix data about
+nixpkgs, and the tool already takes such data from Nix expressions
+outside it. Everything on our side stays: cabal's planner, a derivation
+per module, early cutoff, dynamic derivations. What haskell.nix has is
+described in [[#problem-extra-libraries][the C library problem]] (checked at ican-group/haskell.nix
+83c3428).
+
+Steps, each written by a Nix expression the way [[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]]
+writes the pkg-config map today:
+1. *The pkg-config map* from haskell.nix's =lib/pkgconf-nixpkgs-map.nix=,
+   resolved against our pinned nixpkgs (its =lookupAttrsIn= drops names
+   our nixpkgs lacks). Only the modules that some Hackage package names
+   (the 395 in the harness's =pkg-config-modules=), since writing a
+   deriving path for each of its 5,850 lines evaluates thousands of
+   packages. No change to the tool; about half a day. It closes the
+   harness's map (the GTK and GLib packages), and users get a far
+   larger default map than the five libraries of =testPkgConfigMap=.
+   Start here.
+2. *A library-name map for =extra-libraries=* from haskell.nix's
+   =lib/system-pkgs.nix= (nixpkgs with =system-nixpkgs-map.nix= on top),
+   for the names that Hackage packages use, each entry in =tryEval=,
+   since a name whose attribute our nixpkgs lacks is an evaluation
+   error. The backend gives a unit the packages of its own names
+   (dev and library outputs), instead of =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES=
+   for all units. About 1 to 2 days.
+3. *Per-package rules* for what a cabal file doesn't say: the
+   unfinished part of [[#system-dependency-map][the system dependency map]]. Seed them from
+   haskell.nix's =modules/configuration-nix.nix= (=X11=, =pcap=,
+   =bindings-GLFW=, =terminfo=, =postgresql-libpq-configure= with
+   =pg_config=, about 30 packages). That file is a module-system module
+   (=config=, =mkForce=, compiler-version conditions), so port its
+   =libs= and =build-tools= entries by hand rather than evaluate it.
+   About 1 to 2 days for the backend's support, plus the port.
+
+Not to take: haskell.nix's builder, even for some units such as those
+with a custom Setup.hs, which would mix two build systems, lose our
+per-module cache and cutoff there, and give units that our plan doesn't
+expect; and its =plan-to-nix=, which would replace cabal's planner.
+
+Costs: haskell.nix as a pinned flake input, of which only =lib/= files
+are read (its overlays don't enter our evaluation); its maps follow its
+own nixpkgs, so moving its pin can change names, which =tryEval= and the
+filtered lookups absorb; it is Apache-2.0, so copied files would need
+attribution, imported ones don't.
 
 ** Gaps in nixpkgs' pkg-config data
 :PROPERTIES:
