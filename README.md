@@ -111,8 +111,9 @@ If `nix.package` is older than 2.36, the module makes `nixos-rebuild` fail
 with an error that says so. Its other options are for C libraries, see
 [Limits](#limits).
 
-code.obsidian.systems serves this repository and the forks of cabal and
-sandstone over SSH only, so the user that evaluates the configuration needs
+code.obsidian.systems serves this repository, the forks of cabal and
+sandstone, and the copy of haskell.nix over SSH only, so the user that
+evaluates the configuration needs
 SSH access there. `sudo nixos-rebuild switch` evaluates as root, which
 usually doesn't have your SSH key. `nixos-rebuild switch --sudo` evaluates
 and builds as you, and uses sudo only to activate the new system.
@@ -180,20 +181,9 @@ them, unless another project's links still point at them.
   The Nix builds run in a sandbox that can't see your system's libraries,
   so the backend has to know which Nix package provides each pkg-config
   module. It reads that from a map of pkg-config modules to Nix packages
-  ([nix/pkg-config-map.nix](nix/pkg-config-map.nix)). cabal's solver treats
-  a module that isn't in the map as missing. With the NixOS module,
-  `programs.cabal-sandstone.pkgConfigPackages` lists the packages whose
-  pkg-config modules, as their `meta.pkgConfigModules` lists them, go into
-  the map. Its default has only zlib. `pkgConfigAdditions` adds modules
-  that a package's metadata doesn't list, by name:
-
-  ```nix
-  programs.cabal-sandstone = {
-    enable = true;
-    pkgConfigPackages = [ pkgs.zlib pkgs.glib ];
-    pkgConfigAdditions = { "glib-2.0" = pkgs.glib; };
-  };
-  ```
+  ([nix/pkg-config-map.nix](nix/pkg-config-map.nix)), which has every
+  module of haskell.nix's `lib/pkgconf-nixpkgs-map.nix`. cabal's solver
+  treats a module that isn't in the map as missing.
 - A C library that a package names in `extra-libraries` comes from a
   second map, of library names to Nix packages
   ([nix/library-map.nix](nix/library-map.nix)), which has the names of
@@ -202,6 +192,16 @@ them, unless another project's links still point at them.
   and `--extra-lib-dirs`, and Cabal records them in a library's
   registration, so the units that depend on it link against them too. A
   name that the map doesn't have adds nothing.
+- With the NixOS module, `programs.cabal-sandstone.pkgConfigAdditions` and
+  `libraryAdditions` add entries to the two maps or replace them, by name:
+
+  ```nix
+  programs.cabal-sandstone = {
+    enable = true;
+    pkgConfigAdditions = { quantlib = pkgs.quantlib; };
+    libraryAdditions = { pcre = pkgs.pcre; };
+  };
+  ```
 - A C library that neither map has, and a program that a build runs, go
   in `programs.cabal-sandstone.systemDependencies`. The module passes them to
   the backend as `CABAL_SANDSTONE_SYSTEM_DEPENDENCIES`. Every unit gets

@@ -18,6 +18,24 @@
         "url": "ssh://git@code.obsidian.systems/src/cabal.git"
       }
     },
+    "haskell-nix-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795782433,
+        "narHash": "sha256-WMaq/QKRxuLgM4qq5B7qabcSzcqqxLH1IxcQcgkyiQM=",
+        "ref": "cabal-sandstone",
+        "rev": "5ad02e5b794fa1f2785eb2854f58a54cfcf78efc",
+        "shallow": true,
+        "type": "git",
+        "url": "ssh://git@code.obsidian.systems/src/haskell.nix.git"
+      },
+      "original": {
+        "ref": "cabal-sandstone",
+        "shallow": true,
+        "type": "git",
+        "url": "ssh://git@code.obsidian.systems/src/haskell.nix.git"
+      }
+    },
     "hnix-store-source": {
       "flake": false,
       "locked": {
@@ -41,6 +59,7 @@
     "root": {
       "inputs": {
         "cabal-source": "cabal-source",
+        "haskell-nix-source": "haskell-nix-source",
         "hnix-store-source": "hnix-store-source",
         "sandstone-source": "sandstone-source"
       }

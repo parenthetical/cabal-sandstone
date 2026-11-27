@@ -3,6 +3,7 @@
   # changes, or the flake's inputs.
   sandstoneSource ? ./sandstone,
   cabalSource ? ./cabal,
+  haskellNixSource ? ./haskell.nix,
   # Upstream hnix-store at the commit that flake.lock pins, with its
   # submodule, which hnix-store's overlay reads test data from.
   hnixStoreSource ?
@@ -239,7 +240,7 @@ rec {
   # default. The tests that change the map extend these arguments.
   testPkgConfigMapArguments = {
     inherit pkgs;
-    haskellNix = ./haskell.nix;
+    haskellNix = haskellNixSource;
   };
   testPkgConfigMap = import ./nix/pkg-config-map.nix testPkgConfigMapArguments;
 
@@ -247,7 +248,7 @@ rec {
   # default.
   testLibraryMap = import ./nix/library-map.nix {
     inherit pkgs;
-    haskellNix = ./haskell.nix;
+    haskellNix = haskellNixSource;
   };
 
   # The compiler that the tests pass to cabal-sandstone as a deriving path,

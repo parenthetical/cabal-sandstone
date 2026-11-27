@@ -12,6 +12,12 @@
       url = "git+ssh://git@code.obsidian.systems/src/cabal.git?ref=cabal-build-backend&shallow=1";
       flake = false;
     };
+    # Our haskell.nix copy, which nix/pkg-config-map.nix and
+    # nix/library-map.nix read.
+    haskell-nix-source = {
+      url = "git+ssh://git@code.obsidian.systems/src/haskell.nix.git?ref=cabal-sandstone&shallow=1";
+      flake = false;
+    };
     # hnix-store's overlay reads test data from its submodule, the Nix
     # repository. default.nix fetches the commit that flake.lock pins.
     hnix-store-source = {
@@ -20,14 +26,17 @@
     };
   };
 
-  outputs = { self, sandstone-source, cabal-source, hnix-store-source }:
+  outputs = { self, sandstone-source, cabal-source, haskell-nix-source, hnix-store-source }:
     let
       # The derivations that the tool writes are for x86_64-linux.
       system = "x86_64-linux";
+      pkgConfigMap = arguments: import ./nix/pkg-config-map.nix ({ haskellNix = haskell-nix-source.outPath; } // arguments);
+      libraryMap = arguments: import ./nix/library-map.nix ({ haskellNix = haskell-nix-source.outPath; } // arguments);
       project = import ./default.nix {
         inherit system;
         sandstoneSource = sandstone-source.outPath;
         cabalSource = cabal-source.outPath;
+        haskellNixSource = haskell-nix-source.outPath;
         hnixStoreSource = hnix-store-source.outPath;
       };
     in {
@@ -40,28 +49,30 @@
       };
 
       # The tool with another default compiler, package index, pkg-config
-      # map, library-name map or system dependencies, for example in a home-manager
-      # configuration:
+      # map, library-name map or system dependencies, for example in a
+      # home-manager configuration:
       #
       #   cabal-sandstone.lib.x86_64-linux.cabalSandstoneWith {
       #     ghc = pkgs.haskell.compiler.ghc9141;
       #     packageIndex = pkgs.all-cabal-hashes;
       #     pkgConfigMap = cabal-sandstone.lib.x86_64-linux.pkgConfigMap {
       #       inherit pkgs;
-      #       packages = [ pkgs.zlib pkgs.glib ];
-      #       additions = { "glib-2.0" = pkgs.glib; };
+      #       additions = { quantlib = pkgs.quantlib; };
+      #     };
+      #     libraryMap = cabal-sandstone.lib.x86_64-linux.libraryMap {
+      #       inherit pkgs;
+      #       additions = { pcre = pkgs.pcre; };
       #     };
       #     systemDependencies = [ (pkgs.lib.getDev pkgs.lmdb) (pkgs.lib.getLib pkgs.lmdb) ];
       #   }
       lib.${system} = {
         inherit (project) cabalSandstoneWith;
-        pkgConfigMap = import ./nix/pkg-config-map.nix;
-        libraryMap = import ./nix/library-map.nix;
+        inherit pkgConfigMap libraryMap;
       };
 
       nixosModules.default = import ./nix/nixos-module.nix {
         inherit (project) cabal-fork cabalSandstoneWith;
-        pkgConfigMap = import ./nix/pkg-config-map.nix;
+        inherit pkgConfigMap libraryMap;
       };
 
       devShells.${system}.default = project.shell;
