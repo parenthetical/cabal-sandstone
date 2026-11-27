@@ -1379,6 +1379,10 @@ On 2026-11-26, with GHC 9.14.1:
   plain cabal finds it in the package's directory.
 - Paths in =cabal.project= such as =extra-lib-dirs= stay in the plan file
   as written, absolute ones included.
+- A program path in the plan that's outside the store, such as an =ld=
+  that cabal finds in =/run/current-system/sw/bin=, isn't an input of the
+  project derivation ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][programStoreObjects]]). The unit derivations name a
+  path that the sandbox doesn't have. Not tested.
 - =cabal sandstone= can't plan a project that imports a URL or a file
   outside the project directory: planning runs in a derivation, which
   has neither. It stops with a message.
