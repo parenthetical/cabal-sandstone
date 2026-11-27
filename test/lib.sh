@@ -2,7 +2,7 @@
 # the log of test/build-fixture.sh.
 
 compiled_modules() {
-  grep -o "building '/nix/store/[a-z0-9]*-compile-[^']*" "$1" | sed 's/.*-compile-//; s/\.drv$//' | sort | tr '\n' ' ' || true
+  grep -o "building '/nix/store/[a-z0-9]*-compile-[^']*" "$1" | sed 's/.*-compile-//; s/\.drv$//' | LC_ALL=C sort | tr '\n' ' ' || true
 }
 
 expect_compiled() {
