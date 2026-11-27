@@ -1207,6 +1207,258 @@ Reruns pass.
 - Upstream to nixpkgs: complete =meta.pkgConfigModules= and check it
   ([[#nixpkgs-pkg-config-gaps][the gaps]]).
 
+* Re-implemented upstream knowledge
+:PROPERTIES:
+:CUSTOM_ID: reimplemented-upstream
+:END:
+
+The tool computes things again that GHC, Cabal, Nix or a library already
+computes. Each copy can drift from what upstream does, and we'd maintain
+it forever. Following [[#design-decisions][the design decisions]], each of these should become
+a call of upstream code or arguments, or an upstream change. The lists
+come from reading the code on 2026-11-27; "likely bug" means a bug found
+by reading, not by a test. Don't add to them: a new need goes through
+GHC, the fork or a library from the start.
+
+** GHC and Cabal knowledge
+:PROPERTIES:
+:CUSTOM_ID: reimplemented-ghc-cabal
+:END:
+
+Three upstream changes would remove most of this list:
+- *The fork writes Cabal's GHC call as a record.* Today it writes
+  =show (ghcPath, renderedArgs)= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::173][Modules.hs:173]]), and the tool parses the
+  text. For extra sources it already writes a record,
+  =ExtraSourceCommand=. =GhcOptions= ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::433][GHC.hs:433]]) has the input modules
+  and files, output directories, suffixes, job count, mode, extensions
+  and include paths as fields.
+- *GHC's =ghc -M -dep-json=*, on GHC's master since 7ece99a (GHC 10.1,
+  not 9.14): JSON Lines with each module's source file, boot flag, CPP
+  includes, imports by unit with their level (normal, quote, splice),
+  and preprocessor. It replaces our Makefile parsing, and the import
+  levels give [[#import-splice][Import splice]]. It doesn't say which modules need their
+  imports' objects. GHC computes that in its downsweep (=need_obj_set=
+  in =GHC/Driver/Downsweep.hs=, from =isTemplateHaskellOrQQNonBoot= in
+  =GHC/Unit/Module/ModSummary.hs=), so adding it to =-dep-json=, with
+  annotations and plugins, is a change to propose upstream. For GHC 9.14
+  that means a patched GHC, or the ghc library in the unit plan's
+  builder.
+- *hnix-store fixes*, in [[#reimplemented-nix][the list for Nix]].
+
+Which modules run code at compile time:
+- =sourceEnablesSplices= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::684][UnitPlan.hs:684]]) scans pragmas for
+  =TemplateHaskell= and =QuasiQuotes=. GHC's =getOptionsFromFile=
+  (=GHC/Parser/Header.hs=) turns a module's pragmas into flags, and
+  =isTemplateHaskellOrQQNonBoot= answers the question from the module
+  summary that =ghc -M= already builds. Ways to reuse it: link the ghc
+  library into the unit plan's builder, as a builder built with the
+  project's own GHC, since the library has to match it; or the
+  =-dep-json= field above.
+- =unitHasSplices= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::458][UnitPlan.hs:458]]) looks for =-XTemplateHaskell= in the
+  flags' text. Cabal has =usesTemplateHaskellOrQQ= (=BuildInfo.hs=) over
+  the component's extensions.
+- Annotations and plugins ([[#problem-annotations][Code that GHC runs at compile time]]) would
+  need more scanning of the same kind. Ask GHC instead.
+- =dynamicObjectFlags= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::465][UnitPlan.hs:465]]) adds =-dynamic-too= for
+  splices without checking whether the compiler is dynamic. Cabal's
+  =isDynamic= and =finalModBuildWays= decide that.
+
+Cabal's GHC call, parsed from text (the record removes all of these):
+- =isTarget= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::418][UnitPlan.hs:418]]) finds the module names and the main module's
+  file among the flags, which needed [[#problem-main-module-path][the ./ fix]]. Likely bug: it drops
+  any flag equal to a module name, such as the argument of =-main-is
+  Foo=, and =-main-is= then takes the next flag. Cabal has
+  =ghcOptInputModules= and =ghcOptInputFiles=.
+- =dropParallelFlags= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::25][GhcArguments.hs:25]]) and the =--make= and =-no-link=
+  filter: =-jsem= stays, and a user's =+RTS= flags go. Cabal has
+  =ghcOptNumJobs=, =ghcOptMode= and =ghcOptNoLink=.
+- The unit plan takes Cabal's first GHC call only ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::381][UnitPlan.hs:381]]), so other
+  ways such as profiling are missing ([[#known-gaps][Known gaps]]). Cabal knows the ways.
+- =outputDirectoryOf= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::33][GhcArguments.hs:33]]) looks for =-odir= and defaults to
+  =dist/build=. Cabal has =ghcOptObjDir=, =ghcOptHiDir= and =buildDir=.
+- =includeDirectoryHeaders= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::660][UnitPlan.hs:660]]) parses =-I= and guesses which
+  headers a =foreign import capi= stub needs. Cabal has
+  =ghcOptCppIncludePath=, =includeDirs=, =includes= and =installIncludes=.
+  Neither =ghc -M= nor =-dep-json= names a =capi= import's header; that
+  needs a GHC change.
+
+=ghc -M='s Makefile, parsed (=-dep-json= replaces the first three):
+- =remapMakefile= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::52][GhcArguments.hs:52]]) recovers module paths, real source
+  files and CPP includes from the Makefile's paths.
+- =splitPackageImports= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::102][GhcArguments.hs:102]]) recovers the importing module and
+  the dependency's unit from interface paths under
+  =sandstone-dependencies/UNIT/interfaces=.
+- sandstone's Makefile parser ([[file:sandstone/src/Sandstone/GhcMakefile/Parse.hs::23][Parse.hs:23]]), which doesn't know
+  =.hsig= files.
+- Empty interface files for planned dependencies ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::357][UnitPlan.hs:357]]) let
+  =ghc -M= find their modules. Plugins break it ([[#problem-annotations][their problem]]). A =ghc -M=
+  that resolves imports from the package database alone needs a GHC
+  change.
+- The module map (=neededInterfaces=, [[file:cabal-sandstone/src/CabalSandstone/ModuleMap.hs::79][ModuleMap.hs:79]]) approximates which
+  interfaces of a dependency GHC reads by the import closure, and misses
+  =SOURCE= imports ([[#problem-external-boot-imports][their problem]]). GHC knows the set only after compiling
+  (the interface's usages); nothing upstream gives it before.
+
+GHC's file names:
+- Object, interface, boot and stub file names and suffixes, in the
+  compile derivation's script ([[file:sandstone/src/Sandstone/CompileModules.hs::181][CompileModules.hs:181]]) and
+  [[file:sandstone/src/Sandstone/GhcMakefile/Graph.hs::36][Graph.hs:36]]. GHC has =mkObjPath=, =mkHiPath= and =mkStubPaths=
+  (=GHC/Unit/Finder.hs=). The script copies =.o=, =.hi= and the dynamic
+  ones and loses =_stub.h= ([[#problem-stub-headers][Stub headers]]). Pointing =-odir=, =-hidir= and
+  =-stubdir= at the outputs lets GHC name the files; check that the
+  interface's flag hash stays the same.
+
+Cabal's package layout, registration and build steps:
+- =plannedRegistrationEntry= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::570][Project.hs:570]]) writes package database entries
+  by hand, without =include-dirs= ([[#problem-planned-headers][Include directories of dependencies]]),
+  virtual modules or instantiations. Cabal has
+  =generalInstalledPackageInfo= ([[file:cabal/Cabal/src/Distribution/Simple/Register.hs::480][Register.hs:480]]) and
+  =showInstalledPackageInfo=; the fork could offer it for an elaborated
+  unit, with a placeholder ABI hash.
+- Package databases are written and recached by hand
+  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]). Cabal has =writeRegistrationFileDirectly= and
+  =recache=, which the fork's =BuildBackend.hs= uses already.
+- The skeleton ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::52][PackageSkeleton.hs:52]]) and =nonHaskellFilesBelow=
+  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::665][UnitPlan.hs:665]]) decide by extension what a Haskell module is, with two
+  different lists, and the skeleton empties =.hs-boot= files ([[#problem-skeleton-boot-files][their
+  problem]]). Cabal has =builtinHaskellSuffixes=,
+  =builtinHaskellBootSuffixes= and =knownSuffixHandlers=; better, the fork
+  lists each component's module files.
+- =packageExtraFiles= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::710][UnitPlan.hs:710]]) guesses which files a splice
+  reads, finds the =.cabal= file by its suffix instead of Cabal's
+  =tryFindPackageDesc=, and misses =extra-doc-files=. GHC knows a splice's
+  reads (=addDependentFile=) only after compiling.
+- =configureArgumentsFor= ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::123][InstallUnit.hs:123]]) spells configure flags by
+  hand; Project.hs already renders =ConfigFlags= with
+  =commandShowOptions=.
+- The configure derivation removes =dist/setup-config= and others by name
+  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::230][UnitPlan.hs:230]]); Cabal has =localBuildInfoFile= and =buildDir=.
+- =copyTestAndBenchmarkExecutables= ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::273][InstallUnit.hs:273]]) assumes
+  =dist/build/NAME/NAME=, a =Stub= suffix and no executable extension;
+  Cabal has =buildDir=, =exeExtension= and =stubName=.
+- A custom =Setup.hs= is compiled with flags of our own (InstallUnit.hs).
+  cabal-install's =setupWrapper= (exported) adds =setup_macros.h=,
+  =-threaded= and the implicit Cabal dependency, and takes the Cabal
+  version from the plan (=elabSetupScriptCliVersion=), where the tool
+  takes the compiler's.
+- =dist= and =dist-newstyle= are hard-coded ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::112][Build.hs:112]], UnitPlan.hs);
+  cabal-install has =DistDirLayout=.
+
+cabal-install's planning and fetching:
+- =dependencyClosure= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::182][Project.hs:182]]) recurses without memoising, which
+  is exponential on diamond-shaped plans (not measured). cabal-install
+  has =InstallPlan.dependencyClosure=.
+- =isProjectTarget= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::258][Project.hs:258]]) works out again what =cabal build
+  all= selects; cabal-install resolves targets itself.
+- =cabal sandstone= takes its planning inputs by file name
+  ([[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]); likely bug: it misses a project's =import:= files. The
+  fork's =readProjectFilesConfig= and =findProjectPackages= (already
+  called in ProjectPlan.hs) and =execRebuild='s list of read files know
+  them.
+- =hackageTarballUrl= ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::112][PackageIndex.hs:112]]) and the unpack derivation
+  ([[file:cabal-sandstone/src/CabalSandstone/PackageSource.hs::85][PackageSource.hs:85]]), which overwrites every =.cabal= file with the
+  revision: cabal-install has =packageURI= and =unpackPackageTarball=,
+  not exported.
+- The package index comes from all-cabal-hashes
+  ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::60][PackageIndex.hs:60]]); cabal-install reads =01-index.tar= at an
+  index-state.
+- The harness's choose-sample copies cabal-install's
+  =nonReinstallablePackages= and the solver's preferred-version choice,
+  and parses =ghc-pkg list='s text.
+
+** Nix and library functionality
+:PROPERTIES:
+:CUSTOM_ID: reimplemented-nix
+:END:
+
+hnix-store, where an upstream fix removes our copy:
+- =derivationATerm= ([[file:sandstone/src/Sandstone/RemoteStore.hs::214][RemoteStore.hs:214]]) writes dynamic derivation inputs
+  and the =xp-dyn-drv= header by hand, since hnix-store-aterm's
+  =inputsToTraditional= rejects dynamic inputs. Builders only have the
+  daemon socket, so =nix derivation add= isn't an option there.
+- =parseDerivingPath= and =renderDerivingPath= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::153][Derivations.hs:153]]) swap
+  =^= and =!=, since hnix-store still uses =!=.
+- =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]) keeps Unicode letters, while
+  store path names are ASCII (hnix-store's =validStorePathNameChar=, not
+  exported), and doesn't cap the length. Likely bug: a module with a
+  non-ASCII name, which GHC allows, gets an invalid derivation name.
+- =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]) splits a sub-path off a store path with
+  =/nix/store= hard-coded; Nix has =toStorePath=.
+- =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]) copies hnix-store-remote's
+  =runStoreSocket= only to set the protocol version before the
+  handshake.
+- =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) scans a derivation's text for
+  store paths to declare as inputs, which is Nix's string context done
+  again; an upstream idea is a string type with context in hnix-store.
+- Garbage collector roots take one =nix-store --realise --add-root= per
+  unit ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::253][BuildUnits.hs:253]]); hnix-store-remote's =addIndirectRoot= on
+  the open socket takes a store path where Nix takes the link's path.
+- The daemon socket's default and =NIX_REMOTE= are parsed in three places
+  (Build.hs, BuildUnits.hs, RemoteStore.hs).
+
+Nix's derivation features:
+- Lists and records go into environment variables as lines and tabs
+  (=argumentLines=, [[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::163][Derivations.hs:163]], and records in UnitPlan.hs,
+  Project.hs, LockFile.hs and InstallUnit.hs), =allowSubstitutes= is
+  encoded as an empty string, and scripts are kept short to fit one
+  argument. Nix's =__structuredAttrs= (=.attrs.json=) or =passAsFile=
+  cover all of these, and [[#problem-argument-length][the argument length problem]] too.
+- =x86_64-linux= is hard-coded ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::216][Derivations.hs:216]] and five more files).
+  Nix gives builders =$system=, and the compiler description has Cabal's
+  platform.
+- Store trees are put together by generated =cp=, =lndir= and =ln=
+  scripts (CompileModules.hs, Project.hs, PkgConfigMap.hs). Nix's
+  =builtin:buildenv= merges trees, and GHC finds interfaces on its =-i=
+  path without =lndir=.
+- The fetch derivations are written by hand: =builtin:fetchurl=
+  (PackageSource.hs) and a git script like nixpkgs' =fetchgit=
+  (LockFile.hs), which ignores branches and SRI hashes. The tool doesn't
+  evaluate Nix, so it can't call nixpkgs' fetchers.
+- The tool parses =nix build --print-out-paths= text (Build.hs,
+  BuildUnits.hs) and the tests grep logs, where =nix build --json= and
+  =--log-format internal-json= are structured. The harness runs =df= and
+  =nix-store --gc= itself where Nix's =min-free= and =max-free= settings
+  apply.
+
+nixpkgs' conventions:
+- =requiredModules= ([[file:cabal-sandstone/src/CabalSandstone/PkgConfigMap.hs::155][PkgConfigMap.hs:155]]) parses a =.pc= file's =Requires=
+  by hand, without expanding =${var}=. =pkg-config --print-requires
+  --print-requires-private= does that, and the map has pkg-config. The
+  chain of resolver derivations could also read nixpkgs'
+  =nix-support/propagated-build-inputs=, the closure that stdenv uses,
+  which differs from =Requires= for some packages such as glib.
+- =searchPathVariables= ([[file:cabal-sandstone/src/CabalSandstone/SystemDependencies.hs::19][SystemDependencies.hs:19]]) sets =PKG_CONFIG_PATH=,
+  =C_INCLUDE_PATH= and =LIBRARY_PATH=, which nixpkgs' cc-wrapper and
+  setup hooks do (with an rpath); Cabal also has =--extra-include-dirs=,
+  =--extra-lib-dirs= and =--extra-prog-path=.
+- The install derivation configures with a placeholder prefix,
+  =/nix/store/eeee...=, and replaces it in the installed files
+  (=replaceInFiles=, [[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::265][InstallUnit.hs:265]]). Cabal's relocatable builds or the
+  =Paths_= environment variables are the alternatives.
+- In the Nix expressions: =configureScriptTools= ([[file:default.nix::182][default.nix:182]]) lists
+  tools that nixpkgs' =stdenv.initialPath= has, which also has =make=
+  ([[#problem-sandbox-programs][Programs that the sandbox doesn't have]]); =sed= on a cabal file
+  instead of =doJailbreak= ([[file:default.nix::65][default.nix:65]]); deriving path strings built
+  by hand (default.nix, [[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]]); and our own
+  pkg-config lists, which [[#haskell-nix-maps][haskell.nix's maps]] replace.
+
+Common libraries:
+- Text formats where JSON fits: the module map's tab and pipe format
+  (ModuleMap.hs), =tarballSha256='s substring search in JSON
+  ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::99][PackageIndex.hs:99]]), and the line protocol between the fork's
+  =BuildBackend.hs= and the tool's =BuildUnits.hs=, which a tab in a path
+  breaks. aeson is a dependency already.
+- =shellQuote= ([[file:sandstone/src/Sandstone/CompileModules.hs::480][CompileModules.hs:480]]) quotes some script values, and
+  module paths go into the scripts unquoted. Likely bug: a module name
+  with an apostrophe, which GHC allows, breaks the script. Passing paths as
+  arguments or structured attributes avoids quoting.
+- Files are copied with =cp= processes and directories walked by hand
+  (UnitPlan.hs, InstallUnit.hs, PackageSkeleton.hs, Build.hs) where
+  Cabal has =copyDirectoryRecursive= and
+  =getDirectoryContentsRecursive=.
+- sandstone's =WriteDerivation.hs= is an older derivation writer that only
+  the demos in =sandstone/src-bin= use; it can probably go.
+
 * Measurements
 :PROPERTIES:
 :CUSTOM_ID: measurements
