@@ -179,13 +179,23 @@ buildUnitsCommand planFile unitsFile = do
   ghc <- either (\_ -> fail $ "the compiler is not in the Nix store: " <> compilerPath) (pure . opaque) $
     storeObjectOf (T.pack compilerPath)
 
-  let sourceLocations =
-        [ (elabPkgSourceId unit, elabPkgSourceLocation unit)
+  let plannedUnits =
+        [ unit
         | planUnit <- InstallPlan.toList installPlan
         , unit <- case planUnit of
             InstallPlan.Configured unit -> [unit]
             InstallPlan.Installed unit -> [unit]
             InstallPlan.PreExisting _ -> []
+        ]
+      sourceLocations = [(elabPkgSourceId unit, elabPkgSourceLocation unit) | unit <- plannedUnits]
+      -- Every unit's configure gets the programs that cabal found, ld and
+      -- strip on PATH among them. The project builder can only write
+      -- derivations that name a store object in the closure of its inputs.
+      programStoreObjects = List.nub
+        [ opaque storeObject
+        | unit <- plannedUnits
+        , plannedProgramPath <- Map.elems (elabProgramPaths unit)
+        , Right storeObject <- [storeObjectOf (T.pack plannedProgramPath)]
         ]
       packageDirectories = List.nub
         [ (dropTrailingPathSeparator (normalise directory), sourcePackage)
@@ -236,6 +246,7 @@ buildUnitsCommand planFile unitsFile = do
               <> maybe [] pure pkgConfigMap
               <> maybe [] pure libraryMap
               <> systemDependencies
+              <> programStoreObjects
           )
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)
