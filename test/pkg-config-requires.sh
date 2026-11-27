@@ -26,10 +26,14 @@ expect_output "$(run_built "$project" gobject-type-name-0.1-inplace-hello/bin/he
 
 # The project derivation prints the plan derivation of each unit.
 unit_plan() {
-  grep -o "unit $1: /nix/store/[^ ]*" "$scratch/first.log" | head -1 | sed 's/.*: //'
+  local log=$1 unit=$2
+  grep -o "unit $unit: /nix/store/[^ ]*" "$log" | head -1 | sed 's/.*: //'
 }
-gobject_plan=$(unit_plan gobject-type-name-0.1-inplace-gobject-type-name)
-hello_plan=$(unit_plan gobject-type-name-0.1-inplace-hello)
+gobject_resolver() {
+  grep -o '/nix/store/[a-z0-9]*-pkg-config-gobject-2.0.drv.drv' "$TEST_STORE_ROOT$1" | head -1
+}
+gobject_plan=$(unit_plan "$scratch/first.log" gobject-type-name-0.1-inplace-gobject-type-name)
+hello_plan=$(unit_plan "$scratch/first.log" gobject-type-name-0.1-inplace-hello)
 if ! grep -q 'pkg-config-gobject-2.0.drv' "$TEST_STORE_ROOT$gobject_plan"; then
   echo "FAIL: the plan of gobject-type-name doesn't have the resolver of gobject-2.0 as input" >&2
   exit 1
@@ -45,10 +49,18 @@ echo "ok: only the unit with pkgconfig-depends has the resolver as input"
 # again.
 changed_map=$(nix-instantiate "$repository/test/pkg-config-map-with-libpng.nix" --store daemon)
 TEST_PKG_CONFIG_MAP=$changed_map build_logged "$scratch/project" "$scratch/changed-map.log"
-if ! grep -q "building '/nix/store/[a-z0-9]*-pkg-config-gobject-2.0.drv.drv'" "$scratch/changed-map.log"; then
-  echo "FAIL: the build with the changed map didn't run the resolver of gobject-2.0" >&2
+# An earlier run of the test can have built the new resolver already, so
+# the check compares the derivations instead of looking for a build.
+changed_map_gobject_plan=$(unit_plan "$scratch/changed-map.log" gobject-type-name-0.1-inplace-gobject-type-name)
+if [ -z "$changed_map_gobject_plan" ]; then
+  echo "FAIL: the log of the build with the changed map doesn't name the plan of gobject-type-name" >&2
   exit 1
 fi
+if [ "$(gobject_resolver "$gobject_plan")" = "$(gobject_resolver "$changed_map_gobject_plan")" ]; then
+  echo "FAIL: the build with the changed map has the same resolver of gobject-2.0" >&2
+  exit 1
+fi
+echo "ok: the changed map gives gobject-2.0 a new resolver"
 expect_compiled "$scratch/changed-map.log" ""
 expect_not_built "$scratch/changed-map.log" "-configured.drv" "configuring a unit"
 expect_not_built "$scratch/changed-map.log" "-inplace-gobject-type-name.drv.drv" "planning gobject-type-name"
