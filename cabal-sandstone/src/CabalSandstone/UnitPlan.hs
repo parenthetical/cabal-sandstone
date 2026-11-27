@@ -24,7 +24,6 @@ import Data.ByteString qualified as BS
 import Data.Char (isSpace)
 import Data.Graph (reachable, vertices)
 import Data.List qualified as List
-import Data.List.NonEmpty qualified as NEL
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Set (Set)
@@ -37,7 +36,7 @@ import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
 import Distribution.Pretty (prettyShow)
-import Distribution.Simple.Setup (ExtraSourceCommand (..))
+import Distribution.Simple.Setup (ExtraSourceCommand (..), HaskellModuleCommand (..))
 import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
@@ -378,26 +377,29 @@ unitPlanBuilder = do
     -- one at a time with the flags of the first call. A library without
     -- modules, such as one that only exists for older compilers, gets
     -- no call, and its plan has no compile derivations.
-    recordedArguments <- case commands of
+    recordedCommand <- case commands of
       [] -> pure Nothing
-      -- The plan configured the compiler, so only the arguments matter.
       first : _ -> case readMaybe first of
-        Just (_ :: FilePath, arguments) -> pure (Just (map T.pack arguments))
+        Just command -> pure (Just command)
         Nothing -> fail $ "not a compiler call: " <> first
-    let flags = case recordedArguments of
+    -- The plan configured the compiler, so only the arguments matter.
+    let flags = case recordedCommand of
           Nothing -> []
-          Just arguments ->
-            filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags arguments)
+          Just command ->
+            filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags (map T.pack (haskellModuleCompilerArguments command)))
               -- The data for a module's own recompilation check changes
               -- with every edit of its source, and importers don't read it.
               <> ["-fno-write-if-self-recomp"]
         outputDirectory = outputDirectoryOf flags
 
-    moduleGraphMakefile <- case recordedArguments of
+    moduleGraphMakefile <- case recordedCommand of
       Nothing -> pure ""
-      Just _ -> do
+      Just command -> do
         callProcess (ghcBin </> "ghc") $
-          ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"] <> map T.unpack flags
+          ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"]
+            <> map T.unpack flags
+            <> haskellModuleInputFiles command
+            <> haskellModuleInputModules command
         T.readFile (buildTop </> "module-graph.mk")
 
     let (unitMakefile, packageImports) = splitPackageImports moduleGraphMakefile
@@ -406,17 +408,11 @@ unitPlanBuilder = do
       Failure errors -> fail $ show errors
       Success parsed -> pure parsed
 
-    let moduleNames = dottedName . (\(module', _, _) -> module') . lookupVertex <$> vertices graph
     headers <- includeDirectoryHeaders flags
     statedFiles <- packageExtraFiles work
     packageFiles <- nonHaskellFilesBelow "."
     let spliceInputFiles = List.nub (statedFiles <> packageFiles)
-    -- Cabal names an executable's main module by its source file, which
-    -- is ./Main.hs when the package directory is a source directory,
-    -- while ghc -M writes Main.hs.
-    let sourceFilePaths = map normalise (Map.elems sourceFiles)
-        isTarget flag = flag `elem` moduleNames || normalise (T.unpack flag) `elem` sourceFilePaths
-    pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
+    pure (graph, lookupVertex, flags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
       sourcePathOf module' = Map.findWithDefault
@@ -699,9 +695,6 @@ sourcePragmas source = case T.breakOn "{-#" source of
         let (pragma, afterPragma) = T.breakOn "#-}" (T.drop 3 rest)
             (name, contents) = T.break isSpace (T.stripStart pragma)
         in (T.toLower name, contents) : sourcePragmas (T.drop 3 afterPragma)
-
-dottedName :: Module -> Text
-dottedName = T.intercalate "." . NEL.toList . moduleName
 
 -- | The files that the package's cabal file states under
 -- @extra-source-files@ and @data-files@. Template Haskell can read
