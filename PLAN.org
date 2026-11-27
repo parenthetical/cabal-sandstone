@@ -158,12 +158,14 @@ sections.
 :CUSTOM_ID: problem-counts
 :END:
 
-Counted on 2026-11-27, after the run over the whole sample finished
-and the harness built again the 13 packages that failed on the two
-problems fixed since. 355 passed, 1 passed after a retry for signal 9,
-75 fail with the backend only, 111 fail with plain cabal too, 55 miss a
-library or program, and 193 have no plan. Of the 431 packages that plain
-cabal builds, the backend builds 356; before the fixes it built 349.
+Counted on 2026-11-27, after the run over the whole sample finished,
+the harness built again the 13 packages that failed on the two problems
+fixed since, and the 63 whose results came from the harness's old
+pkg-config map ([[#haskell-nix-maps][step 1 of the haskell.nix plan]]). 371 passed, 1 passed
+after a retry for signal 9, 80 fail with the backend only, 113 fail with
+plain cabal too, 32 miss a library or program, and 193 have no plan. Of
+the 452 packages that plain cabal builds, the backend builds 372; before
+those changes it built 349 of 431.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -173,18 +175,18 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                                       | Packages that fail on it                                     |
 |--------------------+----------------------------+-------------------------------+---------------------------------------------------------------+--------------------------------------------------------------|
-|                599 |                         13 |                             2 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, ox-arrays, yoga, bindings-sophia |
-|                503 |                         23 |                             5 | [[#problem-extra-libraries][C libraries]], names that a library-name map covers             | HsOpenSSL, curl, pcre-light, OpenGLRaw and 16 more           |
-|                382 |                          1 |                            25 | [[#problem-harness][The harness's map]] isn't closed under =Requires=                 | glib, cairo, gio, pango, gtk, haskell-gi and 20 more         |
-|                 85 |                          3 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font                                     |
+|                601 |                         15 |                             2 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, ox-arrays, yoga and 3 more    |
+|                504 |                         24 |                             5 | [[#problem-extra-libraries][C libraries]], names that a library-name map covers             | HsOpenSSL, curl, pcre-light, OpenGLRaw and 17 more           |
+|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                               | gtk, gnutls, cef3-raw                                        |
+|                 85 |                          3 |                             3 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font                                     |
 |                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=                      | streamly-core                                                |
+|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]                         | gtk3, sdl2-image, mpv-bindgen-sys and 11 more                |
 |                 36 |                          2 |                             0 | [[#problem-argument-length][Argument length]]                                              | haskell-language-server, lsp-types                           |
 |                 24 |                          6 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins                    | atelier-core, checked-literals                               |
+|                 24 |                          8 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                                 | dear-imgui-raw, simple-cairo                                 |
 |                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]                       | Agda, vulkan                                                 |
-|                 19 |                          3 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]                       | hlibsass, liquidhaskell, nix-paths                           |
-|                 18 |                          6 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                                 | dear-imgui-raw                                               |
+|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]                       | hlibsass, liquidhaskell, nix-paths, cpython                  |
 |                 13 |                          7 |                             1 | [[#problem-backpack][Backpack's indefinite units]]                                  | raaz, digest-sig, hasktorch-signatures-types, moo-nad        |
-|                  2 |                          1 |                             0 | [[#problem-harness][The harness's map and shell differ]]                           | rounded                                                      |
 |                  2 |                          1 |                             0 | [[#problem-include-root][Headers relative to an include root]]                          | evdev                                                        |
 |                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]                  | ghc-lib                                                      |
 |                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                                 | erebos-tester                                                |
@@ -201,7 +203,18 @@ fails too, for another reason.
   =Graphics.Image.Types= (simplifier ticks exhausted), both as with
   plain cabal. The results from before are in
   =results.tsv.before-main-module-and-pragma-fixes=.
-- Together the problems block 1,653 candidates; a candidate that two
+- haskell.nix's map took the harness's map off the list, which blocked
+  382 candidates. Of its 63 sample packages, 16 pass, among them cairo,
+  haskell-gi, haskell-gi-base, hpqtypes and rounded. Seven now fail with
+  the backend only, since the new =plainCabalShell= builds them, all on
+  problems already listed: =bindings.dsl.h= (bindings-sane,
+  bzlib-conduit-jappie), boot files (simple-cairo, dear-imgui-impl-glut),
+  =doublefann.h= (hfann, a library name), a Python interpreter for
+  cpython's configure script, and haskell.nix's =coinutils= entry
+  (coinor-clp). The GTK 2 and GLib bindings (glib, gio, pango, gi-glib,
+  gi-gobject, gi-gio) now fail with plain cabal too. The results from
+  before are in =results.tsv.before-haskell-nix-pkg-config-map=.
+- Together the problems block 1,514 candidates; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -210,10 +223,6 @@ fails too, for another reason.
 - A candidate's dependencies are those of its library and executables
   (=build-depends= and =build-tool-depends=) in the version and flags
   that choose-sample picks; a solver can pick others.
-- The harness's map doesn't block users who have a complete map. [[#haskell-nix-maps][Step 1
-  of the haskell.nix plan]] closes it, and the 382 can then be tested.
-  Its 25 packages where plain cabal fails too are the GTK and GLib ones,
-  whose =plainCabalShell= lacks the same modules.
 - cpphs itself counts as =plain-cabal-fails= because its executable
   reports version 1.20.9 while the package is 1.20.10, and the stub's
   =build-tool-depends= asks for =cpphs ==1.20.10=. Packages that use
@@ -223,6 +232,28 @@ fails too, for another reason.
   =results.tsv= and =dependencies.tsv=. It assigns each failure to a
   problem by the package whose unit failed, from a table in the script
   that follows the sections below; a new failure needs an entry there.
+
+*** Our .pc parser
+:PROPERTIES:
+:CUSTOM_ID: problem-pc-file-parser
+:END:
+
+Found by the harness after step 1 of the haskell.nix plan. A resolver
+reads a =.pc= file's =Requires= with =requiredModules=
+([[file:cabal-sandstone/src/CabalSandstone/PkgConfigMap.hs::174][PkgConfigMap.hs:174]]), our own parser, which misreads two things that
+pkg-config understands:
+- gtk+-2.0's =Requires= has =gdk-${target}-2.0=, and the parser doesn't
+  expand variables: "the pkg-config module gtk+-2.0 requires
+  gdk-${target}-2.0, which neither its outputs nor the pkg-config map
+  have". gtk (148 reverse dependencies) and cef3-raw fail on it.
+- gnutls's =Requires= line ends in a comment, and the parser takes =#=
+  for a module.
+Plain cabal fails on these packages too, for other reasons, so they
+aren't in the 452. Fix: let pkg-config read the files (=pkg-config
+--print-requires --print-requires-private=), as [[#reimplemented-nix][the list of
+re-implementations]] says; first check whether it lists a file's
+requirements without finding them, since the resolver finds them only
+afterwards.
 
 *** C libraries without a .pc file
 :PROPERTIES:
@@ -986,39 +1017,20 @@ Fixed during the first batches:
   error: llvm-config not found") isn't recognised either:
   =libclang-bindings= is =plain-cabal-fails= with =build=.
 
-Not fixed:
-- The harness's pkg-config map isn't closed under =Requires=:
-  =hpqtypes= 1.15.0.0 needs =libpq=, whose =.pc= file requires =libcurl=,
-  which requires =libpsl=, which the map doesn't have ("the pkg-config
-  module libcurl requires libpsl, which the pkg-config map doesn't
-  have"). =libphonenumber= 0.1.4.0 the same: =protobuf= requires
-  abseil's =absl_absl_check=. =cairo= 0.13.12.0 (217 reverse
-  dependencies) fails in both builds for it: the map lacks =xcb=, which
-  =cairo.pc= requires, and =plainCabalShell='s pkg-config can't find
-  =xdmcp=, since the shell holds the listed libraries, not their
-  requirements. Its line says =plain-cabal-fails=, but it's the harness.
-  Everything that depends on =cairo= fails the same way: =pango= (188
-  reverse dependencies) and =gtk= (148) so far. =haskell-gi= 0.27.0
-  (104) fails on =glib-2.0=, which requires =sysprof-capture-4=: the
-  test fixtures' map has =libsysprof-capture= for that reason, the
-  harness's left it out. Mitigation: realise the dev outputs of the map's libraries
-  once, read the =Requires= and =Requires.private= of every =.pc= file,
-  and add the missing modules' packages to [[file:test/compatibility/pkg-config-libraries.nix][pkg-config-libraries.nix]] until
-  nothing is missing. Users' own maps have the same trap, so the tool
-  could also report all missing modules of the closure at once, or a
-  check derivation next to =nix/pkg-config-map.nix= could build the dev
-  outputs and compare (the map itself builds no library).
-  haskell.nix's =lib/pkgconf-nixpkgs-map.nix= has every module this
-  map lacked, so generating the harness's map from it would close it
-  ([[#problem-extra-libraries][the comparison]]).
-- The map and =plainCabalShell= differ: the shell also has what the
+Fixed by [[#haskell-nix-maps][step 1 of the haskell.nix plan]], which gives the harness and
+the tool haskell.nix's map, with what each module's packages propagate:
+- The harness's pkg-config map wasn't closed under =Requires=: =hpqtypes=
+  1.15.0.0 needs =libpq=, whose =.pc= file requires =libcurl=, which
+  requires =libpsl=, which the map didn't have. =cairo= 0.13.12.0 (217
+  reverse dependencies) failed in both builds for it: the map lacked
+  =xcb=, and =plainCabalShell='s pkg-config couldn't find =xdmcp=, since
+  the shell held the listed libraries, not their requirements.
+  =haskell-gi= 0.27.0 (104) failed on =glib-2.0=, which requires
+  =sysprof-capture-4=. hpqtypes, cairo and haskell-gi pass now.
+- The map and =plainCabalShell= differed: the shell also had what the
   listed libraries propagate. =rounded= 1.1.1 needs =mpfr >= 4.0.0=,
-  which the map lacks; plain cabal finds it in the shell (=flint=
-  propagates mpfr), so its line says =backend-fails= although the
-  backend has no bug there. Closing the map under =Requires= wouldn't
-  catch this one; the shell's =PKG_CONFIG_PATH= would have to be the
-  map's modules and no more, or the map would take every =.pc= file that
-  the shell has.
+  which the map lacked, while plain cabal found it in the shell. rounded
+  passes now; the map and the shell come from the same data.
 
 ** Next steps
 :PROPERTIES:
@@ -1831,7 +1843,12 @@ What to send upstream, from the harness so far:
   =libdeflate= and =absl_absl_check=, which =libtiff-4= and =protobuf=
   require, aren't in the map, and libtiff and protobuf don't propagate
   them, so a haskell.nix build of =sdl2-image= or =libphonenumber= would
-  miss them too (not tried).
+  miss them too (not tried). The harness's run after step 1 found more
+  modules that other modules require: =libdeflate= also for gtk+-3.0 and
+  gdk-2.0, =libdisplay-info= for mpv, =libblake3= for nix-store and
+  =libsharpyuv= for libavif. And entries whose package doesn't have the
+  module's =.pc= file: =coinutils= (osi), =gbm=, =babl=, =libglog=, =lcms=
+  and =liboath=.
 - Library names where nixpkgs has the library: =uuid=, =zmq=, =curses=,
   =ncursesw=, =panelw=, =OpenCL=, =svm=, =IL=, =Judy=, =lapacke=, =cblas=,
   =dc1394=, =sfml-*=, =LLVM=, opencascade's =TK*=. nixpkgs' Haskell set has
