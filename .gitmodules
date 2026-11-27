@@ -4,3 +4,6 @@
 [submodule "cabal"]
 	path = cabal
 	url = git@code.obsidian.systems:src/cabal.git
+[submodule "haskell.nix"]
+	path = haskell.nix
+	url = git@code.obsidian.systems:src/haskell.nix.git
