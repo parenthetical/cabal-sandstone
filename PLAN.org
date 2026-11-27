@@ -49,7 +49,9 @@ In [[file:test/compatibility/][test/compatibility]]:
   =template-haskell=, =ghc-prim= and the like). Packages in GHC's global
   database are left out. It writes =candidates.tsv= (features, direct and
   transitive reverse dependencies, whether =tested-with= names 9.14),
-  =sample.tsv= in the order to build it, and =pkg-config-modules=. The
+  =dependencies.tsv= (each candidate's dependencies, since
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::14e23b3a590c15f660ebad3b393bd418c6ea9aac][14e23b3]]), =sample.tsv= in the order to build it, and
+  =pkg-config-modules=. The
   sample: one package per feature, preferring those whose =tested-with=
   names 9.14; the 200 packages that most candidates depend on; then
   three rounds over the combinations of features. Test suites and
@@ -149,6 +151,67 @@ interfaces, stub headers, the skeleton, argument length). haskell.nix
 builds each component with =ghc --make=, so it doesn't have those; its
 answers apply to the system dependency problems, noted in their
 sections.
+
+*** How many packages each problem blocks
+:PROPERTIES:
+:CUSTOM_ID: problem-counts
+:END:
+
+Counted on 2026-11-27, after the run over the whole sample finished:
+348 passed, 1 passed after a retry for signal 9, 82 fail with the
+backend only, 111 fail with plain cabal too, 55 miss a library or
+program, and 193 have no plan. Of the 431 packages that plain cabal
+builds, the backend builds 349.
+
+For each problem: the candidates it blocks, which are the packages that
+fail on it and every candidate that depends on one of them, directly or
+not, out of 15,418; the sample packages that fail on it and that plain
+cabal builds; and the sample packages that fail on it where plain cabal
+fails too, for another reason.
+
+| Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                                       | Packages that fail on it                                     |
+|--------------------+----------------------------+-------------------------------+---------------------------------------------------------------+--------------------------------------------------------------|
+|                599 |                         13 |                             2 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, ox-arrays, yoga, bindings-sophia |
+|                503 |                         23 |                             4 | [[#problem-extra-libraries][C libraries]], names that a library-name map covers             | HsOpenSSL, curl, pcre-light, OpenGLRaw and 16 more           |
+|                382 |                          1 |                            25 | [[#problem-harness][The harness's map]] isn't closed under =Requires=                 | glib, cairo, gio, pango, gtk, haskell-gi and 20 more         |
+|                201 |                          4 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], the pragma scan            | pandoc-types, trifecta, linear-generics                      |
+|                 85 |                          3 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font                                     |
+|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=                      | streamly-core                                                |
+|                 63 |                          5 |                             4 | [[#problem-main-module-path][Main module named with ./]]                                    | cpphs                                                        |
+|                 36 |                          2 |                             0 | [[#problem-argument-length][Argument length]]                                              | haskell-language-server, lsp-types                           |
+|                 24 |                          6 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins                    | atelier-core, checked-literals                               |
+|                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]                       | Agda, vulkan                                                 |
+|                 19 |                          3 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]                       | hlibsass, liquidhaskell, nix-paths                           |
+|                 18 |                          6 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                                 | dear-imgui-raw                                               |
+|                 13 |                          5 |                             1 | [[#problem-backpack][Backpack's indefinite units]]                                  | raaz, digest-sig, hasktorch-signatures-types, moo-nad        |
+|                  2 |                          1 |                             0 | [[#problem-harness][The harness's map and shell differ]]                           | rounded                                                      |
+|                  2 |                          1 |                             0 | [[#problem-include-root][Headers relative to an include root]]                          | evdev                                                        |
+|                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]                  | ghc-lib                                                      |
+|                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                                 | erebos-tester                                                |
+|                  1 |                          1 |                             0 | Not examined                                                  | ymonad                                                       |
+
+- Together the problems block 1,865 candidates; a candidate that two
+  problems block counts under both above, and once here. The counts
+  follow only the packages that failed in the sample, so they're lower
+  bounds: other candidates fail on the same problems, such as every
+  =.hsc= file that includes =bindings.dsl.h= and every
+  =extra-libraries= name that the backend can't resolve.
+- A candidate's dependencies are those of its library and executables
+  (=build-depends= and =build-tool-depends=) in the version and flags
+  that choose-sample picks; a solver can pick others.
+- The harness's map doesn't block users who have a complete map. [[#haskell-nix-maps][Step 1
+  of the haskell.nix plan]] closes it, and the 382 can then be tested.
+  Its 25 packages where plain cabal fails too are the GTK and GLib ones,
+  whose =plainCabalShell= lacks the same modules.
+- cpphs itself counts as =plain-cabal-fails= because its executable
+  reports version 1.20.9 while the package is 1.20.10, and the stub's
+  =build-tool-depends= asks for =cpphs ==1.20.10=. Packages that use
+  cpphs as a build tool with a range, such as HTF and libarchive, build
+  with plain cabal.
+- Made with [[file:/home/adriaan/mywork/cabal-sandstone-compatibility/count-blocked-packages.py][count-blocked-packages.py]] in the results directory, from
+  =results.tsv= and =dependencies.tsv=. It assigns each failure to a
+  problem by the package whose unit failed, from a table in the script
+  that follows the sections below; a new failure needs an entry there.
 
 *** C libraries without a .pc file
 :PROPERTIES:
@@ -903,11 +966,10 @@ Where the first run over the whole sample stopped, 2026-11-27 00:40:
   libraries. Neither needs the other first.
 - Not examined: =ymonad= 0.1.0.0 fails linking its executable
   (undefined references from =YMonad/Launcher.o=).
-- Not tallied: how many packages each problem blocks. Packages that fail
-  through a dependency show the dependency's unit in =results.tsv='s
-  =failed-derivation= column (=hstar= and =sak= through =cpphs=,
-  =vulkan-utils= through =vulkan=, and so on). A tally per problem, with
-  the reverse dependencies, would order the fixes.
+- [[#problem-counts][How many packages each problem blocks]]: the include directories of
+  dependencies block the most candidates (599), then C libraries that a
+  library-name map covers (503), the harness's map (382) and the pragma
+  scan (201).
 - Stale lines from before the classifier's fixes: =moonlight-planar= and
   =libclang-bindings= are missing programs (LLVM), =cuda= a missing
   toolkit, not =plain-cabal-fails=.
