@@ -143,7 +143,8 @@ were in the store, most took 3 to 5 seconds. Logs are in
 =/home/adriaan/mywork/cabal-sandstone-compatibility/logs/NAME-VERSION/=.
 
 The problems so far, with possible mitigations, for the user to decide
-with John. Nothing is fixed yet.
+with John. Fixed so far: [[#problem-main-module-path][the main module named with ./]] and the pragma
+scan in [[#problem-annotations][code that GHC runs at compile time]].
 
 Most of them come from splitting a unit into a derivation per module
 (include directories, plugins and annotations, the pragma scan, boot
@@ -486,6 +487,15 @@ Mitigations:
 - Ask GHC which modules run code at compile time instead of scanning
   sources; =ghc -M= doesn't say.
 
+The pragma scan is fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::2a07494e9dadcfe08ad8ab42b26b87961b696a07][2a07494]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::2a07494e9dadcfe08ad8ab42b26b87961b696a07][review]]) with the first mitigation:
+=sourcePragmas= reads pragma names in any case and across lines, and
+the scan matches extension names in =LANGUAGE= and =-X= flags in
+=OPTIONS_GHC=. Test: [[file:test/template-haskell.sh][template-haskell.sh]], with a module for each of
+the three forms. It is still a scan of our own, listed in
+[[#reimplemented-ghc-cabal][the GHC and Cabal knowledge we re-implement]] to be replaced by GHC's
+answer; annotations and plugins should go to GHC directly rather than
+get more scanning.
+
 *** One-shot compiles of modules near .hs-boot cycles
 :PROPERTIES:
 :CUSTOM_ID: problem-ghc-panic
@@ -606,6 +616,11 @@ a common build tool, so this blocks more than these two.
 Mitigations: compare the paths after =normalise=, a one-line change; or
 have the fork give the backend the main module's file, which Cabal
 knows, instead of finding it among the flags.
+
+Fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ba8d33f980e9947008e97ff4000b492d04b9cafd][ba8d33f]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::ba8d33f980e9947008e97ff4000b492d04b9cafd][review]]) with the first: the unit plan
+compares the paths after =normalise=. Test:
+[[file:test/main-module-in-package-directory.sh][main-module-in-package-directory.sh]], an executable with =hs-source-dirs:
+. src= and its main module in the package directory.
 
 *** Boot files of preprocessed modules come from the skeleton
 :PROPERTIES:
@@ -1100,8 +1115,8 @@ On 2026-11-26, with GHC 9.14.1:
 - Commits: one topic per commit, committed once its tests pass; stage and
   commit in separate commands, because a hook reviews the staged diff and
   the message. Fork commits first, then the main repository's commit that
-  updates the submodule. This file and =USING_IT_NATIVELY.org= stay
-  untracked.
+  updates the submodule. This file is tracked, and its updates are
+  commits of their own; =USING_IT_NATIVELY.org= stays untracked.
 
 * Open problems and ideas
 :PROPERTIES:
