@@ -381,6 +381,23 @@ comment. After the fix, gtk and cef3-raw fail on =libdeflate= ([[#haskell-nix-ma
 haskell.nix's map]]) and gnutls on =c2hs= ([[#problem-sandbox-programs][programs that the sandbox doesn't
 have]]).
 
+*For John to check.* The user picked pkgconf for both the resolvers and
+configuring, where haskell.nix and nixpkgs configure with freedesktop
+pkg-config. Decisions that John may want to change:
+- One program for both. The alternative was pkgconf in the resolvers
+  only, as a second program in the map, with freedesktop pkg-config for
+  configuring as in haskell.nix and nixpkgs. That keeps their flags, but
+  then two programs read the same =.pc= files and can disagree on a
+  module's requirements; with one program they can't.
+- Units now get their flags from another program than haskell.nix and
+  nixpkgs give them. The sample's packages that passed before weren't
+  built again with pkgconf.
+- nixpkgs has no package that installs pkgconf as =pkg-config=, so the
+  map's default is a derivation of our own that links
+  =bin/pkg-config= to the pkgconf wrapper's =bin/pkgconf=
+  ([[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]]). An attribute for it in nixpkgs would be an
+  upstream change.
+
 *** C libraries without a .pc file
 :PROPERTIES:
 :CUSTOM_ID: problem-extra-libraries
