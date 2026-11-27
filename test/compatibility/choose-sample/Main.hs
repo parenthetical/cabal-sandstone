@@ -9,8 +9,10 @@
 --
 -- GLOBAL-PACKAGES is the output of @ghc-pkg list --global --simple-output@
 -- for the compiler that the harness builds with. The output directory
--- gets candidates.tsv, sample.tsv and pkg-config-modules, the modules
--- that any version of any package names in pkgconfig-depends.
+-- gets candidates.tsv; dependencies.tsv, the packages that each
+-- candidate's library and executables depend on; sample.tsv; and
+-- pkg-config-modules, the modules that any version of any package names
+-- in pkgconfig-depends.
 module Main (main) where
 
 import Data.Foldable (toList)
@@ -89,6 +91,11 @@ main = do
           ]
       ranked = rank candidates
   writeFile (outputDirectory </> "candidates.tsv") $ unlines $ tableRow candidateHeader : map (tableRow . candidateRow) ranked
+  writeFile (outputDirectory </> "dependencies.tsv") $ unlines $
+    tableRow ["name", "dependencies"]
+      : [ tableRow [prettyShow (packageName candidateId), commaList (map prettyShow (Set.toList dependencyNames))]
+        | Candidate{candidateId, dependencyNames} <- candidates
+        ]
   writeFile (outputDirectory </> "sample.tsv") $ unlines $
     tableRow (candidateHeader <> ["reason"])
       : [tableRow (candidateRow rankedCandidate <> [reason]) | (rankedCandidate, reason) <- sampleOf ranked]
@@ -278,9 +285,10 @@ candidateRow RankedCandidate{candidate = Candidate{candidateId, hasLibrary, exec
   , if testedWithCompiler then "yes" else "no"
   , commaList (Set.toList features)
   ]
-  where
-    commaList [] = "-"
-    commaList items = intercalate "," items
+
+commaList :: [String] -> String
+commaList [] = "-"
+commaList items = intercalate "," items
 
 tableRow :: [String] -> String
 tableRow = intercalate "\t"
