@@ -49,7 +49,7 @@ import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
 import Distribution.Types.MungedPackageName (MungedPackageName (..))
 import Distribution.Client.Types.ConfiguredId (ConfiguredId (confInstId))
-import Distribution.Pretty (prettyShow)
+import Distribution.Pretty (prettyShow, showTokenStr)
 import Distribution.Simple.Command (commandShowOptions)
 import Distribution.Simple.PackageIndex (lookupPackageName)
 import Distribution.Simple.Program.Db (defaultProgramDb)
@@ -341,8 +341,7 @@ projectBuilder = do
                   [ needed
                   | awaited <- libraryDependencies
                   , Just awaitedUnit <- [Map.lookup awaited configuredUnits]
-                  , isBuiltWhole awaitedUnit
-                      || getsIncludeDirectoriesWhenInstalled (libraryOutputsOfUnit awaitedUnit) awaitedUnit
+                  , isBuiltWhole awaitedUnit || getsIncludeDirectoriesWhenInstalled awaitedUnit
                   , needed <- awaited : dependencyClosure awaited
                   ]
                 dependencies =
@@ -405,14 +404,19 @@ projectBuilder = do
                   -- Written from the plan, so dependents configure
                   -- without waiting for this unit's plan. Its inputs
                   -- don't change with the sources, so an edit finds it
-                  -- built.
+                  -- built. It takes the library map's include outputs that
+                  -- the entry names, so they're among the entry's references
+                  -- and reach dependents' sandboxes.
                   plannedRegistration <-
                     if isLibrary
                       then do
                         Right registration <- lift $ insertDerivation remoteStoreOps $
                           builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
-                            [opaque ghc]
-                            [("ghc", ghcText), ("unitName", unitName), ("entry", plannedRegistrationEntry unit)]
+                            ([opaque ghc] <> includeOutputs unitLibraryOutputs)
+                            [ ("ghc", ghcText)
+                            , ("unitName", unitName)
+                            , ("entry", plannedRegistrationEntry unitLibraryOutputs unit)
+                            ]
                         pure (Just registration)
                       else pure Nothing
                   let dependencyDatabases =
@@ -608,30 +612,39 @@ unitText = storeNameify . T.pack . prettyShow
 -- directories that 'plannedRegistrationEntry' doesn't write, counting
 -- those that a configure script's @.buildinfo@ can add. A unit's hsc2hs,
 -- CPP and C compiler see those of all its dependencies, direct or not.
-getsIncludeDirectoriesWhenInstalled :: LibraryOutputs -> ElaboratedConfiguredPackage -> Bool
-getsIncludeDirectoriesWhenInstalled outputs unit =
-  not (null (installIncludes buildInfo))
-    || any (isAbsolute . getSymbolicPath) (includeDirs buildInfo)
-    || not (null (elabExtraIncludeDirs (withLibraryDirectories outputs unit)))
+getsIncludeDirectoriesWhenInstalled :: ElaboratedConfiguredPackage -> Bool
+getsIncludeDirectoriesWhenInstalled unit =
+  not (null (installIncludes (libraryBuildInfoOf unit)))
     || not (null (elabPkgConfigDependencies unit))
     || inLibraryBuildTypeOf unit == Just Configure
-  where
-    buildInfo = maybe mempty libBuildInfo (libraryOf unit)
 
 -- | A library's package database entry before it is built. Its
 -- interfaces are next to the database, in @interfaces@, where a compile
--- derivation links the ones it reads.
-plannedRegistrationEntry :: ElaboratedConfiguredPackage -> Text
-plannedRegistrationEntry unit = registrationFields unit <> T.unlines
-  [ "exposed: True"
-  , "exposed-modules: " <> T.intercalate ", " (map (T.pack . prettyShow) exposed <> reexportedModules unit)
-  , "hidden-modules: " <> T.unwords (map (T.pack . prettyShow) hidden)
-  , "import-dirs: ${pkgroot}/interfaces"
-  ]
+-- derivation links the ones it reads. It has the include directories
+-- that the plan knows, so that dependents of a library with only those
+-- don't wait for its install.
+plannedRegistrationEntry :: LibraryOutputs -> ElaboratedConfiguredPackage -> Text
+plannedRegistrationEntry outputs unit = registrationFields unit <> T.unlines
+  ( [ "exposed: True"
+    , "exposed-modules: " <> T.intercalate ", " (map (T.pack . prettyShow) exposed <> reexportedModules unit)
+    , "hidden-modules: " <> T.unwords (map (T.pack . prettyShow) hidden)
+    , "import-dirs: ${pkgroot}/interfaces"
+    ]
+      <> [ "include-dirs: " <> T.unwords (map (T.pack . showTokenStr) includeDirectories)
+         | not (null includeDirectories)
+         ]
+  )
   where
     (exposed, hidden) = case libraryOf unit of
       Just library -> (exposedModules library, otherModules (libBuildInfo library))
       Nothing -> ([], [])
+    -- Relative include-dirs don't reach the installed registration.
+    includeDirectories =
+      filter isAbsolute (map getSymbolicPath (includeDirs (libraryBuildInfoOf unit)))
+        <> elabExtraIncludeDirs (withLibraryDirectories outputs unit)
+
+libraryBuildInfoOf :: ElaboratedConfiguredPackage -> BuildInfo
+libraryBuildInfoOf = maybe mempty libBuildInfo . libraryOf
 
 -- | The library that a library unit builds.
 libraryOf :: ElaboratedConfiguredPackage -> Maybe Library

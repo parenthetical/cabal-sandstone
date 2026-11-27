@@ -16,6 +16,12 @@ executable print-sodium-version
   build-depends:    base, sodium-version
   default-language: Haskell2010
 
+executable print-public-key-size
+  hs-source-dirs:   public-key-size
+  main-is:          Main.hs
+  build-depends:    base, sodium-version
+  default-language: Haskell2010
+
 test-suite own-library
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
