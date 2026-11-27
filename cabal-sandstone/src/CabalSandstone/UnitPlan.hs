@@ -410,9 +410,11 @@ unitPlanBuilder = do
     statedFiles <- packageExtraFiles work
     packageFiles <- nonHaskellFilesBelow "."
     let spliceInputFiles = List.nub (statedFiles <> packageFiles)
-    -- Cabal names an executable's main module by its source file.
-    let sourceFileArguments = map T.pack (Map.elems sourceFiles)
-        isTarget flag = flag `elem` moduleNames || flag `elem` sourceFileArguments
+    -- Cabal names an executable's main module by its source file, which
+    -- is ./Main.hs when the package directory is a source directory,
+    -- while ghc -M writes Main.hs.
+    let sourceFilePaths = map normalise (Map.elems sourceFiles)
+        isTarget flag = flag `elem` moduleNames || normalise (T.unpack flag) `elem` sourceFilePaths
     pure (graph, lookupVertex, filter (not . isTarget) flags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
