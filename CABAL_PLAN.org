@@ -1,0 +1,130 @@
+#+title: The cabal fork: what it changes, and planning without a store
+
+* What the branch does
+:PROPERTIES:
+:CUSTOM_ID: branch-summary
+:END:
+
+The cabal fork is the submodule [[file:cabal/][cabal]], branch
+[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 22 commits on cabal's 9937ef4. They come in four
+groups:
+- Planning without a store, so that a caller can make an elaborated plan
+  from values only, without a store and without the user's global config
+  (the rest of this file):
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9a434fe454adbdbf7a9f96a0a8305dd8f99e7eb6][9a434fe]] Factor out solveProjectPlan and elaborateProjectPlan
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8287145a9d523019194244dec0abe7773b5b34a4][8287145]] Derive a package's database stack from the shared config
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::bef56cfee40c7b008d91c522c774a7eff4a11b88][bef56cf]] Make a plan without a store
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::dbd52520621de1e06be164df682605e0bc6c7c3a][dbd5252]] Add readProjectFilesConfig
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4aa8be4b9c552cb578eabf58cbedad6c9402c665][4aa8be4]] Don't require the semaphore flag in resolveNumJobsSetting
+  - [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::08121af01be836bb0214a3e3a1e23dfbdc4aa23e][08121af]] Don't require a store for the paths of build tools in elaboration
+- Building a component's Haskell modules and extra sources elsewhere:
+  Cabal writes the GHC call it would make, and links or archives what
+  another builder compiled ("Haskell module commands", the
+  =--write-haskell-module-commands= and =--write-extra-source-commands=
+  build options, =-main-is=).
+- Running test suites and benchmarks from another directory
+  (=--test-executable-directory=).
+- The build backend: =CABAL_BUILD_BACKEND= or the =build-backend= project
+  field names a program that gets the elaborated plan and builds its
+  units; cabal links and registers what it built, plans with its
+  pkg-config modules, and configures units on the host in its
+  environment for tests, benchmarks and =repl=.
+
+Each commit's message says what it does. The superproject's [[file:PLAN.org::#pull-request-branches][pull
+request branches]] has what to do before sending the branch upstream.
+
+* The shortcut: store values in the shared config
+:PROPERTIES:
+:CUSTOM_ID: shared-config-shortcut
+:END:
+
+The first design was to pass the =StoreDirLayout= to every reader of the
+store-dependent fields of =ElaboratedConfiguredPackage=. That would have
+changed exported functions in eight modules: =ProjectPlanning=,
+=ProjectPlanning.Types=, =ProjectBuilding=, =ProjectBuilding.UnpackedPackage=,
+=InLibrary=, =ProjectPlanOutput=, =ProjectOrchestration= and =CmdExec=.
+
+What the branch does instead: =ElaboratedSharedConfig= carries the store's
+values, since every reader already has the shared config.
+
+- =pkgConfigStorePackageDB :: Maybe PackageDBCWD=
+- =pkgConfigInplacePackageDB :: PackageDBCWD=
+- =pkgConfigStoreDirectory :: Maybe FilePath=
+- =pkgConfigInplaceInstallDirs :: InstallDirTemplates=
+
+With that, the change stayed within seven modules, and only two exported
+signatures changed: =argsEquivalentOfGhcEnvironmentFile= and
+=renderGhcEnvironmentFile= now take the shared config.
+
+* What the shortcut costs
+:PROPERTIES:
+:CUSTOM_ID: shortcut-cost
+:END:
+
+** The store's install layout is computed twice
+:PROPERTIES:
+:CUSTOM_ID: install-layout-duplicated
+:END:
+
+=storeInstallDirs= in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs][ProjectPlanning/Types.hs]] computes a package's
+prefix as =store </> prettyShow unitid=. =StoreDirLayout= has a function for
+that, =storePackageDirectory= in [[file:cabal/cabal-install/src/Distribution/Client/DistDirLayout.hs][DistDirLayout.hs]]. The two agree for
+=defaultStoreDirLayout=, which is the only layout cabal has. A custom
+=StoreDirLayout= would not be honoured by =elabInstallDirs=.
+
+** The plan still has store values
+:PROPERTIES:
+:CUSTOM_ID: plan-still-has-store
+:END:
+
+The store's database and directory are in the shared config, so they are
+still serialized with the plan in the plan cache. They are optional, but a
+plan made by =rebuildInstallPlan= has them. The plan is not independent of
+the store; it only can be.
+
+** A partial function for the builder
+:PROPERTIES:
+:CUSTOM_ID: partial-install-dirs
+:END:
+
+=elabInstallDirsInStore= calls =error= when the plan was not made for a
+store. Its callers are the builder, =plan.json= and =list-bin=, which run
+after =rebuildInstallPlan= and so always have a store. The type does not say
+that.
+
+* Doing it properly
+:PROPERTIES:
+:CUSTOM_ID: proper-design
+:END:
+
+- Take the four fields out of =ElaboratedSharedConfig= again.
+- Make the readers take the layouts: =elabPackageDBStack= and
+  =elabInstallDirs= get a =DistDirLayout= and a =StoreDirLayout= as
+  arguments, and use =storePackageDirectory= and =storePackageDBStack=.
+- Pass the =StoreDirLayout= to the functions that lack it today:
+  =buildAndRegisterUnpackedPackage= and =buildInplaceUnpackedPackage= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]], =libraryConfigureInputsFromElabPackage= in
+  [[file:cabal/cabal-install/src/Distribution/Client/InLibrary.hs][InLibrary.hs]], the GHC environment file functions in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]], and =showConfigureFlags= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs][ProjectOrchestration.hs]].
+- =setupHsConfigureFlags= and =setupHsScriptOptions= take the database stack
+  and the install directories as arguments, so a caller without a store
+  passes its own.
+- Elaboration then takes neither a store layout nor install directory
+  templates, and the plan cache does not depend on the store.
+
+* Not done on the branch
+:PROPERTIES:
+:CUSTOM_ID: not-done
+:END:
+
+- cabal's test suite was not run. The branch was checked by building and
+  running projects with its own =cabal=: in-place libraries, a library and
+  an executable installed in the store, =list-bin= and =plan.json=.
+- Backpack: =instantiateInstallPlan= no longer computes install
+  directories, because they are derived now. Instantiated packages were not
+  tested.
+- A caller cannot give the planner a =source-repository-package= that it
+  fetched itself, other than by rewriting it to a directory, which makes
+  the planner treat its packages as local ones.
+- =elabOrderDependencies= is not exported.
