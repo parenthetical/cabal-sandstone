@@ -469,8 +469,8 @@ unitPlanBuilder = do
         | Set.null modulesWithSplices || any (`elem` moduleFlags) ["-dynamic-too", "-dynamic"] = []
         | otherwise = ["-dynamic-too", "-dynosuf", "dyn_o", "-dynhisuf", "dyn_hi"]
 
-  socketPath <- builderSocketPath
-  installDerivationOrError <- runBuilderRpc socketPath $ do
+  connection <- builderStoreConnection
+  installDerivationOrError <- runBuilderRpc connection $ do
     let insert path name = do
           Right inserted <- insertFileFromPath remoteStoreOps path name
           pure inserted

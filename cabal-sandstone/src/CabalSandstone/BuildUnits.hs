@@ -89,8 +89,8 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
     mapStorePath <- either fail pure (storeObjectOf (T.pack mapFile))
     tools <- toolsOfWrapper
     builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
-    daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
-    resolversOrError <- runStoreRpc daemonSocket $ forM moduleNames $ \moduleName ->
+    daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
+    resolversOrError <- runStoreRpc daemon $ forM moduleNames $ \moduleName ->
       case Map.lookup moduleName pkgConfigModules of
         Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> unitIdText <> " depends on"
         Just module' -> do
@@ -161,7 +161,7 @@ buildUnitsCommand planFile unitsFile = do
   requests <- either fail pure . parseUnitRequests =<< readFile unitsFile
   tools <- toolsOfWrapper
   builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
-  daemonSocket <- maybe "/nix/var/nix/daemon-socket/socket" id <$> lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
+  daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
   storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
   systemDependencies <-
     traverse (either fail pure . parseDerivingPath . T.pack) . words . maybe "" id
@@ -216,7 +216,7 @@ buildUnitsCommand planFile unitsFile = do
       forM_ sourceFiles $ copyFileTo directory sourceCopy
       pure (directory, sourcePackage, sourceCopy)
 
-    projectDerivationOrError <- runStoreRpc daemonSocket $ do
+    projectDerivationOrError <- runStoreRpc daemon $ do
       let insert path name = do
             Right inserted <- insertFileFromPath declaredStoreOps path name
             pure inserted
@@ -285,7 +285,7 @@ buildUnitsCommand planFile unitsFile = do
 
     -- Each link becomes an indirect garbage collector root, which lasts
     -- as long as the link points at the unit.
-    rootsOrError <- runStoreRpc daemonSocket $
+    rootsOrError <- runStoreRpc daemon $
       forM_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
         installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
         currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)

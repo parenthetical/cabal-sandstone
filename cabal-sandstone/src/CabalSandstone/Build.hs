@@ -48,7 +48,7 @@ import CabalSandstone.Tools
 
 data BuildOptions = BuildOptions
   { ghcDerivingPath :: Maybe Text
-  , daemonSocket :: FilePath
+  , daemonSocket :: Maybe FilePath
   , nixStore :: Maybe String
   , packageIndexPath :: Maybe Text
   , pkgConfigMapPath :: Maybe Text
@@ -62,7 +62,7 @@ data BuildOptions = BuildOptions
 defaultBuildOptions :: BuildOptions
 defaultBuildOptions = BuildOptions
   { ghcDerivingPath = Nothing
-  , daemonSocket = "/nix/var/nix/daemon-socket/socket"
+  , daemonSocket = Nothing
   , nixStore = Nothing
   , packageIndexPath = Nothing
   , pkgConfigMapPath = Nothing
@@ -96,6 +96,7 @@ usage = unlines
   , "                         a C library without a .pc file, or a program, that"
   , "                         packages need; can be given more than once"
   , "  --daemon-socket PATH   the socket of the Nix daemon to add derivations through"
+  , "                         (default: the daemon that NIX_REMOTE names)"
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
   , "  --no-link              do not link the result"
@@ -114,7 +115,7 @@ parseBuildOptions = go defaultBuildOptions
       "--lock-file" : value : rest -> go options{lockFilePath = Just value} rest
       "--system-dependency" : value : rest ->
         go options{systemDependencyPaths = systemDependencyPaths options <> [T.pack value]} rest
-      "--daemon-socket" : value : rest -> go options{daemonSocket = value} rest
+      "--daemon-socket" : value : rest -> go options{daemonSocket = Just value} rest
       "--store" : value : rest -> go options{nixStore = Just value} rest
       "--out-link" : value : rest -> go options{outLink = Just value} rest
       "--no-link" : rest -> go options{outLink = Nothing} rest
@@ -257,7 +258,8 @@ buildCommand arguments = do
       forM_ sourceFiles $ \file -> copyFileTo root copy file
       pure (directory, if directory == "." then copy else copy </> directory)
 
-    added <- runStoreRpc (daemonSocket options) $ do
+    daemon <- daemonConnection (daemonSocket options)
+    added <- runStoreRpc daemon $ do
       let insert path name = do
             Right inserted <- insertFileFromPath declaredStoreOps path name
             pure inserted

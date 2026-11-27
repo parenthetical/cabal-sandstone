@@ -499,8 +499,8 @@ projectBuilder = do
             modify $ Map.insert unitId derivation
             pure derivation
 
-  socketPath <- builderSocketPath
-  linksDerivationOrError <- runBuilderRpc socketPath $ do
+  connection <- builderStoreConnection
+  linksDerivationOrError <- runBuilderRpc connection $ do
     let projectUnits
           | null requestedUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
           | otherwise = requestedUnits

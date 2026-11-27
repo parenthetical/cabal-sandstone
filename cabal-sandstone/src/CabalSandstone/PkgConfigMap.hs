@@ -143,8 +143,8 @@ pkgConfigModuleBuilder = do
   requiredResolvers <- resolversOf Set.empty [moduleName]
   outputObjects <- traverse (either fail pure . storeObjectOf . T.pack) outputs
 
-  socketPath <- builderSocketPath
-  result <- runBuilderRpc socketPath $ do
+  connection <- builderStoreConnection
+  result <- runBuilderRpc connection $ do
     resolvers <- forM requiredResolvers $ \resolver -> do
       Right inserted <- insertDerivation remoteStoreOps resolver
       pure inserted
