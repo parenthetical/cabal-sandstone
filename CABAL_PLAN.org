@@ -6,7 +6,7 @@
 :END:
 
 The cabal fork is the submodule [[file:cabal/][cabal]], branch
-[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 22 commits on cabal's 9937ef4. They come in four
+[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 23 commits on cabal's 9937ef4. They come in four
 groups:
 - Planning without a store, so that a caller can make an elaborated plan
   from values only, without a store and without the user's global config
@@ -24,9 +24,9 @@ groups:
   build options, =-main-is=).
 - Running test suites and benchmarks from another directory
   (=--test-executable-directory=).
-- The build backend: =CABAL_BUILD_BACKEND= or the =build-backend= project
-  field names a program that gets the elaborated plan and builds its
-  units; cabal links and registers what it built, plans with its
+- The build backend: =CABAL_BUILD_BACKEND= names a program that gets the
+  elaborated plan and builds its units (a =build-backend= project field
+  did too until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::2688cc5a79107bdbf445bd0b8eb44d29809fca96][2688cc5]]); cabal links and registers what it built, plans with its
   pkg-config modules, and configures units on the host in its
   environment for tests, benchmarks and =repl=.
 

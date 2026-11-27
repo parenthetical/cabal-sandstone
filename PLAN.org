@@ -138,8 +138,6 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
   Setup built with Cabal older than 3.19, which doesn't take
   =--test-executable-directory=, put them where it looks
   (=dist/build/NAME/NAME=).
-- The =build-backend= field in the legacy project parser
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/Legacy.hs::675][Legacy.hs:675]]), before the fork goes upstream.
 - The rest of [[#compatibility-next-steps][the harness's next steps]].
 
 ** GHC: which modules need their imports' objects
@@ -1707,21 +1705,12 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
 - *=cabal install=.* It builds the targets' source distributions in a
   temporary project ([[file:cabal/cabal-install/src/Distribution/Client/CmdInstall.hs::466][CmdInstall.hs:466]]). Outside a project the
   backend isn't set: the fork reads =CABAL_BUILD_BACKEND= only when it
-  sets up a project ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::292][ProjectOrchestration.hs:292]]), and the global
-  config has no =build-backend= field. Inside a project the config with
+  sets up a project ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::292][ProjectOrchestration.hs:292]]). Inside a project the config with
   the backend reaches the temporary project, whose context uses cabal's
   store ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::1622][establishDummyProjectBaseContext]]), so the backend would link
   its units into cabal's store, which the fork means to avoid: cabal
   built that store's units and the backend can't build on them. Not
   tried.
-- *=build-backend= in the legacy parser.* The field is in the parsec
-  grammar ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/FieldGrammar.hs::87][FieldGrammar.hs:87]]) and not in the legacy parser
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/Legacy.hs::675][Legacy.hs:675]]). cabal's default, =FallbackParser=, tries parsec
-  first, so the field works unless parsec fails on something else in the
-  file: then the legacy parser reads the file, and the field is lost with
-  only the warning that the parsec parser failed.
-  =--project-file-parser=legacy= loses it too. =CABAL_BUILD_BACKEND=
-  works with both.
 - A unit built whole gives its dependents no cutoff: they take its whole
   install output. The same goes for a library whose installed
   registration can have include directories ([[#problem-planned-headers][include directories of
