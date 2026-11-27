@@ -1,7 +1,8 @@
 -- | The builder of a package's skeleton: its source with every Haskell
--- module file emptied. Configuring a unit, preprocessing it and linking
--- it only check that the module files exist, so derivations that take the
--- skeleton instead of the source keep their inputs when a module changes.
+-- module file emptied, apart from boot files. Configuring a unit,
+-- preprocessing it and linking it only check that the module files exist,
+-- so derivations that take the skeleton instead of the source keep their
+-- inputs when a module changes.
 module CabalSandstone.PackageSkeleton
   ( packageSkeletonBuilder
   , copySkeleton
@@ -43,13 +44,16 @@ copySkeleton source target = do
           if isDirectory
             then copyDirectory relativePath
             else when isFile $
-              if isHaskellModuleFile entry && normalise relativePath `Set.notMember` keptFiles
+              if isEmptiedSourceFile entry && normalise relativePath `Set.notMember` keptFiles
                 then writeFile (target </> relativePath) ""
                 else copyFile (source </> relativePath) (target </> relativePath)
   copyDirectory ""
 
-isHaskellModuleFile :: FilePath -> Bool
-isHaskellModuleFile file = takeExtension file `elem` [".hs", ".lhs", ".hs-boot", ".lhs-boot", ".hsig", ".lhsig"]
+-- | Boot files keep their contents: when Cabal configures a unit, it
+-- copies the boot file of a preprocessed module, such as an @.hsc@ one,
+-- into the build directory, where the compiler reads it.
+isEmptiedSourceFile :: FilePath -> Bool
+isEmptiedSourceFile file = takeExtension file `elem` [".hs", ".lhs", ".hsig", ".lhsig"]
 
 -- | Data, extra source, doc and other files, relative to the package
 -- directory. They keep their contents even when they end in @.hs@, since
