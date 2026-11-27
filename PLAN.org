@@ -18,6 +18,148 @@
 - Sharing builds across machines: remote builders, binary caches, CI.
 - Upstreaming: how far the forks are from cabal and sandstone.
 
+* Next work
+:PROPERTIES:
+:CUSTOM_ID: next-work
+:END:
+
+What the user wants worked on next, in this order (2026-11-27). Each
+item says where to start. [[#running-things][Running things]] has how to typecheck, build
+and test, [[#what-works][what works]] what exists, and [[#design-decisions][the design decisions]] what not
+to change. Commit each step once its tests pass, one topic per commit.
+
+** hnix-store fixes
+:PROPERTIES:
+:CUSTOM_ID: next-hnix-store
+:END:
+
+Fix every hnix-store item of [[#reimplemented-nix][the list for Nix]] in hnix-store, then delete
+our copy. Setup:
+- Add hnix-store as the submodule =hnix-store=, from
+  =git@github.com:parenthetical/hnix-store.git=. That fork's =master= is
+  upstream's bf2be1f, the commit that [[file:flake.lock][flake.lock]] and [[file:cabal.project][cabal.project]] pin.
+  Work on a new branch =cabal-sandstone-to-upstream= and push it there;
+  its commits go to haskell-nix/hnix-store as pull requests, one topic
+  each. hnix-store has a submodule of its own, the Nix repository, whose
+  test data its overlay reads.
+- Build from the submodule, as for sandstone and cabal: =hnixStoreSource=
+  in [[file:default.nix][default.nix]] (a =fetchGit= of flake.lock's commit now), the
+  =source-repository-package= in [[file:cabal.project][cabal.project]] (local packages instead) and
+  the flake input =hnix-store-source= in [[file:flake.nix][flake.nix]] (the fork's branch).
+The fixes, with the copy each removes:
+- hnix-store-aterm writes dynamic derivation inputs and the =xp-dyn-drv=
+  header; its =inputsToTraditional= rejects them now. Removes
+  =derivationATerm= ([[file:sandstone/src/Sandstone/RemoteStore.hs::214][RemoteStore.hs:214]]).
+- Deriving paths with =^=, as Nix writes them now. Removes the swap of
+  =^= and =!= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::153][Derivations.hs:153]]).
+- An exported check of store path name characters, and a function that
+  makes a valid name, length cap included. Removes the copy in
+  =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]).
+- A function that splits a path into a store path and a sub-path, like
+  Nix's =toStorePath=, with the store directory as an argument. Replaces
+  =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]), which hard-codes =/nix/store=.
+- =runStoreSocket= takes the protocol version to offer. Removes
+  =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]).
+- =addIndirectRoot= takes the link's path, as Nix does. Then garbage
+  collector roots go over the open socket instead of a =nix-store
+  --realise --add-root= per unit ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::296][BuildUnits.hs:296]]).
+- hnix-store-remote reads the daemon socket's default and =NIX_REMOTE=,
+  which Build.hs, BuildUnits.hs and RemoteStore.hs each parse now.
+- Larger, to discuss upstream first: a string type with store path
+  context, so that =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) doesn't
+  scan derivation text for store paths.
+After the switch, run the whole test suite and the self-build.
+
+** Cabal's GHC call as a record
+:PROPERTIES:
+:CUSTOM_ID: next-ghc-call-record
+:END:
+
+The fork renders each GHC call that Cabal would make to strings
+([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::179][Modules.hs:179]]) and writes a line per call to =haskell-module-commands=.
+The unit plan reads the first line only ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::389][UnitPlan.hs:389]]) and
+parses the strings again ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]] lists the parsers). Do:
+- In the fork, give =GhcOptions= ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::432][GHC.hs:432]]; it derives =Generic=
+  and =Show=) =Binary= and =Structured= instances, as Cabal has for the
+  types in its caches, and write the record of every call instead of its
+  rendering.
+- In the tool, which links the fork's Cabal, read the records, change
+  fields (=ghcOptNumJobs=, =ghcOptMode=, =ghcOptObjDir= and the like)
+  instead of strings, and render with =renderGhcOptions=. That removes
+  =dropParallelFlags=, =outputDirectoryOf= and the parsing of =-X= and
+  =-I=.
+- Handle every call: each way that Cabal can't merge into one call with
+  =-dynamic-too= is a call of its own, such as profiling. Today a profiled
+  library gets no =.p_o= and =.p_hi= files ([[#known-gaps][the known gaps]]).
+The records go from the configure derivation, which runs Cabal
+in-process ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::228][UnitPlan.hs:228]]), to the unit plan derivation, so they
+stay a file whatever the format.
+
+** Package database entries through Cabal's functions
+:PROPERTIES:
+:CUSTOM_ID: next-package-db-entries
+:END:
+
+=plannedRegistrationEntry= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::650][Project.hs:650]]) writes a planned library's
+package database entry by hand. A field missing there was [[#problem-planned-headers][the include
+directories problem]], and Backpack's instantiations are still missing. Do:
+the fork exposes =generalInstalledPackageInfo= ([[file:cabal/Cabal/src/Distribution/Simple/Register.hs::480][Register.hs:480]]) for an
+elaborated unit, with a placeholder ABI hash, and the tool writes the
+entry with =showInstalledPackageInfo=. Likewise the package databases
+that the tool writes and recaches by hand ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]) use
+Cabal's =writeRegistrationFileDirectly= and =recache=.
+
+** What the backend doesn't implement yet
+:PROPERTIES:
+:CUSTOM_ID: next-backend-features
+:END:
+
+As [[#axes][the axes]] say, these come before fixes for single packages:
+- [[#problem-backpack][Backpack's indefinite units]] (raaz). The package database entries
+  above give a planned entry its instantiations.
+- Plugins and =ANN= ([[#problem-annotations][code that GHC runs at compile time]]), from GHC's answer
+  ([[#next-ghc-objects-needed][below]]) rather than more scanning.
+- Programs only from our toolchain. The plan's programs are those that
+  cabal found on the host (=elabProgramPaths=), and a unit's configure
+  gets them as =--with-PROGRAM=PATH=, so a path outside the store such as
+  =/run/current-system/sw/bin/ld= reaches a sandbox that doesn't have it.
+  Cabal's =ProgramSearchPath= is a list of directories and of the default
+  entry, the host's =PATH= ([[file:cabal/Cabal/src/Distribution/Simple/Program/Types.hs::98][Types.hs:98]]). With a backend, the fork could
+  search a directory of tools that the backend provides from its nixpkgs
+  only, without the default entry: every program is then a store path,
+  and a missing one fails when cabal plans, not in a sandbox. Find out
+  first where cabal finds each program of =elabProgramPaths=.
+- Registration after the link: the backend links a unit into the store
+  before cabal registers it ([[#known-gaps][the known gaps]]). Use cabal's =newStoreEntry=
+  ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::169][Store.hs:169]]), which registers before it renames the directory into
+  place.
+- Tests of a unit with a custom =Setup.hs=: copy the test and benchmark
+  executables of units built whole too ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), and for a
+  Setup built with Cabal older than 3.19, which doesn't take
+  =--test-executable-directory=, put them where it looks
+  (=dist/build/NAME/NAME=).
+- The =build-backend= field in the legacy project parser
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/Legacy.hs::675][Legacy.hs:675]]), before the fork goes upstream.
+- The rest of [[#compatibility-next-steps][the harness's next steps]].
+
+** GHC: which modules need their imports' objects
+:PROPERTIES:
+:CUSTOM_ID: next-ghc-objects-needed
+:END:
+
+=ghc -M -dep-json= (GHC 10.1) gives each module's imports with their
+level, but not whether the module needs its imports' object code. GHC's
+downsweep computes that (=need_obj_set= in =GHC/Driver/Downsweep.hs=, from
+=isTemplateHaskellOrQQNonBoot=). Propose a field for it to GHC, for
+splices and also for annotations and plugins, with =-dep-json='s author.
+It replaces our pragma scan (=sourceEnablesSplices=) and covers =ANN= and
+plugins. For GHC 9.14 the unit plan's builder could call the ghc library
+for the module summaries instead ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]).
+
+Not to work on: =cabal sandstone= on its own, such as its imports by URL,
+since the user works through the fork's =CABAL_BUILD_BACKEND=; and
+=-fno-code=, which plain cabal fails on too ([[#known-gaps][the known gaps]]).
+
 * Next: a compatibility harness
 :PROPERTIES:
 :CUSTOM_ID: compatibility-harness
@@ -1422,8 +1564,9 @@ Haskell builder uses.
 :CUSTOM_ID: compatibility-next-steps
 :END:
 
-On 2026-11-27 the backend builds 421 of the 457 sample packages that
-plain cabal builds; [[#problem-counts][the counts]] rank the problems left. In the order of
+[[#next-work][Next work]] has the user's order; this list has the harness's
+details. On 2026-11-27 the backend builds 421 of the 457 sample packages
+that plain cabal builds; [[#problem-counts][the counts]] rank the problems left. In the order of
 [[#axes][the axes]]: first what the project should implement and doesn't yet,
 then fixes for packages and system dependencies.
 
@@ -1438,8 +1581,8 @@ then fixes for packages and system dependencies.
     headers]] (erebos-tester) and [[#problem-include-root][headers relative to an include root]].
   - [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]] (Agda, vulkan): a GHC bug to
     report with [[file:test/compatibility/reproduce-vulkan-one-shot.sh][the reproducer]], and a way around it until GHC fixes it.
-  - The Cabal features in [[#known-gaps][the known gaps]], such as =-fno-code=, profiling
-    and =cabal install=.
+  - The Cabal features in [[#known-gaps][the known gaps]], such as profiling and =cabal
+    install=.
   - =ymonad= 0.1.0.0, not examined: it fails linking its executable
     (undefined references from =YMonad/Launcher.o=).
 - *Packages and system dependencies:*
@@ -1547,10 +1690,13 @@ On 2026-11-26, with GHC 9.14.1:
 Read from the code on 2026-11-27; the ones marked so weren't tried.
 
 - *=-fno-code=.* =cabal build --ghc-options=-fno-code=, which type-checks
-  without generating code, fails. The flag reaches every module's compile
-  derivation, whose script copies the object file and the interface to
-  its two outputs ([[file:sandstone/src/Sandstone/CompileModules.hs::240][CompileModules.hs:240]]); GHC wrote no object, so the
-  copy fails. Plain cabal runs one =ghc --make= and has no such copy.
+  without generating code, fails: the flag reaches every module's compile
+  derivation, whose script copies the object file to an output
+  ([[file:sandstone/src/Sandstone/CompileModules.hs::240][CompileModules.hs:240]]), and GHC wrote none. Plain cabal fails too, as
+  tried on 2026-11-27 with a library and an executable: Cabal links the
+  library anyway, and GHC gets no input files. So it isn't a gap in
+  parity with cabal. Cabal itself uses =-fno-code= only for Backpack's
+  indefinite units, which the backend builds whole.
 - *Only Cabal's first GHC call.* Cabal calls GHC once per way that it
   can't merge into one call with =-dynamic-too=: profiling, or a
   dynamic call for splices when the component is built statically
@@ -1621,7 +1767,8 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   project whose =cabal.project= imports a URL or a file outside the
   project directory. It stops with a message before planning
   (=projectImports=, [[file:cabal-sandstone/src/CabalSandstone/Build.hs::181][Build.hs:181]]). The cabal fork's build backend path
-  plans on the host and doesn't have this gap.
+  plans on the host and doesn't have this gap, and it's the one the user
+  works with.
 - Using the self-built tool as the backend day to day needs a wrapper
   script written by hand ([[#dogfooding][Developing the tool with itself]]).
 
