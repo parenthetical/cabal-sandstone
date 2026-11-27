@@ -178,14 +178,17 @@ projectBuilder = do
         ]
 
       -- Every configured unit that the given unit needs installed,
-      -- directly or not.
-      dependencyClosure :: UnitId -> [UnitId]
-      dependencyClosure unitId = List.nub $ concatMap withDependencies (directDependencies unitId)
+      -- directly or not. The lazy map keeps each unit's closure, built
+      -- from those of its dependencies; a plain recursion takes time in
+      -- the number of paths through the plan.
+      dependencyClosures :: Map UnitId [UnitId]
+      dependencyClosures = Map.map closureOf configuredUnits
         where
+          closureOf unit = List.nub $ concatMap withDependencies $
+            filter (`Map.member` configuredUnits) (elabOrderLibDependencies unit <> elabOrderExeDependencies unit)
           withDependencies dependency = dependency : dependencyClosure dependency
-          directDependencies of' = case Map.lookup of' configuredUnits of
-            Nothing -> []
-            Just unit -> filter (`Map.member` configuredUnits) (elabOrderLibDependencies unit <> elabOrderExeDependencies unit)
+      dependencyClosure :: UnitId -> [UnitId]
+      dependencyClosure unitId = Map.findWithDefault [] unitId dependencyClosures
 
       -- A unit's source directory, and the store object or derivation
       -- output that it is in.
