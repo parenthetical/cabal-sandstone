@@ -397,6 +397,28 @@ pkg-config. Decisions that John may want to change:
   =bin/pkg-config= to the pkgconf wrapper's =bin/pkgconf=
   ([[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]]). An attribute for it in nixpkgs would be an
   upstream change.
+- =Requires.private=, found after the decision. nixpkgs' pkg-config
+  carries =requires-private.patch=, with which =Requires.private= counts
+  only for static linking (and =--print-requires-private=); upstream
+  pkg-config and pkgconf need those modules for =--cflags= and =--libs=
+  too. nixpkgs relies on the patch: libtiff has =libdeflate= in
+  =buildInputs=, not propagated, though =libtiff-4.pc= names it in
+  =Requires.private=. In a shell with gdk-pixbuf and not glib's private
+  =sysprof-capture-4=, nixpkgs' pkg-config answers =--cflags= and =--libs=
+  for =gdk-pixbuf-2.0= and fails on =--libs --static=; pkgconf fails on all
+  three, also with =--shared=, and it has no option like the patch.
+  Today this changes nothing for units: Cabal always runs =--libs
+  --static= ([[file:cabal/Cabal/src/Distribution/Simple/Configure.hs::2638][Configure.hs:2638]]) and stops when it fails, so
+  configuring needs the private modules with either program ([[https://github.com/haskell/cabal/issues/8455][cabal issue
+  8455]], open). nixpkgs' Haskell builder works around it by putting the
+  =buildInputs= closure of a package's pkg-config dependencies on the
+  search path (=allPkgconfigDepends= in =generic-builder.nix=), and
+  haskell.nix by printing a fake flag when =--libs --static= fails
+  ([[file:haskell.nix/overlays/cabal-pkg-config.nix::280][cabal-pkg-config.nix:280]]). Once Cabal runs the static query only
+  for static linking, nixpkgs' pkg-config would configure a dynamic
+  build without the private modules, and pkgconf would still need them
+  for =--cflags=. So a fix of 8455 is the point to decide again between
+  pkgconf and nixpkgs' pkg-config for configuring.
 
 *** C libraries without a .pc file
 :PROPERTIES:
