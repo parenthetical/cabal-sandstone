@@ -599,35 +599,118 @@ loop, =traverse_ buildAction sources= ([[file:cabal/Cabal/src/Distribution/Simpl
 for =duckdb-haskell= about 2,300 =ghc -c= calls in a row, in one
 derivation, and an edit of one file compiles all of them again.
 
-The fix: a compile derivation per source, as for modules.
-- The fork already has the mechanism for Haskell modules:
-  =HaskellModulesAction= ([[file:cabal/Cabal/src/Distribution/Simple/Setup.hs::190][Setup.hs:190]]) with
-  =WriteHaskellModuleCommands=, which writes Cabal's GHC command
-  instead of running it (the configure derivation uses it), and
-  =UseBuiltHaskellModules=, which skips compiling. The same for extra
-  sources: in the first mode, =buildAllExtraSources= writes each
-  source's =ghc -c= command per way instead of running it; in the second
-  it takes the objects as built and goes on to link.
+The fix: a compile derivation per source, as for modules. Decided on
+2026-11-27, with "make it work correctly, then optimize": the first
+version gives each source the files that the install derivation
+compiles it with today, and [[#extra-sources-later][the optimizations]] come after.
+- The fork has the mechanism for Haskell modules: =HaskellModulesAction=
+  ([[file:cabal/Cabal/src/Distribution/Simple/Setup.hs::190][Setup.hs:190]]) with =WriteHaskellModuleCommands=, which writes
+  Cabal's GHC command instead of running it (the configure derivation
+  uses it), and =UseBuiltHaskellModules=, which skips compiling. Extra
+  sources get the same three cases: =buildExtraSources= compiles, writes
+  each source's =ghc -c= call per way with the source and object file,
+  or takes the objects as built and goes on to link.
 - The unit plan writes a content-addressed derivation per source from
-  those commands, with an object per way as outputs, so Nix runs them in
-  parallel, an edit compiles one file again, and an unchanged object
-  doesn't relink the unit.
+  those calls, so Nix runs them in parallel. It has one =object= output
+  with the objects of every way, as a module's compile derivation has.
+  The derivation writer is in sandstone, next to =writeModuleDerivation=.
 - The install derivation puts the objects where Cabal expects them
   (=dist/build= with the source's path and =.o= or =.dyn_o=).
-- A source's derivation needs the headers it includes: at first every
-  header of the package and the include directories that the unit
-  already gets, later exactly those that =cc -M= reports.
+- A source's derivation gets the package skeleton with its own source
+  copied over it, and the configured =dist=. Headers chosen by extension
+  aren't enough: duckdb-haskell's are mostly =.hpp=, and =utf8proc.cpp=
+  includes =utf8proc_data.cpp=, which the cabal file lists in
+  =extra-source-files=.
+- It gets the installed dependencies, not their planned entries: a
+  source's GHC call gets the dependencies' =include-dirs=, which the
+  planned entries don't have
+  ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::569][Project.hs:569]]). So sources wait for the dependencies to be
+  installed.
+- The fork handles every kind at once, since they share
+  =buildExtraSources=. A fixture and packages of the sample confirm each
+  kind except JavaScript, which Cabal compiles only for GHC's JavaScript
+  backend.
 
-To do, one kind of source at a time, each the same way:
-- [ ] C: =c-sources=, and an executable's =main-is= that is a C file
-  (=buildCSources=).
-- [ ] C++: =cxx-sources=, and a C++ =main-is= (=buildCxxSources=).
-- [ ] Assembly: =asm-sources= (=buildAsmSources=).
-- [ ] Cmm: =cmm-sources= (=buildCmmSources=); these can include GHC's
-  =Cmm.h= besides the package's headers.
-- [ ] JavaScript: =js-sources= (=buildJsSources=); Cabal compiles them
-  only for GHC's JavaScript backend, so they need a test with that
-  compiler.
+Until the optimizations, an edit of one C source in a local package
+changes the skeleton, so every source of its unit compiles again and the
+unit links again.
+
+To do:
+- [ ] The fork: write the calls of extra sources, and use built ones.
+- [ ] sandstone: a compile derivation for one non-Haskell source.
+- [ ] The backend: the configure derivation writes the calls, the unit
+  plan writes a derivation per source, the install derivation links
+  their objects. Tested with a fixture that has C and C++ sources, a C
+  =main-is=, assembly and Cmm.
+- [ ] Packages of the sample, built again after deleting their lines
+  from =results.tsv=: =splitmix=, =primitive=, =zlib= (C), =crypton=,
+  =blake3=, =rounded-hw= (assembly), =atomic-primops=,
+  =ghc-stack-profiler=, =ghc-lib-parser= (Cmm), =double-conversion=,
+  =hermes-json=, =digest= (C++), and =duckdb-haskell=.
+
+**** Later: optimizations and follow-ups
+:PROPERTIES:
+:CUSTOM_ID: extra-sources-later
+:END:
+
+- *Headers per source.* So that editing a header compiles only the
+  sources that include it, and a source doesn't get the whole skeleton.
+  Two ways; both need an experiment first, to get the C compiler's
+  dependency list or preprocessed file through GHC with Cabal's flags:
+  - The compiler's dependency scan in the unit plan, next to =ghc -M=:
+    =cc -M= preprocesses a source without compiling it and prints the
+    files it includes, directly or through other headers. Each source
+    then gets only its files. It costs a preprocessor run per source on
+    every run of the unit plan; nix-ninja reports about 2 minutes to
+    write the derivations for Nix itself, and plans to keep the
+    dependency files to skip scans. Not a regex over =#include= lines:
+    =fsst_avx512.cpp= includes =fsst_avx512_unroll1.inc= behind an =#if=
+    that this build doesn't take, and the tarball doesn't have the file.
+  - Preprocess, then compile: a preprocess derivation per source on the
+    skeleton, and a compile derivation that takes only the preprocessed
+    file. A header edit preprocesses every source again, which is
+    cheap, and content addressing skips the compiles whose preprocessed
+    file didn't change. Line markers shift when an included header gains
+    or loses lines, which compiles again without need.
+- *Link the inputs instead of copying them.* sandstone's script copies
+  each working directory entry with =cp -rT=; for duckdb-haskell that is
+  its skeleton, about 32 MB, in each of 1,165 builds. Symlinks, or
+  =lndir= as for interfaces, avoid that; nix-make and nix-ninja link
+  each header into place.
+- *Empty extra sources in the skeleton.* Then an edit of a source
+  changes only that source's derivation, and an unchanged object doesn't
+  link the unit again. Needs headers per source first: a source that
+  another file includes would be empty in the other sources'
+  derivations, and in preprocessors such as hsc2hs that run at
+  configure time.
+- *Planned dependencies for sources.* With headers per source, a source
+  that includes no header of a dependency could use the planned entries
+  and start before the dependency is installed.
+- *Stub headers.* A source that includes a =_stub.h= needs the compile
+  derivation of the module with the =foreign export= ([[#problem-stub-headers][stub headers]]).
+  With a scan, such sources would be scanned after those modules are
+  compiled, as nix-ninja scans a generated source in a second
+  derivation.
+- *Argument length.* A source's derivation writes its GHC flags and
+  working directory entries into the script as a module's does, so it
+  has the same limit ([[#problem-argument-length][argument length]]). Units that hit it already
+  fail in their modules' derivations.
+- *A derivation per way.* A library's static and dynamic objects of a
+  source are compiled one after the other in its derivation. A
+  derivation per way would compile them in parallel, with twice the
+  derivations; worth it only for units with few large sources.
+
+Earlier tools that compile C with a derivation per file:
+- [[https://github.com/edolstra/nix-make][nix-make]]: a Perl script scans =#include= lines with a regex in a
+  derivation that evaluation imports, and follows them transitively.
+- nix-ccache: a gcc wrapper preprocesses on the host, and a derivation
+  compiles the preprocessed file ([[https://discourse.nixos.org/t/per-file-derivations-with-c/19409][the Discourse thread]]).
+- [[https://github.com/fzakaria/MakeNix][MakeNix]]: a dynamic derivation runs =gcc -MM= and writes a
+  derivation per object from the dependency files.
+- [[https://github.com/pdtpartners/nix-ninja][nix-ninja]]: a derivation per compile of a Ninja file, with dynamic
+  derivations and content addressing. It reads the compiler's
+  dependency files; its [[https://github.com/pdtpartners/nix-ninja/blob/main/docs/design.md][design notes]] say a regex scan misses
+  conditional and computed includes.
 
 *** A compile script longer than one argument may be
 :PROPERTIES:
