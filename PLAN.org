@@ -167,6 +167,21 @@ plain cabal too, 32 miss a library or program, and 193 have no plan. Of
 the 452 packages that plain cabal builds, the backend builds 372; before
 those changes it built 349 of 431.
 
+Counted again the same day after [[#library-name-map][the library-name map]]'s first version, for
+which the harness built again the 35 packages that the C library
+problems blocked. 381 passed, 1 passed after a retry for signal 9, 67
+fail with the backend only, 113 fail with plain cabal too, 35 miss a
+library or program, and 193 have no plan. Of the 449 packages that
+plain cabal builds, the backend builds 382. lmdb, pcap and readline left
+the 452: plain cabal fails on them too, because =plainCabalShell= has
+had only the packages of pkg-config modules since step 1, and their
+results were older than that. The results and the script from before
+are in =results.tsv.before-library-name-map= and
+=count-blocked-packages.py.before-library-name-map=; the table below is
+the new count. Before, the C library names blocked 504 candidates, the
+per-package rules 85, argument length 36 and the include directories of
+dependencies 601.
+
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
 not, out of 15,418; the sample packages that fail on it and that plain
@@ -175,13 +190,13 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                                       | Packages that fail on it                                     |
 |--------------------+----------------------------+-------------------------------+---------------------------------------------------------------+--------------------------------------------------------------|
-|                601 |                         15 |                             2 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, ox-arrays, yoga and 3 more    |
-|                504 |                         24 |                             5 | [[#problem-extra-libraries][C libraries]], names that a library-name map covers             | HsOpenSSL, curl, pcre-light, OpenGLRaw and 17 more           |
+|                623 |                         17 |                             3 | [[#problem-planned-headers][Include directories of dependencies]]                          | network-bsd, postgresql-libpq, FreeTypeGL and 6 more         |
+|                236 |                          4 |                             2 | [[#problem-argument-length][Argument length]]                                              | OpenGLRaw, haskell-language-server, lsp-types                |
+|                165 |                          8 |                             3 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks               | curl, pcre-light, lmdb, snappy and 5 more                    |
 |                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                               | gtk, gnutls, cef3-raw                                        |
-|                 85 |                          3 |                             3 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font                                     |
+|                 92 |                          2 |                             5 | [[#problem-extra-libraries][C libraries]] that need a per-package rule                      | X11, readline, load-font, pcap                               |
 |                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=                      | streamly-core                                                |
 |                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]                         | gtk3, sdl2-image, mpv-bindgen-sys and 11 more                |
-|                 36 |                          2 |                             0 | [[#problem-argument-length][Argument length]]                                              | haskell-language-server, lsp-types                           |
 |                 24 |                          6 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins                    | atelier-core, checked-literals                               |
 |                 24 |                          8 |                             2 | [[#problem-skeleton-boot-files][Boot files from the skeleton]]                                 | dear-imgui-raw, simple-cairo                                 |
 |                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]                       | Agda, vulkan                                                 |
@@ -214,7 +229,18 @@ fails too, for another reason.
   (coinor-clp). The GTK 2 and GLib bindings (glib, gio, pango, gi-glib,
   gi-gobject, gi-gio) now fail with plain cabal too. The results from
   before are in =results.tsv.before-haskell-nix-pkg-config-map=.
-- Together the problems block 1,514 candidates; a candidate that two
+- After the library-name map, 10 of its 29 sample packages pass:
+  HsOpenSSL, hopenssl, hackage-cli (through HsOpenSSL), bzlib, flac,
+  FractalArt, h-raylib, HsHTSLib, nanovg and samtools. OpenGLRaw configures now and fails on [[#problem-argument-length][argument length]] in
+  its =-modules= derivation, which moves it and the 5 packages that fail
+  through it there. bzlib-conduit fails on =bindings.dsl.h= ([[#problem-planned-headers][include
+  directories of dependencies]]), and FreeTypeGL on OpenGLRaw's =GL/gl.h=,
+  which the planned registration doesn't give it. pcap names its library
+  only in the =pcap.buildinfo= that its configure script writes, so it
+  needs haskell.nix's per-package rule. The rest are names that
+  haskell.nix's map doesn't have.
+- Together the problems block 1,514 candidates; 1,422 after the
+  library-name map; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -431,6 +457,14 @@ directory"). Its compile derivations would need the header too.
 =yoga= 0.0.0.8: =Yoga.hsc= includes =bindings.dsl.h= from =bindings-DSL=,
 which every =bindings-*= package on Hackage uses the same way, so they
 all fail on this.
+
+=FreeTypeGL= 0.0.4, since [[#library-name-map][the library-name map]]: its C sources include
+=GL/gl.h=, which it finds through =OpenGLRaw='s =extra-libraries: GL=.
+The map's include directories are in =OpenGLRaw='s installed
+registration, but =FreeTypeGL= is configured against the planned one,
+which =plannedRegistrationEntry= writes without them. The project
+builder knows them when it writes that entry, so the planned
+registration could have them, with the library outputs as its inputs.
 
 =postgresql-libpq= 0.11.0.0 (98 reverse dependencies) fails the same way
 with a dependency's =include-dirs= that come from a configure script:
@@ -871,7 +905,9 @@ the package databases of 209 dependencies) and all GHC flags (a
 this. Plain cabal builds it. Module tree derivations hit it too, with
 units that have many modules: =futhark= 0.29.1 fails in =lsp-types=
 2.4.0.0's =-modules= derivation, whose script names each of its modules
-(=writeModuleTreeDerivation= in the same file).
+(=writeModuleTreeDerivation= in the same file). Since [[#library-name-map][the library-name
+map]], =OpenGLRaw= 3.3.4.1 (50 reverse dependencies) gets past configure
+and fails the same way in its =-modules= derivation.
 
 Mitigations: pass the working directory entries as arguments the way the
 interfaces are passed, and the GHC flags as arguments too, or in a GHC
@@ -1854,7 +1890,10 @@ Steps:
    ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::d8e38492d4b2f513feabafa0588687c79166e934][d8e3849]]), on its =cabal-sandstone= branch, which isn't pushed yet.
 2. *The library-name map* from =system-pkgs.nix=: the backend gives each
    unit the packages of its own =extra-libraries=, instead of
-   =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES= for all units.
+   =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES= for all units. A first version
+   that needs none of John's answers is built since 2026-11-27, with
+   haskell.nix's names only: [[#library-name-map][The library-name map]], with John's three
+   questions.
 3. *The per-package rules* from =configuration-nix.nix=, called as above;
    the expression reports the rules it can't use. A =mkForce= rule
    replaces the libraries that the cabal file names (discount's takes the
@@ -1883,7 +1922,9 @@ What to send upstream, from the harness so far:
   =dc1394=, =sfml-*=, =LLVM=, opencascade's =TK*=. nixpkgs' Haskell set has
   some of them (=system-uuid= takes =libossp_uuid=, =zeromq-haskell=
   =zeromq=, =hscurses= =ncurses=).
-- Entries that fail on newer nixpkgs, such as =asound='s =alsaLib=.
+- Entries that fail on newer nixpkgs: =asound=, =mysqlclient=, =opencv=
+  and =c++abi=, and =util='s deprecated =utillinux=, in our copy since
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::52484007e3aa84a38f5f6ba5569fa641fc0a9711][5248400]] and [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::5ad02e5b794fa1f2785eb2854f58a54cfcf78efc][5ad02e5]].
 - Per-package rules: readline (only its configure script names the
   library), load-font (fontconfig), liquidhaskell (z3 at compile time),
   nix-paths (Nix's programs), HDBC-postgresql (=pg_config=).
@@ -1956,10 +1997,158 @@ stubs can go, and other builders can use the same data:
   format, so a pull request carries them unchanged; and a way for the
   tool's users to add rules of their own in the same format, as
   haskell.nix's project modules do.
+- *The three questions of [[#library-name-map][the library-name map]].*
 
 Costs: haskell.nix is Apache-2.0, and importing its files needs no
 attribution. Its maps support nixpkgs from 23.05 to unstable, so they
 work with our pin, apart from broken entries like =asound=.
+
+*** The library-name map
+:PROPERTIES:
+:CUSTOM_ID: library-name-map
+:END:
+
+Step 2 of [[#haskell-nix-maps][the plan above]]. On 2026-11-27 the user chose to build the first
+version, which needs none of John's answers ([[#library-name-map-built][built]]), and to leave
+three questions for John ([[#library-name-map-questions][below]]).
+
+What haskell.nix does: [[file:haskell.nix/lib/system-pkgs.nix][system-pkgs.nix]] is nixpkgs overlaid with
+[[file:haskell.nix/lib/system-nixpkgs-map.nix][system-nixpkgs-map.nix]] (135 names). A name that the map doesn't have
+resolves to the nixpkgs attribute of the same name, and one that
+neither has is an evaluation error (=sysDepError=). Our tool doesn't
+evaluate Nix: it reads a JSON file that a Nix expression writes before
+planning, so the file needs a fixed list of names. Writing every
+nixpkgs attribute would instantiate all of nixpkgs.
+
+The names that Hackage packages use, counted from the harness's index
+(index-state 2026-11-26) in every version's cabal file, conditionals
+included, with a rough parse (=/tmp/library-name-count/count.py=): 855
+distinct names. 96 are in haskell.nix's map, 175 resolve only as
+nixpkgs attributes (=pcre=, =lmdb=, =curl=, =snappy=, =mpfr=, =lz4=,
+=ncurses=), and 584 resolve nowhere, mostly Windows and MKL names. Of
+the 504 candidates that [[#problem-extra-libraries][this problem]] blocks, the packages whose names
+are all in haskell.nix's map block 345. The others (pcre-light, curl,
+lmdb, snappy, snappy-c, hmpfr, hscurses, wireform-columnar-core, hfann)
+block 159 more.
+
+Four entries of the map stop the whole evaluation with "undefined
+variable", which =tryEval= can't catch: =c++abi= ([[file:haskell.nix/lib/system-nixpkgs-map.nix::37][line 37]], =libcxxabi=),
+=mysqlclient= ([[file:haskell.nix/lib/system-nixpkgs-map.nix::69][line 69]], =mysql=), =asound= ([[file:haskell.nix/lib/system-nixpkgs-map.nix::71][line 71]], =alsaLib=) and
+=opencv= ([[file:haskell.nix/lib/system-nixpkgs-map.nix::122][line 122]], =opencv3=). =tensorflow= throws, which =tryEval=
+catches. Fixed in our haskell.nix copy in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::52484007e3aa84a38f5f6ba5569fa641fc0a9711][5248400]], and =util='s
+deprecated =utillinux=, which printed a warning on every evaluation, in
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::5ad02e5b794fa1f2785eb2854f58a54cfcf78efc][5ad02e5]], both on the copy's =cabal-sandstone= branch, to send upstream.
+
+How a unit gets the libraries. This follows haskell.nix
+([[file:haskell.nix/builder/make-config-files.nix::145][make-config-files.nix:145-146]]), so it doesn't need a decision: the
+unit's =extra-libraries= in the plan become =--extra-include-dirs= of
+the packages' dev outputs and =--extra-lib-dirs= of their lib outputs,
+with the packages that they propagate, in the unit's configure
+arguments. Not =C_INCLUDE_PATH= and =LIBRARY_PATH=, which system
+dependencies set ([[file:cabal-sandstone/src/CabalSandstone/SystemDependencies.hs::19][SystemDependencies.hs:19]]):
+- compile derivations don't get those variables, so a C stub that
+  includes the library's header fails;
+- the registration records the flags' directories, so dependents link;
+- GHC passes =-L=, which lets nixpkgs' ld-wrapper set the executable's
+  rpath. The test is to check this by running an executable.
+cabal configures test suites, benchmarks and repl units on the host
+with what =unit-environment= prints ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::191][BuildBackend.hs:191]]). The fork
+gets lines for the extra directories there, so the host configure gets
+the same flags. The map is a file of its own (=nix/library-map.nix=,
+=--library-map=, =CABAL_SANDSTONE_LIBRARY_MAP=), apart from the
+pkg-config map, which is an input of every resolver and makes cabal
+plan again when it changes.
+
+**** For John to answer
+:PROPERTIES:
+:CUSTOM_ID: library-name-map-questions
+:END:
+
+The first version took the choice that needs no answer for each
+question; it's marked /built/ below.
+- *Which names the JSON file has.* Proposed: (a). Built: haskell.nix's
+  names only, as step 1 took every module of haskell.nix's pkg-config
+  map.
+  - (a) haskell.nix's names and a list of the names that Hackage
+    packages use, checked into =nix/=. choose-sample writes the list
+    next to =pkg-config-modules=; it's written again when the
+    index-state moves. The expression keeps the names that resolve.
+  - (b) haskell.nix's names and the names that the caller passes. The
+    wrapper's default then doesn't have =pcre=, =lmdb= or =curl=.
+  - (c) Entries in haskell.nix's map for the Hackage names that resolve
+    as nixpkgs attributes (=pcre = [ pcre ];=). haskell.nix itself
+    doesn't need them, so upstream may not take them.
+- *What a name that the file doesn't have does.* Either an error from
+  the project builder that names the library and the unit, like
+  haskell.nix's =sysDepError=; or the unit gets nothing, and Cabal's
+  configure reports the missing library. Built: the unit gets nothing,
+  as before the map.
+- *Whether =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES= stays.* Proposed: keep
+  it as a way out until step 3's rules can add programs. The harness
+  doesn't use it. Built: it stays.
+
+With haskell.nix's names only, the map unblocks at most 345 of the 504
+candidates (HsOpenSSL, OpenGLRaw, bzlib, pcap, h-raylib and the others
+whose names haskell.nix has); the rest wait for the first question.
+
+**** The first version
+:PROPERTIES:
+:CUSTOM_ID: library-name-map-built
+:END:
+
+Built on 2026-11-27, for John to review:
+- [[file:nix/library-map.nix][nix/library-map.nix]] writes the names of haskell.nix's map (134 on our
+  nixpkgs, in 2 s; =tensorflow= is left out because its package throws),
+  each with the dev and lib outputs of its packages and of what they
+  propagate. 43 names have no packages: the toolchain's (=m=, =pthread=,
+  =stdc++=) and Windows'. The wrapper takes it as =libraryMap=
+  (=CABAL_SANDSTONE_LIBRARY_MAP=), =cabal sandstone= as =--library-map=.
+- The project builder adds the outputs of a unit's =extra-libraries=
+  (=extraLibraryNamesOf= in [[file:cabal-sandstone/src/CabalSandstone/Project.hs][Project.hs]]) to its =elabExtraIncludeDirs=
+  and =elabExtraLibDirs= before cabal-install renders its configure
+  flags (=withLibraryDirectories=), and to the inputs of its configure,
+  unit plan, compile and install derivations.
+- =unit-environment= prints =extra-include-dir= and =extra-lib-dir=
+  lines, which the fork adds to the configure flags of a unit that cabal
+  configures on the host.
+Commits: [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::95a0291][95a0291]] (shared Nix helpers), [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::1eceea8d64a36d77a1763ca68a1c462cf21157c0][1eceea8]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::1eceea8d64a36d77a1763ca68a1c462cf21157c0][review]]) (the
+map), the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d070e10c4d6e18b6ac721874f34b058fbf77329f][d070e10]] and [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::d78b122dc9430f39c05d626c05820ad7766a2d26][d78b122]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::d78b122dc9430f39c05d626c05820ad7766a2d26][review]]) (units configured on
+the host), [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::719f2019b7fb82bfaf758518e6bcefa7d4d7462d][719f201]] (the harness). Tests: [[file:test/library-map.sh][library-map.sh]], a library with
+=extra-libraries: sodium= and a =capi= import, and an executable that
+links it through the library's registration and runs;
+[[file:test/cabal-build-backend-library-map.sh][cabal-build-backend-library-map.sh]], =cabal test= of a suite with
+=extra-libraries: sodium= of its own and =cabal repl= of the library and
+the executable.
+
+The harness built the 35 sample packages that the C library problems
+blocked again: 10 of the 29 that the library-name map covered pass
+([[#problem-counts][the counts]]), and the candidates that all problems block went from
+1,514 to 1,422. OpenGLRaw and the 5 packages that fail through it moved
+to argument length, pcap to the per-package rules.
+
+**** Next steps to decide
+:PROPERTIES:
+:CUSTOM_ID: library-name-map-next
+:END:
+
+- John's three answers [[#library-name-map-questions][above]]. The first one decides whether
+  pcre-light, curl, lmdb, snappy, hmpfr and hscurses get their libraries.
+- Whether to send [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::52484007e3aa84a38f5f6ba5569fa641fc0a9711][5248400]] and [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::5ad02e5b794fa1f2785eb2854f58a54cfcf78efc][5ad02e5]] upstream now, or with step 4.
+- =plainCabalShell= gets the packages of the pkg-config modules that
+  Hackage packages name, not the library map's, so a library that only
+  =extra-libraries= names is missing from plain cabal's builds too.
+  Giving the shell the library map's packages needs the list of names
+  that Hackage uses, the first question's (a).
+- The planned registration doesn't have the map's include and lib
+  directories, so a dependent configured against it doesn't find a
+  dependency's library headers: FreeTypeGL, [[#problem-planned-headers][include directories of
+  dependencies]]. Writing them into =plannedRegistrationEntry= is a
+  small change.
+- Step 1 didn't update the NixOS module ([[file:nix/nixos-module.nix][nix/nixos-module.nix]]), which
+  still passes the pkg-config map =packages=, an argument it no longer
+  takes, nor the README's section on it; and the flake has no haskell.nix
+  input, while default.nix reads the submodule's checkout. Not tried. The
+  module doesn't pass a library map yet either.
 
 ** Gaps in nixpkgs' pkg-config data
 :PROPERTIES:
