@@ -1,9 +1,5 @@
 #+title: cabal sandstone: plan and what we know
 
-The version before the cleanup of 2026-11-26 is
-[[file:/home/adriaan/mywork/PLAN-cabal-build-with-sandstone-before-cleanup-2026-11-26.org][PLAN-cabal-build-with-sandstone-before-cleanup-2026-11-26.org]], with the
-history of decisions and experiments that this file only summarizes.
-
 * Axes
 :PROPERTIES:
 :CUSTOM_ID: axes
@@ -11,7 +7,10 @@ history of decisions and experiments that this file only summarizes.
 
 - Optimizations: space and time.
 - Compatibility: build all of Hackage that works with GHC 9.14. The number
-  one goal.
+  one goal. The failures that matter most come from what this project
+  should implement and doesn't yet, such as Backpack's indefinite units or
+  a Cabal feature that the backend doesn't handle. Packages that need a
+  patch, a per-package rule or a system library come after them.
 - User-friendliness.
 - Reliability: builds that fail at random, such as [[#signal-9-kills][the signal 9 kills]].
 - Parity with cabal's commands: repl, haddock, profiling, =-fno-code=,
@@ -83,11 +82,11 @@ later =cabal build= finds the units built and only links them
 Open questions: whether an error exit is the right way to stop cabal, or
 the fork should have a "plan only" request for the backend instead; and
 the project derivation isn't a garbage collector root until it's built.
-- [[file:test/compatibility/pkg-config-libraries.nix][pkg-config-libraries.nix]]: about 170 libraries from the pinned nixpkgs
-  for the harness's map, and the 216 modules whose =.pc= files they ship
-  but =meta.pkgConfigModules= doesn't list. [[file:test/compatibility/default.nix][default.nix]] has the map
-  (377 modules), the tool with it, and the shell with the same libraries
-  for plain cabal.
+- [[file:test/compatibility/default.nix][default.nix]] has the tool with the repository's maps, which come from
+  haskell.nix, and =plainCabalShell= with the libraries of the pkg-config
+  modules that Hackage packages name. Until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][aca623e]] the harness had a map
+  of its own, =pkg-config-libraries.nix=: about 170 libraries from the
+  pinned nixpkgs (377 modules).
 
 Outcomes: =passed=, =passed-after-signal-9=, =no-plan= (doesn't support
 9.14), =backend-fails= (our bug, with the kind of failure and the
@@ -95,12 +94,12 @@ derivation that failed), =plain-cabal-fails= (drops out),
 =missing-library= (plain cabal lacks a library that the harness doesn't
 have, which says nothing about 9.14).
 
-The results directory is =/home/adriaan/mywork/cabal-sandstone-compatibility/=
-at index-state 2026-11-26T00:00:00Z: 15,421 candidates, 823 with a
-=tested-with= that names 9.14, a sample of 791. The next batch:
+The results below come from one results directory, at index-state
+2026-11-26T00:00:00Z: 15,421 candidates, 823 with a =tested-with= that
+names 9.14, a sample of 791. The next batch:
 
 #+begin_src sh
-test/compatibility/build-sample.sh /home/adriaan/mywork/cabal-sandstone-compatibility 50
+test/compatibility/build-sample.sh RESULTS-DIRECTORY 50
 #+end_src
 
 What turned out differently from the first plan:
@@ -140,7 +139,7 @@ dependency), a custom Setup.hs
 =haskell-src-exts=), =cmm-sources=, =cxx-sources=, =asm-sources=, and the
 most depended-on packages from =random= down. Once their dependencies
 were in the store, most took 3 to 5 seconds. Logs are in
-=/home/adriaan/mywork/cabal-sandstone-compatibility/logs/NAME-VERSION/=.
+=RESULTS-DIRECTORY/logs/NAME-VERSION/=.
 
 The problems so far, with possible mitigations, for the user to decide
 with John. Fixed so far: [[#problem-main-module-path][the main module named with ./]], the pragma
@@ -177,10 +176,7 @@ library or program, and 193 have no plan. Of the 449 packages that
 plain cabal builds, the backend builds 382. lmdb, pcap and readline left
 the 452: plain cabal fails on them too, because =plainCabalShell= has
 had only the packages of pkg-config modules since step 1, and their
-results were older than that. The results and the script from before
-are in =results.tsv.before-library-name-map= and
-=count-blocked-packages.py.before-library-name-map=; the table below is
-the count after it. Before, the C library names blocked 504 candidates,
+results were older than that. Before, the C library names blocked 504 candidates,
 the per-package rules 85, argument length 36 and the include directories
 of dependencies 601.
 
@@ -190,9 +186,7 @@ futhark, GLUtil and mandulia pass, so of the 449 packages that plain
 cabal builds, the backend builds 386. Gamgine and monomer fail on the
 include directories of dependencies: =bindings.dsl.h= in bindings-GLFW,
 and nanovg's =install-includes= =fontstash.h= in monomer. All problems
-together block 1,242 candidates. The results and the script from before
-are in =results.tsv.before-argument-length-fix= and
-=count-blocked-packages.py.before-argument-length-fix=.
+together block 1,242 candidates.
 
 Counted again after [[#problem-planned-headers][the include directories fix]], for which the harness
 built again the 23 sample packages that failed on it, and haskell-debugger
@@ -204,18 +198,14 @@ fails on bindings-GLFW, Gamgine and monomer in =plainCabalShell=
 (bindings-GLFW lacks =Xxf86vm= there), so they now count among the
 packages that plain cabal builds: the harness runs plain cabal only on a
 package that fails. Of those 452, the backend builds 400. All problems
-together block 716 candidates. The results and the script from before
-are in =results.tsv.before-include-directories-fix= and
-=count-blocked-packages.py.before-include-directories-fix=.
+together block 716 candidates.
 
 Counted again after [[#package-rules][the per-package rules]], for which the harness built
 again the 9 sample packages that failed on them. X11, pcap,
 postgresql-libpq and hasql-check pass. Plain cabal fails on pcap for
 lack of libpcap in =plainCabalShell=, so pcap now counts among the
 packages that it builds. Of those 453, the backend builds 404. All problems
-together block 573 candidates. The results and the script from before
-are in =results.tsv.before-package-rules= and
-=count-blocked-packages.py.before-package-rules=.
+together block 573 candidates.
 
 Counted again after [[#problem-skeleton-boot-files][boot files from the skeleton]] and [[#problem-backpack][Backpack]] were
 fixed, for which the harness built again the 18 sample packages that
@@ -223,10 +213,7 @@ failed on them. 14 pass: dear-imgui-raw and six dear-imgui packages
 built on it, simple-cairo, lzo, hstar, sak, moo-nad and two hasktorch
 signature packages. dear-imgui-impl-glfw, which plain cabal fails on, now
 counts among the packages that plain cabal builds. Of those 454, the
-backend builds 418. All problems together block 546 candidates. The
-results and the script from before are in
-=results.tsv.before-boot-files-and-backpack= and
-=count-blocked-packages.py.before-boot-files-and-backpack=.
+backend builds 418. All problems together block 546 candidates.
 
 Counted again after [[#problem-pc-file-parser][the .pc parser fix]], for which the harness built
 again gtk, gnutls and cef3-raw. None of them passes, and plain cabal
@@ -235,9 +222,7 @@ and fail on =libdeflate=, which haskell.nix's map lacks, like the GTK 3
 packages. gnutls configures and fails on =c2hs= ([[#problem-sandbox-programs][programs that the sandbox
 doesn't have]]). The backend still builds 418 of 454, and all problems
 together still block 546 candidates; gtk's 148 reverse dependencies
-moved to the gaps in haskell.nix's map. The results and the script from
-before are in =results.tsv.before-pkgconf= and
-=count-blocked-packages.py.before-pkgconf=.
+moved to the gaps in haskell.nix's map.
 
 Counted again after the six =Requires.private= modules that haskell.nix's
 map lacked ([[#haskell-nix-maps][what to send upstream]]) and the rules' =build-tools=
@@ -253,17 +238,16 @@ problems that aren't the backend's:
   headers don't have.
 - avif: c2hs can't parse libavif 1.4.1's =avif.h= ("Syntax error" at line
   164); plain cabal fails the same way.
-- cef3-raw names =extra-libraries: cef=, which haskell.nix's map lacks.
+- cef3-raw names =extra-libraries: cef=. nixpkgs removed =libcef= ("no
+  packages depend on it"), so neither build has it ([[#problem-missing-programs][programs and
+  libraries that neither build has]]).
 - mpv-bindgen-sys fails on =gbm=, whose entry names mesa, whose =out=
   doesn't have =gbm.pc=.
 Plain cabal stops earlier on all but avif: =plainCabalShell= lacks the
 =Requires.private= modules, such as =sysprof-capture-4= and =libblake3=,
 which Cabal's =--libs --static= needs. Of the 457 packages that plain
-cabal builds, the backend builds 421, and all problems together block 354
-candidates. The results and the script from before are in
-=results.tsv.before-private-modules-and-c2hs= and
-=count-blocked-packages.py.before-private-modules-and-c2hs=; the table
-below is this count.
+cabal builds, the backend builds 421, and all problems together block 352
+candidates; the table below is this count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -273,7 +257,7 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
 |--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
-|                168 |                          8 |                             6 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy, cef3-raw and 6 more        |
+|                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more                  |
 |                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
 |                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
 |                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                        |
@@ -296,8 +280,7 @@ fails too, for another reason.
   and its stub then fails on cpphs's version as with plain cabal; jni
   needs the JVM's =libjvm=, and perceptual-hash fails in hip's
   =Graphics.Image.Types= (simplifier ticks exhausted), both as with
-  plain cabal. The results from before are in
-  =results.tsv.before-main-module-and-pragma-fixes=.
+  plain cabal.
 - haskell.nix's map took the harness's map off the list, which blocked
   382 candidates. Of its 63 sample packages, 16 pass, among them cairo,
   haskell-gi, haskell-gi-base, hpqtypes and rounded. Seven now fail with
@@ -307,8 +290,7 @@ fails too, for another reason.
   =doublefann.h= (hfann, a library name), a Python interpreter for
   cpython's configure script, and haskell.nix's =coinutils= entry
   (coinor-clp). The GTK 2 and GLib bindings (glib, gio, pango, gi-glib,
-  gi-gobject, gi-gio) now fail with plain cabal too. The results from
-  before are in =results.tsv.before-haskell-nix-pkg-config-map=.
+  gi-gobject, gi-gio) now fail with plain cabal too.
 - After the library-name map, 10 of its 29 sample packages pass:
   HsOpenSSL, hopenssl, hackage-cli (through HsOpenSSL), bzlib, flac,
   FractalArt, h-raylib, HsHTSLib, nanovg and samtools. OpenGLRaw configures now and fails on [[#problem-argument-length][argument length]] in
@@ -347,7 +329,7 @@ fails too, for another reason.
 - Together the problems block 1,514 candidates; 1,422 after the
   library-name map, 1,242 after the argument length fix, 716 after the
   include directories fix, 573 after the per-package rules, 546 after
-  boot files and Backpack, 546 after the .pc parser fix, and 354 after
+  boot files and Backpack, 546 after the .pc parser fix, and 352 after
   the six =Requires.private= modules and the rules' =build-tools=; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
@@ -362,7 +344,7 @@ fails too, for another reason.
   =build-tool-depends= asks for =cpphs ==1.20.10=. Packages that use
   cpphs as a build tool with a range, such as HTF and libarchive, build
   with plain cabal.
-- Made with [[file:/home/adriaan/mywork/cabal-sandstone-compatibility/count-blocked-packages.py][count-blocked-packages.py]] in the results directory, from
+- Made with [[file:test/compatibility/count-blocked-packages.py][count-blocked-packages.py]], from the results directory's
   =results.tsv= and =dependencies.tsv=. It assigns each failure to a
   problem by the package whose unit failed, from a table in the script
   that follows the sections below; a new failure needs an entry there.
@@ -733,7 +715,7 @@ may want to change:
   =includes=. Cabal gives hsc2hs the include directories of the whole
   closure ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::622][PreProcess.hs:622]]), and GHC gives CPP and the C compiler
   those of its preload closure
-  ([[file:/home/adriaan/ghc-workshop/ghc/compiler/GHC/SysTools/Cpp.hs::117][Cpp.hs:117]]).
+  ([[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/SysTools/Cpp.hs#L118][Cpp.hs:118]]).
 - A unit also waits for that library's own dependencies, as for a
   library built whole: it reads the module maps of planned libraries
   only, so it can't tell which of their interfaces the installed
@@ -861,7 +843,7 @@ whose inputs are complete:
   with =FuncPointers.hi=, one with =FuncPointers.hi-boot=.
 
 Reproduced without Nix on 2026-11-26 with
-[[file:/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/reproduce.sh][reproduce.sh]]: it takes Cabal's =ghc --make= command for
+[[file:test/compatibility/reproduce-vulkan-one-shot.sh][reproduce-vulkan-one-shot.sh]]: it takes Cabal's =ghc --make= command for
 =vulkan= from the backend's configure derivation, the dependencies from
 the harness's plain cabal store, and compiles the 721 modules one-shot,
 a =ghc -c= per module in =ghc -M='s order (=make -j16=). 54 modules fail
@@ -881,20 +863,14 @@ GHC fails to read it and doesn't fall back to the =.hi=. With the real
 To run it again:
 
 #+begin_src sh
-/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/reproduce.sh WORK-DIRECTORY [backend-flags]
+test/compatibility/reproduce-vulkan-one-shot.sh CONFIGURED TARBALL PACKAGE-DB WORK-DIRECTORY [backend-flags]
 #+end_src
 
-It depends on the configure derivation's output in the store, which the
-link =configured-vulkan= next to it keeps through garbage collections,
-and on the plain cabal store of the harness; =WORK-DIRECTORY/reproduce.log= gets the
-result. Its logs from 2026-11-26 are next to it in
-=/home/adriaan/mywork/cabal-sandstone-compatibility/reproducers/vulkan-one-shot/=:
-=with-backend-flags.log= and =with-cabal-flags.log= (the two runs),
-=buffer-if-trace-excerpt.log= (where GHC reads the boot interface),
-=buffer-without-boot-interface.log= and
-=buffer-real-interface-as-boot.log= (the two tests). The backend's logs:
-=cabal-sandstone-compatibility/logs/Agda-2.9.0/backend-retry.log= and
-=.../dear-imgui-impl-vulkan-1.0.0/backend.log=.
+=CONFIGURED= is the output of the backend's configure derivation of
+vulkan 3.27, =TARBALL= the package's tarball and =PACKAGE-DB= a package
+database with its dependencies, such as plain cabal's store of the
+harness; =WORK-DIRECTORY/reproduce.log= gets the result. Agda 2.9.0 and
+dear-imgui-impl-vulkan 1.0.0 fail the same way in the backend.
 
 So it's GHC's one-shot mode: it reads a boot interface for a module
 outside the cycle. Worth checking GHC's issue tracker and reporting with
@@ -1096,8 +1072,7 @@ To do:
   C, C++, assembly and Cmm sources and a C =main-is=, and checks that an
   edit of one source compiles the sources again and no module.
 - [X] Packages of the sample, built again on 2026-11-27 after deleting
-  their lines from =results.tsv= (the old file is
-  =results.tsv.before-extra-source-derivations=): =splitmix=,
+  their lines from =results.tsv=: =splitmix=,
   =primitive=, =zlib= (C), =crypton=, =blake3= (assembly),
   =atomic-primops=, =ghc-stack-profiler=, =ghc-lib-parser= (Cmm),
   =double-conversion=, =hermes-json= and =digest= (C++) passed.
@@ -1287,8 +1262,8 @@ on an instantiation whole might be enough.
 :END:
 
 Found while listing [[#reimplemented-upstream][re-implemented upstream knowledge]], and reproduced on
-2026-11-27 with scratch projects built in the test store
-(=/tmp/bug-experiments/=); plain cabal builds all four projects. No
+2026-11-27 with scratch projects built in the test store; plain cabal
+builds all four projects. No
 package of the sample hits them: the sample's packages that pass use
 =-main-is= in test suites and benchmarks, which the harness doesn't
 build.
@@ -1360,6 +1335,9 @@ Plain cabal fails too, so these don't show a backend bug yet:
   (=nvcc=), which is unfree. =cufft= fails through it.
 - =libclang-bindings= 0.2.0.0: its configure script needs =llvm-config=
   ("llvm-config not found and LLVM_PATH not set").
+- =cef3-raw= 0.1.0 needs the Chromium Embedded Framework
+  (=extra-libraries: cef=), which nixpkgs removed ("'libcef' has been
+  removed, as no packages depend on it").
 - =duckdb-ffi= 2.0.1.0: =extra-libraries: duckdb=, a library that
   neither the map nor =plainCabalShell= has. =bindings-fann= (=fann=)
   was the same in the first test.
@@ -1427,39 +1405,73 @@ the tool haskell.nix's map, with what each module's packages propagate:
   which the map lacked, while plain cabal found it in the shell. rounded
   passes now; the map and the shell come from the same data.
 
+Open: =plainCabalShell= has the packages of the pkg-config modules that
+Hackage packages name, and what those propagate, but not the modules
+that their =.pc= files name in =Requires.private= and nixpkgs doesn't
+propagate. Cabal's =pkg-config --libs --static= needs those ([[#problem-pc-file-parser][our .pc
+parser]]), so plain cabal fails on glib (=sysprof-capture-4=) and the GTK
+packages through it, nix-serve-ng (=libblake3=), mpv-bindgen-sys and
+cef3-raw before it gets to where the backend fails, and they count as
+=plain-cabal-fails= for a reason of the harness's own. Fix: give the shell
+the closure of =Requires= and =Requires.private= over the map, which the
+backend's resolvers compute, or the =buildInputs= closure that nixpkgs'
+Haskell builder uses.
+
 ** Next steps
 :PROPERTIES:
 :CUSTOM_ID: compatibility-next-steps
 :END:
 
-Where the first run over the whole sample stopped, 2026-11-27 00:40:
-- =duckdb-haskell= builds its C++ sources in parallel since the
-  [[#problem-extra-sources-sequential][extra sources]] fix, and fails on a source that GCC 15.2 rejects,
-  as plain cabal would.
-- The extra sources plan and [[#haskell-nix-maps][the haskell.nix plan]] fit together: one is
-  about how a unit's C and C++ sources compile, the other about which
-  system libraries a unit gets; they meet in the inputs of each
-  source's derivation, which take the include directories of the unit's
-  libraries. Neither needs the other first.
-- Not examined: =ymonad= 0.1.0.0 fails linking its executable
-  (undefined references from =YMonad/Launcher.o=).
-- [[#problem-counts][How many packages each problem blocks]]: the include directories of
-  dependencies block the most candidates (599), then C libraries that a
-  library-name map covers (503), the harness's map (382) and the pragma
-  scan (201).
-- Stale lines from before the classifier's fixes: =moonlight-planar= and
-  =libclang-bindings= are missing programs (LLVM), =cuda= a missing
-  toolkit, not =plain-cabal-fails=.
-- For the user and John to decide: which problems to fix and how;
-  the review of 2f01949 ([[#compatibility-tooling][the tooling]]); [[#signal-9-kills][the signal 9 kills]].
-- [[#haskell-nix-maps][System dependencies from haskell.nix]]: decided on 2026-11-27, for the
-  system dependency problems. Its first step replaces the harness's map,
-  which blocks the GTK and GLib packages ([[#problem-harness][the harness's problems]]). John
-  is to check the choice against nixpkgs' Haskell set, which keeps its
-  own copy of the same knowledge.
-- After a fix: delete the affected packages' lines from =results.tsv=
-  and run =build-sample.sh= again; it builds only packages without a
-  line, and the store keeps everything else.
+On 2026-11-27 the backend builds 421 of the 457 sample packages that
+plain cabal builds; [[#problem-counts][the counts]] rank the problems left. In the order of
+[[#axes][the axes]]: first what the project should implement and doesn't yet,
+then fixes for packages and system dependencies.
+
+- *What the backend doesn't implement yet:*
+  - [[#problem-backpack][Backpack's indefinite units]] (raaz).
+  - [[#problem-annotations][Code that GHC runs at compile time]]: plugins (8 sample packages that
+    plain cabal builds, 26 candidates) and =ANN= (streamly-core, 76
+    candidates). Both should come from GHC's answer, not from more
+    scanning.
+  - [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]] (ghc-lib), [[#problem-splice-module-source][a splice
+    that reads another module's source]] (haskell-debugger), [[#problem-stub-headers][stub
+    headers]] (erebos-tester) and [[#problem-include-root][headers relative to an include root]].
+  - [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]] (Agda, vulkan): a GHC bug to
+    report with [[file:test/compatibility/reproduce-vulkan-one-shot.sh][the reproducer]], and a way around it until GHC fixes it.
+  - The Cabal features in [[#known-gaps][the known gaps]], such as =-fno-code=, profiling
+    and =cabal install=.
+  - =ymonad= 0.1.0.0, not examined: it fails linking its executable
+    (undefined references from =YMonad/Launcher.o=).
+- *Packages and system dependencies:*
+  - [[#problem-extra-libraries][C library names that haskell.nix's map lacks]] (166 candidates), which
+    wait on John's [[#library-name-map-questions][three questions]].
+  - haskell.nix rules for readline and load-font, in our copy.
+  - [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]: =make=, z3, Nix's programs
+    and Python.
+  - haskell.nix map entries whose package doesn't have the module's =.pc=
+    file: =gbm=, =coinutils=, =babl=, =libglog=, =lcms= and =liboath=.
+- *The harness:*
+  - Build again the sample's passing packages with =pkgconfig-depends=,
+    which configured with freedesktop pkg-config before [[#problem-pc-file-parser][the switch to
+    pkgconf]].
+  - Give =plainCabalShell= the =Requires.private= modules ([[#problem-harness][the harness's
+    problems]]).
+  - After a fix: delete the affected packages' lines from =results.tsv=
+    and run =build-sample.sh= again, which builds only packages without a
+    line, then count with [[file:test/compatibility/count-blocked-packages.py][count-blocked-packages.py]], whose table needs an
+    entry for each new failure.
+- *Upstream:*
+  - haskell.nix: [[#haskell-nix-maps][what to send upstream]].
+  - Cabal: [[https://github.com/haskell/cabal/issues/8455][cabal issue 8455]], so that configuring a dynamic build doesn't
+    need =Requires.private= modules. Once it's fixed, decide again between
+    pkgconf and nixpkgs' pkg-config ([[#problem-pc-file-parser][the pkgconf decision]]). And the fork's
+    branch ([[#pull-request-branches][pull request branches]]).
+  - GHC: the one-shot bug, and a =-dep-json= that says which modules need
+    their imports' objects ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]).
+  - gnutls: =build-tool-depends: c2hs:c2hs= in its cabal file.
+- *For John:* the review of 2f01949 ([[#compatibility-tooling][the tooling]]), his answers to the
+  library-name map's questions, the "For John to check" paragraphs, and
+  [[#signal-9-kills][the signal 9 kills]].
 
 * State
 :PROPERTIES:
@@ -1532,38 +1544,84 @@ On 2026-11-26, with GHC 9.14.1:
 :CUSTOM_ID: known-gaps
 :END:
 
-- A =cabal build= with =-fno-code= fails under the backend. Not looked
-  into.
-- When Cabal calls GHC more than once for a component (profiling, or a
-  static executable with dynamic objects for splices), the unit plan uses
-  the flags of the first call only.
-- =cabal install= doesn't use the backend: it builds in a temporary
-  project that doesn't read =CABAL_BUILD_BACKEND=.
-- The =build-backend= field exists in the parsec project parser only.
+Read from the code on 2026-11-27; the ones marked so weren't tried.
+
+- *=-fno-code=.* =cabal build --ghc-options=-fno-code=, which type-checks
+  without generating code, fails. The flag reaches every module's compile
+  derivation, whose script copies the object file and the interface to
+  its two outputs ([[file:sandstone/src/Sandstone/CompileModules.hs::240][CompileModules.hs:240]]); GHC wrote no object, so the
+  copy fails. Plain cabal runs one =ghc --make= and has no such copy.
+- *Only Cabal's first GHC call.* Cabal calls GHC once per way that it
+  can't merge into one call with =-dynamic-too=: profiling, or a
+  dynamic call for splices when the component is built statically
+  ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::393][Modules.hs:393]]). The fork records every call, a line each, and the
+  unit plan reads the first line only ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::389][UnitPlan.hs:389]]). A profiled
+  library then gets no =.p_o= and =.p_hi= files, so =--enable-profiling=
+  doesn't work. Not tried.
+- *=cabal install=.* It builds the targets' source distributions in a
+  temporary project ([[file:cabal/cabal-install/src/Distribution/Client/CmdInstall.hs::466][CmdInstall.hs:466]]). Outside a project the
+  backend isn't set: the fork reads =CABAL_BUILD_BACKEND= only when it
+  sets up a project ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::292][ProjectOrchestration.hs:292]]), and the global
+  config has no =build-backend= field. Inside a project the config with
+  the backend reaches the temporary project, whose context uses cabal's
+  store ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::1622][establishDummyProjectBaseContext]]), so the backend would link
+  its units into cabal's store, which the fork means to avoid: cabal
+  built that store's units and the backend can't build on them. Not
+  tried.
+- *=build-backend= in the legacy parser.* The field is in the parsec
+  grammar ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/FieldGrammar.hs::87][FieldGrammar.hs:87]]) and not in the legacy parser
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/Legacy.hs::675][Legacy.hs:675]]). cabal's default, =FallbackParser=, tries parsec
+  first, so the field works unless parsec fails on something else in the
+  file: then the legacy parser reads the file, and the field is lost with
+  only the warning that the parsec parser failed.
+  =--project-file-parser=legacy= loses it too. =CABAL_BUILD_BACKEND=
+  works with both.
 - A unit built whole gives its dependents no cutoff: they take its whole
   install output. The same goes for a library whose installed
   registration can have include directories ([[#problem-planned-headers][include directories of
   dependencies]]).
 - A module with splices waits for the objects of every module it imports
   and for every installed dependency ([[#import-splice][Import splice]]).
-- A unit with a custom =Setup.hs= runs its tests with its own Setup, which
-  doesn't know the executable directory.
-- An installed unit's link is made before cabal registers it; if cabal
-  stops in between, the next run finds it installed but not registered.
-- A local package with =build-type: Simple= enters the store with only
-  the files that =cabal sdist= archives (=packageSourceFiles=,
-  [[file:cabal-sandstone/src/CabalSandstone/Build.hs::148][Build.hs:148]]). A header that no field of the cabal file names, such
-  as one next to a C source, is then missing from its derivations, while
-  plain cabal finds it in the package's directory.
+- *Tests of a unit with a custom =Setup.hs=.* =cabal test= runs the
+  package's own Setup, as plain cabal does. The backend builds such a
+  unit whole, and its install derivation copies test and benchmark
+  executables only for units built per module
+  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), so the executable isn't anywhere. The fork
+  passes the executable directory as =--test-executable-directory=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4365][ProjectPlanning.hs:4365]]), which a Setup built with Cabal older than
+  3.19 doesn't get, and without it Setup looks in its own =dist/build=
+  ([[file:cabal/Cabal/src/Distribution/Simple/Test/ExeV10.hs::66][ExeV10.hs:66]]), where cabal didn't build anything.
+- *Registration after the link.* The backend links an installed unit
+  into the project's store with =nix-store --realise --add-root=
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::296][BuildUnits.hs:296]]), and cabal registers the units afterwards. cabal
+  counts a unit as installed when its directory is in the store, so if
+  cabal stops between the two, the next run skips the unit and never
+  registers it. Plain cabal builds into =incoming/=, registers, and only
+  then renames the directory into place ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::203][Store.hs:203]]).
+- *Files outside the sdist.* A local package with =build-type: Simple=
+  enters the Nix store with only the files that =cabal sdist= archives
+  (=packageSourceFiles=, [[file:cabal-sandstone/src/CabalSandstone/Build.hs::162][Build.hs:162]]): modules, the =*-sources=, the
+  =extra-*-files=, =data-files= and =install-includes=. A header that no
+  field names, such as =cbits/foo.h= next to =cbits/foo.c= that includes
+  it, is missing from the unit's derivations, while plain cabal compiles
+  in the package's directory, where it is. Other build types get every
+  file under their directory.
 - Paths in =cabal.project= such as =extra-lib-dirs= stay in the plan file
   as written, absolute ones included.
-- A program path in the plan that's outside the store, such as an =ld=
-  that cabal finds in =/run/current-system/sw/bin=, isn't an input of the
-  project derivation ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][programStoreObjects]]). The unit derivations name a
-  path that the sandbox doesn't have. Not tested.
-- =cabal sandstone= can't plan a project that imports a URL or a file
-  outside the project directory: planning runs in a derivation, which
-  has neither. It stops with a message.
+- *Programs outside the store.* The plan has every program that cabal
+  found, with its path, and each unit's configure gets them as
+  =--with-PROGRAM=PATH=. The project derivation's inputs take those
+  under =/nix/store= only ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::196][programStoreObjects]]), so an =ld= that cabal
+  found in =/run/current-system/sw/bin= stays in the configure arguments
+  as a path that the sandbox doesn't have. Cabal would stop with "Cannot
+  find the program" if the unit's configure looks for that program. Not
+  tried.
+- *Imports by URL.* =cabal sandstone= plans in a derivation, which has
+  neither the network nor files outside its inputs, so it can't plan a
+  project whose =cabal.project= imports a URL or a file outside the
+  project directory. It stops with a message before planning
+  (=projectImports=, [[file:cabal-sandstone/src/CabalSandstone/Build.hs::181][Build.hs:181]]). The cabal fork's build backend path
+  plans on the host and doesn't have this gap.
 - Using the self-built tool as the backend day to day needs a wrapper
   script written by hand ([[#dogfooding][Developing the tool with itself]]).
 
@@ -1587,15 +1645,14 @@ On 2026-11-26, with GHC 9.14.1:
   =--target=lib:cabal-sandstone=, since the root project has all the forks'
   packages. Or =nix-build -A cabal-sandstone=.
 - Measurement scripts, run only when the user asks:
-  [[file:test/measure-cabal-project.sh][test/measure-cabal-project.sh]] (untracked) and, outside the repository,
-  [[file:/home/adriaan/mywork/cabal-benchmark/measure-tool-upgrade.sh][measure-tool-upgrade.sh]] and
-  [[file:/home/adriaan/mywork/cabal-benchmark/measure-object-determinism.sh][measure-object-determinism.sh]], with their data in
-  =/home/adriaan/mywork/cabal-benchmark/=.
+  [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]], [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]],
+  [[file:test/measure-object-determinism.sh][measure-object-determinism.sh]] and [[file:test/measure-cpu-split.py][measure-cpu-split.py]]. The shell
+  scripts keep their checkout, logs and times in =BENCHMARK_ROOT=.
 - Commits: one topic per commit, committed once its tests pass; stage and
   commit in separate commands, because a hook reviews the staged diff and
   the message. Fork commits first, then the main repository's commit that
   updates the submodule. This file is tracked, and its updates are
-  commits of their own; =USING_IT_NATIVELY.org= stays untracked.
+  commits of their own.
 
 * Open problems and ideas
 :PROPERTIES:
@@ -1629,7 +1686,7 @@ Reruns pass.
 - Two kills in two clients, around 14:44 on 2026-11-26. The harness's
   build of =lens= lost =compile-Control.Monad.Representable.State=
   (adjunctions), with about 40 derivations in that build; the retry
-  passed (=cabal-sandstone-compatibility/logs/lens-5.3.6/backend.log=).
+  passed.
   At about the same time the user's own build of reflex lost
   =th-abstraction-0.7.2.0-7b317f2b...-modules.drv=, a module tree
   derivation, which does almost nothing that needs much memory or CPU.
@@ -1647,8 +1704,7 @@ Reruns pass.
   =equivalence-0.4.1.1-...-modules.drv=, again a module tree derivation;
   =data-hash= was configuring next to it. Two of the four kills of that
   day hit module tree derivations, which do the least work of all.
-- The batched runs record kills in
-  =cabal-sandstone-compatibility/kills.tsv=. The first: batch
+- The batched runs record kills in the results directory's =kills.tsv=. The first: batch
   =20261126T164447= (8 packages, 7 project derivations) lost
   =compile-Distribution.FieldGrammar.Class= (Cabal-syntax) at about
   16:45.
@@ -2000,8 +2056,8 @@ indirectly, because the whole interface file is compared, while GHC
 compares fingerprints of what each module uses. At =-O0= each module is a
 process of its own that loads the interfaces of everything it imports,
 which =ghc --make= loads once. Memory: at most 18 ghc processes with
-3.8 GB for the backend, 10 with 1.9 GB for cabal. The chart is
-[[file:/home/adriaan/mywork/cabal-benchmark/perf-chart-sandstone.svg][perf-chart-sandstone.svg]], the times [[file:/home/adriaan/mywork/cabal-benchmark/results.tsv][results.tsv]].
+3.8 GB for the backend, 10 with 1.9 GB for cabal. Measured with
+[[file:test/measure-cabal-project.sh][measure-cabal-project.sh]].
 
 ** What -fobject-determinism costs
 :PROPERTIES:
@@ -2009,7 +2065,7 @@ which =ghc --make= loads once. Memory: at most 18 ghc processes with
 :END:
 
 2026-11-26, clean builds of the Cabal repository's local packages with
-plain cabal, three runs each, median: optimised 220.2 s without and
+plain cabal ([[file:test/measure-object-determinism.sh][measure-object-determinism.sh]]), three runs each, median: optimised 220.2 s without and
 223.8 s with the flag (+1.7%), unoptimised 101.5 s and 103.7 s (+2.2%);
 the CPU time grew by 1.3% and 2.5%. About the spread between runs. What
 the flag gives, measured on one module: an edit that keeps the program the
@@ -2024,7 +2080,7 @@ checks that.
 :END:
 
 A fresh checkout (=dist-newstyle= deleted) of the Cabal repository after
-everything was built, with [[file:/home/adriaan/mywork/cabal-benchmark/measure-tool-upgrade.sh][measure-tool-upgrade.sh]], three runs each:
+everything was built, with [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]], three runs each:
 
 | Tool                                              | Time        | Derivations run                     |
 |---------------------------------------------------+-------------+-------------------------------------|
@@ -2058,7 +2114,7 @@ with every edit.
 
 2026-11-27, during the harness's batch for [[#library-name-map][the library-name map]], while it
 compiled lens, Cabal and h-raylib, with
-[[file:/home/adriaan/mywork/cabal-benchmark/measure-cpu-split.py][measure-cpu-split.py]] (=/proc/stat=, the =cpu.stat= of
+[[file:test/measure-cpu-split.py][measure-cpu-split.py]] (=/proc/stat=, the =cpu.stat= of
 =nix-daemon.service=, and every process's times sampled every 0.5 s and
 every 50 ms). The daemon runs builds with =use-cgroups = false=, so its
 cgroup holds the daemon and every build, and counts processes that
@@ -2245,8 +2301,8 @@ derivations and rebuilds don't count against a change here. We take its
 data, not its builder or =plan-to-nix= (why below).
 
 What it has, checked on 2026-11-27 at its 267b9d3 against our nixpkgs
-(release-26.05, 6b31628), with
-=/tmp/haskell-nix-coverage/pkg-config.nix= and =libraries.nix=:
+(release-26.05, 6b31628), by evaluating its maps for the modules and
+library names that Hackage packages use:
 - =lib/pkgconf-nixpkgs-map.nix=, pkg-config modules to nixpkgs packages.
   It resolves 264 of the 395 modules that Hackage packages name; the
   harness's map resolves 125. Only flint, hdf5, rocksdb and sdl3 are in
@@ -2269,8 +2325,8 @@ What it has, checked on 2026-11-27 at its 267b9d3 against our nixpkgs
   postgresql-libpq-configure with =pg_config=, network on old macOS SDKs)
   evaluate against our nixpkgs when the file is called as a plain
   function with stubs for =config.compiler= and haskell.nix's =tool=,
-  and =mkIf= and =mkForce= are unwrapped
-  (=/tmp/haskell-nix-rules-experiment/rules.nix=). The earlier plan to
+  and =mkIf= and =mkForce= are unwrapped, as [[file:nix/library-map.nix][nix/library-map.nix]] now
+  does. The earlier plan to
   port about 30 rules by hand was wrong.
 
 So it works for the data. What stays ours:
@@ -2283,8 +2339,8 @@ So it works for the data. What stays ours:
   harness's problems]] is that gap. Until it's upstream (below).
 - The tool's mechanisms: the map lookups, a unit's own system
   dependencies, the crawl of =.pc= files' =Requires=.
-What goes: [[file:test/compatibility/pkg-config-libraries.nix][pkg-config-libraries.nix]] (about 170 libraries and 216
-modules) and the five-library =testPkgConfigMap= as the wrapper's
+What goes: =test/compatibility/pkg-config-libraries.nix= (about 170
+libraries and 216 modules; deleted in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][aca623e]]) and the five-library =testPkgConfigMap= as the wrapper's
 default. The tests of the map mechanism (a relocated zlib, an added
 libpng) stay. =plainCabalShell= then takes the libraries of the sample's
 modules and names from the same maps (213 derivations for the 395
@@ -2329,7 +2385,7 @@ What to send upstream, from the harness so far:
   (nix-util), in our copy since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::9017456b12a3b875e4e868c223c59c8079058a0b][9017456]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/haskell.nix/::9017456b12a3b875e4e868c223c59c8079058a0b][review]]), which the
   superproject has since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3ba7709952d65a0f18573c19fe14cf6a3cc1c15c][3ba7709]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::3ba7709952d65a0f18573c19fe14cf6a3cc1c15c][review]]). A walk over
   =Requires= and =Requires.private= from the modules that failed, the way
-  the resolver goes, found no others; =absl_absl_check= (protobuf) is in
+  the resolver goes ([[file:test/compatibility/missing-pkg-config-modules.py][missing-pkg-config-modules.py]]), found no others; =absl_absl_check= (protobuf) is in
   protobuf's entry's outputs, since protobuf propagates abseil. haskell.nix
   builds don't need these entries: haskell.nix's pkg-config wrapper
   answers a failed =--libs --static= with a fake flag. And entries whose
@@ -2441,7 +2497,7 @@ nixpkgs attribute would instantiate all of nixpkgs.
 
 The names that Hackage packages use, counted from the harness's index
 (index-state 2026-11-26) in every version's cabal file, conditionals
-included, with a rough parse (=/tmp/library-name-count/count.py=): 855
+included, with a rough parse: 855
 distinct names. 96 are in haskell.nix's map, 175 resolve only as
 nixpkgs attributes (=pcre=, =lmdb=, =curl=, =snappy=, =mpfr=, =lz4=,
 =ncurses=), and 584 resolve nowhere, mostly Windows and MKL names. Of
@@ -2570,7 +2626,7 @@ to argument length, pcap to the per-package rules.
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ed5f8eb72b981caf652e4874d3a43a820ea15c08][ed5f8eb]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::ed5f8eb72b981caf652e4874d3a43a820ea15c08][review]]): the flake has our haskell.nix copy as the input
   =haskell-nix-source=, and the module has =pkgConfigAdditions= and
   =libraryAdditions=. Checked by evaluating a NixOS configuration with the
-  flake's module (=/tmp/nixos-module-check/check.nix=), not by building
+  flake's module ([[file:test/nixos-module-evaluation.nix][test/nixos-module-evaluation.nix]]), not by building
   one.
 
 *** The per-package rules
@@ -2708,7 +2764,7 @@ us; fixing them in nixpkgs is still worth it.
 
 With GHC 9.14's =ExplicitLevelImports=, a module needs objects only for
 its =import splice= imports. Open: =ghc -M= drops the import level
-([[file:/home/adriaan/ghc-workshop/ghc/compiler/GHC/Driver/MakeFile.hs::274][MakeFile.hs:274]]), so we'd need a small GHC patch or to read import lines
+([[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/Driver/MakeFile.hs#L285][MakeFile.hs:285]]), so we'd need a small GHC patch or to read import lines
 from the source; and sandstone's =runsImportedCode= is one flag per
 module.
 
@@ -2757,8 +2813,8 @@ that isn't there yet.
 
 Later. Every change in the forks is committed on its working branch:
 - cabal: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], one topic per commit. Run cabal's test suite
-  first, and see [[file:cabal/PLAN.org][cabal/PLAN.org]] for the store shortcut that upstream may
-  want done differently.
+  first, and see [[#fork-planning-without-store][planning without a store]] for a shortcut that upstream
+  may want done differently.
 - sandstone: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::cbff1bd..cabal-sandstone][cabal-sandstone]]. It adds the =abi= output and drops it again,
   and one commit collects unrelated fixes; put the final tree on a new
   branch with commits regrouped by topic, and keep the working branch,
@@ -2767,3 +2823,63 @@ Later. Every change in the forks is committed on its working branch:
 - The branches are on code.obsidian.systems (=src/cabal.git=,
   =src/sandstone.git=, =src/cabal-build-with-sandstone.git=), mirrors of
   the GitHub upstreams for the forks.
+
+** The fork's planning without a store
+:PROPERTIES:
+:CUSTOM_ID: fork-planning-without-store
+:END:
+
+=cabal-build-backend= lets a caller make an elaborated plan from values
+only, without a store and without the user's global config:
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9a434fe454adbdbf7a9f96a0a8305dd8f99e7eb6][9a434fe]] factors =solveProjectPlan= and =elaborateProjectPlan= out of
+=rebuildInstallPlan= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]]); [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::bef56cfee40c7b008d91c522c774a7eff4a11b88][bef56cf]] makes a plan without a
+store, deriving a package's database stack from the shared config
+(=elabPackageDBStack= in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs][ProjectPlanning/Types.hs]]), making =elabInstallDirs=
+a function and giving elaboration a =Maybe StoreDirLayout=; [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::dbd52520621de1e06be164df682605e0bc6c7c3a][dbd5252]] adds
+=readProjectFilesConfig=, which reads the project's own files only
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs][ProjectConfig.hs]]); [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4aa8be4b9c552cb578eabf58cbedad6c9402c665][4aa8be4]] gives =resolveNumJobsSetting= a default for
+the semaphore flag.
+
+The shortcut: =ElaboratedSharedConfig= carries the store's values
+(=pkgConfigStorePackageDB=, =pkgConfigInplacePackageDB=,
+=pkgConfigStoreDirectory=, =pkgConfigInplaceInstallDirs=), since every
+reader of the store-dependent fields of =ElaboratedConfiguredPackage=
+already has the shared config. Passing the =StoreDirLayout= to every
+reader instead would have changed exported functions in eight modules;
+the shortcut stays within seven and changes two exported signatures
+(=argsEquivalentOfGhcEnvironmentFile= and =renderGhcEnvironmentFile= take
+the shared config). What it costs:
+- =storeInstallDirs= computes a package's prefix as
+  =store </> prettyShow unitid= instead of calling =StoreDirLayout='s
+  =storePackageDirectory= ([[file:cabal/cabal-install/src/Distribution/Client/DistDirLayout.hs][DistDirLayout.hs]]). The two agree for
+  =defaultStoreDirLayout=, cabal's only layout; a custom layout wouldn't
+  be honoured.
+- The store's database and directory are serialized with the plan in
+  the plan cache. A plan made by =rebuildInstallPlan= has them, so it can
+  be independent of the store but isn't.
+- =elabInstallDirsInStore= calls =error= when the plan wasn't made for a
+  store. Its callers (the builder, =plan.json=, =list-bin=) run after
+  =rebuildInstallPlan= and always have one, but the type doesn't say so.
+
+Doing it properly: take the four fields out of the shared config again;
+give =elabPackageDBStack= and =elabInstallDirs= a =DistDirLayout= and a
+=StoreDirLayout= and use =storePackageDirectory= and
+=storePackageDBStack=; pass the =StoreDirLayout= to the functions that
+lack it (=buildAndRegisterUnpackedPackage= and
+=buildInplaceUnpackedPackage= in [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]],
+=libraryConfigureInputsFromElabPackage= in [[file:cabal/cabal-install/src/Distribution/Client/InLibrary.hs][InLibrary.hs]], the GHC
+environment file functions in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]] and =showConfigureFlags=
+in [[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs][ProjectOrchestration.hs]]); and let =setupHsConfigureFlags= and
+=setupHsScriptOptions= take the database stack and the install
+directories as arguments. Then elaboration takes neither a store layout
+nor install directory templates, and the plan cache doesn't depend on the
+store.
+
+Not done on the branch: cabal's test suite wasn't run (the branch was
+checked by building projects with its own =cabal=: in-place libraries, a
+library and an executable in the store, =list-bin= and =plan.json=);
+=instantiateInstallPlan= no longer computes install directories, and
+instantiated Backpack packages weren't tested; a caller can't give the
+planner a =source-repository-package= that it fetched itself, other than
+as a directory, which makes its packages local; =elabOrderDependencies=
+isn't exported.
