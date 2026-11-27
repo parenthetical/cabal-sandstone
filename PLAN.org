@@ -1941,6 +1941,39 @@ Reruns pass.
 - Upstream to nixpkgs: complete =meta.pkgConfigModules= and check it
   ([[#nixpkgs-pkg-config-gaps][the gaps]]).
 
+* Upstream bugs
+:PROPERTIES:
+:CUSTOM_ID: upstream-bugs
+:END:
+
+Bugs found in upstream code while working on something else. A bug in
+one of the forks here gets fixed there, and the entry names the commit.
+The missing features of hnix-store that the tool works around are in
+[[#reimplemented-nix][the list for Nix]].
+- *hnix-store-aterm: fixed output hashes in the wrong encoding.* Nix
+  writes a fixed output's hash in base 16, in the ATerm and in the daemon
+  protocol, and reads base 16, its base 32 or base 64. hnix-store-aterm
+  wrote and read its base 32 only. So a fixed-output derivation that Nix
+  wrote didn't parse (7,289 of the test store's 20,230 derivations), and
+  the fetch derivations that the tool writes got other =.drv= paths than
+  Nix gives them. Fixed in hnix-store's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::9054f50450dfccc5edd8569250141c5d38e6a0ac][9054f50]].
+- *hnix-store: names with a leading dot.* Nix only rejects a store path
+  or output name whose first dash-separated component is =.= or =..=.
+  hnix-store rejected every name that starts with a dot, so a valid path
+  such as =/nix/store/HASH-.hidden= didn't parse. Fixed in hnix-store's
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::f6e20c8789a6aba5c8b3158ba18edba0f813efa0][f6e20c8]].
+- *Nix: deriving paths in the daemon protocol mix =^= and =!=.*
+  =SingleDerivedPath::Built::to_string_legacy= ([[file:hnix-store/upstream-nix/src/libstore/derived-path.cc::29][derived-path.cc:29]]) writes
+  the derivation part with =to_string=, so a path with two or more
+  levels of dynamic derivations comes out as =/nix/store/HASH-x.drv^a!b!out=,
+  which =parseLegacy=, splitting on =!= only, can't read. The daemon
+  protocol (1.30 and later) uses this form for =DerivedPath=. Nix's own
+  legacy round-trip property is disabled with a TODO that cites this
+  error ([[file:hnix-store/upstream-nix/src/libstore-tests/derived-path.cc::97][derived-path.cc:97]]). Seen in Nix at f8ea121 (2026-05-28), the
+  commit of hnix-store's submodule. The tool doesn't hit it: its build
+  requests have one level, and hnix-store writes =!= at every level, which
+  Nix reads. Not fixed: there is no Nix fork here.
+
 * Re-implemented upstream knowledge
 :PROPERTIES:
 :CUSTOM_ID: reimplemented-upstream
