@@ -146,7 +146,7 @@ The problems so far, with possible mitigations, for the user to decide
 with John. Fixed so far: [[#problem-main-module-path][the main module named with ./]], the pragma
 scan in [[#problem-annotations][code that GHC runs at compile time]], [[#problem-argument-length][argument length]], [[#problem-planned-headers][the include
 directories of dependencies]], [[#package-rules][the per-package rules]], [[#problem-skeleton-boot-files][boot files from
-the skeleton]] and, for all but raaz, [[#problem-backpack][Backpack]].
+the skeleton]], [[#problem-pc-file-parser][our .pc parser]] and, for all but raaz, [[#problem-backpack][Backpack]].
 
 Most of them come from splitting a unit into a derivation per module
 (include directories, plugins and annotations, the pragma scan, boot
@@ -226,8 +226,19 @@ counts among the packages that plain cabal builds. Of those 454, the
 backend builds 418. All problems together block 546 candidates. The
 results and the script from before are in
 =results.tsv.before-boot-files-and-backpack= and
-=count-blocked-packages.py.before-boot-files-and-backpack=; the table
-below is this count.
+=count-blocked-packages.py.before-boot-files-and-backpack=.
+
+Counted again after [[#problem-pc-file-parser][the .pc parser fix]], for which the harness built
+again gtk, gnutls and cef3-raw. None of them passes, and plain cabal
+fails on all three as before. gtk and cef3-raw get past =gdk-${target}-2.0=
+and fail on =libdeflate=, which haskell.nix's map lacks, like the GTK 3
+packages. gnutls configures and fails on =c2hs= ([[#problem-sandbox-programs][programs that the sandbox
+doesn't have]]). The backend still builds 418 of 454, and all problems
+together still block 546 candidates; gtk's 148 reverse dependencies
+moved to the gaps in haskell.nix's map. The results and the script from
+before are in =results.tsv.before-pkgconf= and
+=count-blocked-packages.py.before-pkgconf=; the table below is this
+count.
 
 For each problem: the candidates it blocks, which are the packages that
 fail on it and every candidate that depends on one of them, directly or
@@ -237,14 +248,13 @@ fails too, for another reason.
 
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
 |--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
+|                213 |                          1 |                            15 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk, gtk3, sdl2-image, mpv-bindgen-sys and 12 more         |
 |                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more                  |
-|                153 |                          0 |                             3 | [[#problem-pc-file-parser][Our .pc parser]]                                  | gtk, gnutls, cef3-raw                                      |
 |                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
-|                 67 |                          1 |                            13 | [[#haskell-nix-maps][Gaps in haskell.nix's pkg-config map]]            | gtk3, sdl2-image, mpv-bindgen-sys and 11 more              |
 |                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
 |                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                        |
+|                 23 |                          4 |                             1 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython, gnutls        |
 |                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                               |
-|                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython                |
 |                  8 |                          3 |                             2 | [[#problem-include-root][Headers relative to an include root]]             | evdev, FreeTypeGL, sindre, dear-imgui-impl-glut and 1 more |
 |                  3 |                          1 |                             0 | [[#problem-backpack][Backpack's indefinite units]]                     | raaz                                                       |
 |                  1 |                          1 |                             0 | [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]]     | ghc-lib                                                    |
@@ -312,7 +322,7 @@ fails too, for another reason.
 - Together the problems block 1,514 candidates; 1,422 after the
   library-name map, 1,242 after the argument length fix, 716 after the
   include directories fix, 573 after the per-package rules, 546 after
-  boot files and Backpack; a candidate that two
+  boot files and Backpack, and 546 after the .pc parser fix; a candidate that two
   problems block counts under both above, and once here. The counts
   follow only the packages that failed in the sample, so they're lower
   bounds: other candidates fail on the same problems, such as every
@@ -352,6 +362,24 @@ aren't in the 452. Fix: let pkg-config read the files (=pkg-config
 re-implementations]] says; first check whether it lists a file's
 requirements without finding them, since the resolver finds them only
 afterwards.
+
+Fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3812f8a35b3e51cfb3655bfe3deac9b34d2c56b7][3812f8a]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::3812f8a35b3e51cfb3655bfe3deac9b34d2c56b7][review]]). The comment is in
+nettle's =hogweed.pc=, =Requires: # nettle=, which gnutls's outputs
+have. nixpkgs' =pkg-config= is freedesktop pkg-config 0.29.2, which fails
+when it doesn't find the required modules' =.pc= files ("Package 'pango',
+required by 'gdk-x11-2.0', not found"); pkgconf 2.5.1 lists them without
+finding them. So the map's =pkgConfig= ([[file:nix/pkg-config-map.nix][nix/pkg-config-map.nix]]) is now
+pkgconf, linked as =bin/pkg-config=, and the resolver runs it on each
+=.pc= file (=requiredModules=, [[file:cabal-sandstone/src/CabalSandstone/PkgConfigMap.hs::177][PkgConfigMap.hs:177]]). Units configure
+with the same program, so the resolver and Cabal read a =.pc= file the
+same way; =plainCabalShell= uses it too. haskell.nix and nixpkgs
+configure with freedesktop pkg-config, so a package can get other flags
+from pkgconf than there; the sample's packages that passed before were
+not built again with pkgconf. Test: [[file:test/pkg-config-requires-syntax.sh][pkg-config-requires-syntax.sh]], with a module
+whose =Requires= names its requirement through a variable and ends in a
+comment. After the fix, gtk and cef3-raw fail on =libdeflate= ([[#haskell-nix-maps][gaps in
+haskell.nix's map]]) and gnutls on =c2hs= ([[#problem-sandbox-programs][programs that the sandbox doesn't
+have]]).
 
 *** C libraries without a .pc file
 :PROPERTIES:
@@ -502,6 +530,13 @@ Nix-built package would do anyway.
 bundled libsass ("make: createProcess: posix_spawnp: does not exist").
 Units built whole get =sh=, =sed=, =grep= and =awk= on their =PATH=
 (=configureScriptTools= in [[file:default.nix][default.nix]]), not =make=.
+
+=gnutls= 0.3.1 has a =.chs= module, =Network.Protocol.TLS.GNU.Foreign=,
+and its cabal file doesn't name =c2hs=, so the configure derivation
+doesn't have it: "The program 'c2hs' version >=0.15 is required but it
+could not be found". Plain cabal finds it on the user's =PATH=, if it's
+installed; in =plainCabalShell= it fails earlier, since the shell lacks
+=libtasn1= and =p11-kit-1=, which =gnutls.pc= requires.
 
 =liquidhaskell= 0.9.14.1.1 compiles its modules with its own GHC plugin,
 which runs an SMT solver at compile time: "LiquidHaskell requires one of
@@ -1808,9 +1843,10 @@ Nix's derivation features:
   apply.
 
 nixpkgs' conventions:
-- =requiredModules= ([[file:cabal-sandstone/src/CabalSandstone/PkgConfigMap.hs::155][PkgConfigMap.hs:155]]) parses a =.pc= file's =Requires=
-  by hand, without expanding =${var}=. =pkg-config --print-requires
-  --print-requires-private= does that, and the map has pkg-config. The
+- Done: =requiredModules= parsed a =.pc= file's =Requires= by hand,
+  without expanding =${var}=. Since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3812f8a35b3e51cfb3655bfe3deac9b34d2c56b7][3812f8a]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::3812f8a35b3e51cfb3655bfe3deac9b34d2c56b7][review]]) it runs
+  =pkg-config --print-requires --print-requires-private= with the map's
+  pkg-config, which is now pkgconf ([[#problem-pc-file-parser][our .pc parser]]). The
   chain of resolver derivations could also read nixpkgs'
   =nix-support/propagated-build-inputs=, the closure that stdenv uses,
   which differs from =Requires= for some packages such as glib.
