@@ -119,6 +119,21 @@ if ! grep -q "modules\? loaded" "$scratch/repl.log"; then
 fi
 echo "ok: cabal repl loaded report's library against the backend's shapes"
 
+# The backend's program database has an empty search path, so that cabal
+# doesn't look for programs on the host. Programs that cabal runs still
+# get the PATH it was started with: haskell-language-server's repl
+# wrapper starts with #!/usr/bin/env bash.
+cat > "$scratch/repl-wrapper" <<'EOF'
+#!/usr/bin/env bash
+echo "$PATH" > "${0%/*}/repl-path"
+EOF
+chmod +x "$scratch/repl-wrapper"
+run_cabal "$scratch/project" "$scratch/repl-wrapper.log" repl report --with-repl "$scratch/repl-wrapper"
+case ":$(cat "$scratch/repl-path"):" in
+  *":$PATH:"*) echo "ok: the repl program got cabal's PATH" ;;
+  *) echo "FAIL: the repl program got PATH '$(cat "$scratch/repl-path")'" >&2; exit 1 ;;
+esac
+
 echo "-- an edit that does not change the interface of Shapes.Area" >> "$scratch/project/shapes/src/Shapes/Area.hs"
 run_cabal "$scratch/project" "$scratch/edited.log" build all
 expect_compiled "$scratch/edited.log" "Shapes.Area "
