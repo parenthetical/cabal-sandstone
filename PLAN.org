@@ -2534,8 +2534,9 @@ preferred over a workaround (the user, 2026-11-28).
   CPU, 7 s in all ([[#measurements-project-derivation][the project derivation's time]]). The ideal: the scan
   looks up the hash-like parts of the content in a set that the build
   keeps, so its cost goes with the content, and an existing path costs a
-  lookup. Not fixed: there is no Nix fork here. sandstone can avoid the
-  scan for derivations by declaring their inputs as references.
+  lookup. Not fixed: there is no Nix fork here. sandstone avoids the scan
+  for derivations by declaring their inputs as references (e9eac35);
+  files that it adds, such as skeletons, still go in with a scanning add.
 - *hnix-store: a request goes out in many small writes.* The project
   derivation's builder made about 155,000 =sendto= calls for some 970
   requests to the daemon, about 160 per request, where one buffered write
@@ -3072,10 +3073,33 @@ the pkg-config and library maps name nixpkgs derivations, whose closures
 come along. About 8 ms of daemon CPU per insert.
 
 A derivation's references are its inputs, which sandstone knows
-(=inputStorePaths=, as in =declaredStoreOps=), and the daemon accepts
-=AddToStore= with declared references from a builder; that would skip
-the scan. strace also showed about 155,000 =sendto= calls for some 970
-requests: hnix-store writes a request in many small pieces.
+(=inputStorePaths=), and the daemon accepts =AddToStore= with declared
+references from a builder, which skips the scan. strace also showed
+about 155,000 =sendto= calls for some 970 requests: hnix-store writes a
+request in many small pieces.
+
+With derivations inserted that way, the project derivation of the next
+clean build wrote its 157 units in 2.85 s instead of 7.65 s: a median of
+0.011 s per Hackage unit and 0.027 s per local unit, whose skeleton still
+goes in with a scanning add. Rebuilt alone, it took 3.75 s; the daemon
+worker used 2.05 s of CPU and the builder 1.59 s. The clean build took
+126.3 s.
+
+*For John:* the user chose on 2026-11-28 to insert derivations with
+=AddToStore= and their inputs as declared references, instead of
+=addToStoreScanning= (sandstone [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::e9eac356eb3a639ef6070317c1511ef3813a7fe8][e9eac35]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ef46c379ea3e0cdc62fd45c0b86127d1486d11c5][ef46c37]]). The daemon
+allows =AddToStore= from a builder. A derivation's path then follows the
+rule by which Nix computes it, references equal inputs, whatever the
+builder can see, so the failure that 45c9c48 caught (a scan that missed
+an input outside the builder's closure, so Nix didn't find the outputs)
+can't happen, and the daemon doesn't scan against the build's whole
+closure. In place of the scan, =requireMentionedPathsAsInputs= checks on
+the client that every store path the derivation's text names is an input
+or one of its own outputs, so a missing-context bug still fails when the
+derivation is written. What it gives up: the daemon checks that a
+declared reference exists, but not that the builder may see it, which the
+restricted store doesn't check. Files keep the scanning add, since their
+references aren't known up front.
 
 * Things to know
 :PROPERTIES:
