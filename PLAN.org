@@ -1631,11 +1631,16 @@ To do:
     cheap, and content addressing skips the compiles whose preprocessed
     file didn't change. Line markers shift when an included header gains
     or loses lines, which compiles again without need.
-- *Link the inputs instead of copying them.* sandstone's script copies
-  each working directory entry with =cp -rT=; for duckdb-haskell that is
-  its skeleton, about 32 MB, in each of 1,165 builds. Symlinks, or
-  =lndir= as for interfaces, avoid that; nix-make and nix-ninja link
-  each header into place.
+- *Link the inputs instead of copying them.* Done on 2026-11-28 (sandstone
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::1955905df6b220b817703c8e26cc2cff9d16a5be][1955905]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::2e0f6213a2615ebf2fcd5b24dc4b6fdb1551334b][2e0f621]]): a compile script links its working
+  directory entries and its dependencies' outputs with one =cp -rs= per
+  destination directory, which makes writable directories and symbolic
+  links to the files in the store. For duckdb-haskell the copy was its
+  skeleton, about 32 MB, in each of 1,165 builds. For the Cabal
+  repository at =-O0= the copy itself cost little; the process per
+  linked tree (a =mkdir= and an =lndir=) cost about as much as ghc
+  ([[#measurements-time-split][the time split]]). The copying came in with sandstone's
+  =CompileModules= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::aff740f7345e7d43b7739fb78819d90e6befebea][aff740f]]), without a reason recorded.
 - *Empty extra sources in the skeleton.* Then an edit of a source
   changes only that source's derivation, and an unchanged object doesn't
   link the unit again. Needs headers per source first: a source that
@@ -2282,8 +2287,7 @@ Reruns pass.
 
 - A module tree of symlinks: an object file is stored up to three times
   (compile output, module tree, install output).
-- Where the time goes at =-O0=: per-derivation times from Nix's JSON log,
-  to split process start, interface loading and the unit plans.
+- Where the time goes at =-O0=: measured on 2026-11-28 ([[#measurements-time-split][the time split]]).
 - A GHC flag that writes a second interface without the self-recompilation
   record, for example =-fwrite-if-abi=FILE=, would let =ghc --make= and
   this tool share files. Backporting 9.14's =-fno-write-if-self-recomp=
@@ -2906,6 +2910,55 @@ exited.
 If it's the mounts, fewer store paths per sandbox would help: sandstone
 gives every module's outputs a store path of its own, and a compile
 derivation's inputs are the outputs of every module it reads.
+
+** Where the time goes at -O0
+:PROPERTIES:
+:CUSTOM_ID: measurements-time-split
+:END:
+
+2026-11-28, the Cabal repository at 9937ef4 as in [[#measurements-cabal-repository][the earlier
+measurement]], a clean build of the local packages with =-O0= and dynamic
+executables, the Hackage dependencies built beforehand, one run each, with
+[[file:test/measure-time-split.sh][measure-time-split.sh]]. A desktop session ran next to it (localsearch's
+indexer, Firefox), so the times are a little high.
+
+| Build                       | Time    | Cores busy, of 22 | CPU                                           |
+|-----------------------------+---------+-------------------+-----------------------------------------------|
+| cabal-sandstone, before     | 182.6 s |               7.1 | daemon's builds 1051 CPU s, 36% kernel         |
+| cabal-sandstone, after      | 132.0 s |               6.4 | daemon's builds 690 CPU s, 27% kernel          |
+| cabal                       | 111.0 s |               2.5 | ghc 110 CPU s                                  |
+
+Before and after are the compile script that started processes per
+linked tree and the one that links with one =cp -rs= per destination.
+
+Neither build is short of cores: the backend's time is the chain of
+derivations along the dependency graph, each with a fixed cost. Of the
+backend's CPU, the sampler (every 0.5 s, so it misses short processes)
+saw ghc with at least 194 CPU s, the daemon's forked children (=exe=) 76
+CPU s, =bash= 43 CPU s (86% kernel), the tool's builders 37 CPU s and =cp=
+12 CPU s; the rest is in processes too short to sample.
+
+[[file:test/measure-compile-phases.py][measure-compile-phases.py]] took 30 of the build's compile derivations and
+ran each one's script outside the sandbox, on an idle machine, with a
+timestamp per command, and rebuilt it in the sandbox:
+
+| Phase, median / mean                              | Before          | After           |
+|---------------------------------------------------+-----------------+-----------------|
+| the whole script                                  | 0.51 / 0.76 s   | 0.35 / 0.44 s   |
+| ghc                                               | 0.27 / 0.35 s   | 0.28 / 0.34 s   |
+| ghc's own phases (=-ddump-timings=)               | 0.21 / 0.28 s   | 0.22 / 0.27 s   |
+| =lndir= or =cp -rs= of the trees it links         | 0.05 / 0.09 s   | 0.03 / 0.06 s   |
+| =cp -rT= of the working directory entries         | 0.014 / 0.027 s | none            |
+| other commands, mostly a =mkdir= per linked tree  | 0.16 / 0.28 s   | 0.025 / 0.027 s |
+| the same derivation rebuilt in the sandbox        | 0.64 / 0.93 s   | 0.40 / 0.50 s   |
+
+Before, copying the entries cost little; the script's other commands, a
+=mkdir= and an =lndir= process for each of the 19 to 129 trees that a
+compile links, cost about as much as ghc. After, a compile derivation
+spends about 0.12 s beyond ghc, against 0.37 s before; [[#extra-sources-later][the follow-up
+that asked for links]] has the change. What's left at =-O0=: ghc's start
+and its loading of the imports' interfaces in each compile, and the
+sandbox, about 0.05 s per derivation on an idle machine.
 
 * Things to know
 :PROPERTIES:
