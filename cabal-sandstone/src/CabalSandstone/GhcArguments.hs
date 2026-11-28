@@ -17,27 +17,23 @@ module CabalSandstone.GhcArguments
   , IncludedFilesByModule
   ) where
 
-import Data.Either (rights)
 import Data.List qualified as List
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Data.Maybe (fromMaybe)
-import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import Distribution.Simple.Compiler (PackageDBX (..))
 import Distribution.Simple.Flag (flagToList, fromFlagOrDefault, pattern Flag, pattern NoFlag)
 import Distribution.Simple.Program.GHC
 import Distribution.Simple.Program.Types (ConfiguredProgram (..))
 import Distribution.Utils.NubList (fromNubListR)
 import Distribution.Utils.Path (getSymbolicPath)
 import Language.Haskell.Extension (Extension (..), KnownExtension (..))
-import System.Nix.StringContext (ContextText (..), StringContextElem (..), textWithoutContext)
-import System.Nix.DerivedPath (SingleDerivedPath (..))
+import System.Nix.StringContext (ContextText, textWithoutContext)
 
 import Sandstone.CompileModules (ModuleCompileCall (..), OutputSuffixes (..))
 
-import CabalSandstone.Tools (storeObjectOf)
+import CabalSandstone.Tools (pathWithStoreContext)
 
 -- | The call for @ghc -M@, with the inputs of Cabal's call. Its mode and
 -- job count would make @ghc -M@ fail or vary with the machine.
@@ -120,46 +116,10 @@ callOutputs options =
   where
     suffix defaultSuffix field = fromFlagOrDefault defaultSuffix (field options)
 
--- | The arguments of a call, with the store objects that the paths of its
--- options name as their context. 'renderGhcOptions' renders text without
--- context, so the first argument gets the context of all of them.
+-- | The arguments of a call, each with the store object of the path it
+-- names as context.
 callArguments :: GhcCall -> [ContextText]
-callArguments call = case map (textWithoutContext . T.pack) (ghcCallArguments call) of
-  [] -> []
-  firstArgument : laterArguments -> firstArgument <> ContextText "" pathContext : laterArguments
-  where
-    pathContext = Set.fromList
-      [ StringContextElem_Path (SingleDerivedPath_Opaque storeObject)
-      | storeObject <- rights (map (storeObjectOf . T.pack) (optionPaths (ghcCallOptions call)))
-      ]
-
--- | Every path in the options, for finding the store objects they name.
-optionPaths :: GhcOptions -> [FilePath]
-optionPaths options =
-  concat
-    [ map getSymbolicPath (fromNubListR (ghcOptInputFiles options))
-    , map getSymbolicPath (fromNubListR (ghcOptInputScripts options))
-    , map getSymbolicPath (flagToList (ghcOptOutputFile options))
-    , flagToList (ghcOptOutputDynFile options)
-    , map getSymbolicPath (fromNubListR (ghcOptSourcePath options))
-    , ghcOptUnitFiles options
-    , [getSymbolicPath path | SpecificPackageDB path <- ghcOptPackageDBs options]
-    , map getSymbolicPath (fromNubListR (ghcOptLinkLibPath options))
-    , map getSymbolicPath (fromNubListR (ghcOptLinkFrameworkDirs options))
-    , fromNubListR (ghcOptLinkModDefFiles options)
-    , map getSymbolicPath (fromNubListR (ghcOptCppIncludePath options))
-    , map getSymbolicPath (fromNubListR (ghcOptCppIncludes options))
-    , fromNubListR (ghcOptFfiIncludes options)
-    , flagToList (ghcOptCcProgram options)
-    , flagToList (ghcOptGppProgram options)
-    , map getSymbolicPath (flagToList (ghcOptHPCDir options))
-    , ghcOptGHCiScripts options
-    , map getSymbolicPath
-        (concatMap (\field -> flagToList (field options))
-          [ghcOptHiDir, ghcOptHieDir, ghcOptObjDir, ghcOptOutputDir, ghcOptStubDir, ghcOptBytecodeDir])
-    , fromNubListR (ghcOptRPaths options)
-    , map getSymbolicPath (fromNubListR (ghcOptExtraPath options))
-    ]
+callArguments = ghcCallArgumentsWith textWithoutContext (pathWithStoreContext . T.pack)
 
 -- | The real source file of a module, by module path and source
 -- extension.

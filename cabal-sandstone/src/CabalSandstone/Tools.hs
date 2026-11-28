@@ -9,6 +9,7 @@ module CabalSandstone.Tools
   , storeObjectOf
   , renderStorePath
   , pathInStoreText
+  , pathWithStoreContext
   ) where
 
 import Data.Char (isUpper, toUpper)
@@ -78,3 +79,8 @@ pathInStoreText path =
   either (\invalid -> Left $ T.unpack path <> " is not in the Nix store: " <> show invalid)
     (\(storeObject, subpath) -> Right $ renderStorePath storeObject <> textWithoutContext subpath)
     (parsePathAndSubpathFromText storeDir path)
+
+-- | A path as text, with its store object as context when it's in the
+-- store, as Nix's @builtins.storePath@ gives it.
+pathWithStoreContext :: Text -> ContextText
+pathWithStoreContext path = either (const (textWithoutContext path)) id (pathInStoreText path)
