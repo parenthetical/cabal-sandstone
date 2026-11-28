@@ -39,10 +39,10 @@
     "hnix-store-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795823665,
-        "narHash": "sha256-ztNR+JshI6oDiU+FIs4Zm58rGHm2Fo/Tc5JheTD9aHQ=",
+        "lastModified": 1795826759,
+        "narHash": "sha256-g0C8Q8dftZX9i03zrq9S4ECyvpg5r7mkNOvGwBea6gI=",
         "ref": "cabal-sandstone-to-upstream",
-        "rev": "028376e4d77adcb5b410f51cc5a7ff9ed7716815",
+        "rev": "63ecf29818e431961101aca3f493d732b0ad7233",
         "shallow": true,
         "submodules": true,
         "type": "git",
@@ -67,11 +67,11 @@
     "sandstone-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795826082,
-        "narHash": "sha256-UVMro/7xunFyu/XS0f5/5x/YJ/5O0xNQALHJo0ozEKI=",
+        "lastModified": 1795830182,
+        "narHash": "sha256-1uRchoFQ9pwaUJnxdeHgqBJlG+VNHKVmRUTbxM5hVHw=",
         "ref": "cabal-sandstone",
-        "rev": "cb7f42d0575e7264260da3b8cf66fa032b8216b1",
-        "revCount": 95,
+        "rev": "b5a5053f175c1b09a148c59763a1584285aecf5c",
+        "revCount": 96,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
       },
