@@ -2521,6 +2521,47 @@ preferred over a workaround (the user, 2026-11-28).
   -lpq". Fixed in the fork with =plannedInstalledPackageInfo=
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::140b267e7da62b35778489da209bfb2da2a61401][140b267]]), which the tool uses for both kinds of entries
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::fc2af776e2423a2da192b7cf1f2dee06ce21023f][fc2af77]]).
+- *Nix: a builder's scanning add costs time in the size of everything the
+  build may refer to.* =RestrictedStore::addToStoreScanning= passes
+  =queryAllValidPaths()=, the build's whole input closure plus every path
+  it has added, as the candidates for the reference scan, and
+  =LocalStore::addToStoreFromDump= builds a scanner from all of them
+  (=PathRefScanSink::fromPaths=) and scans the content before it checks
+  whether the path is valid (=restricted-store.cc= and =local-store.cc= at
+  88907193, the Nix that the daemon here runs). The project derivation's
+  closure has 16,212 paths, so each of its some 870 inserts, most of
+  them derivations that exist already, costs the daemon about 8 ms of
+  CPU, 7 s in all ([[#measurements-project-derivation][the project derivation's time]]). The ideal: the scan
+  looks up the hash-like parts of the content in a set that the build
+  keeps, so its cost goes with the content, and an existing path costs a
+  lookup. Not fixed: there is no Nix fork here. sandstone can avoid the
+  scan for derivations by declaring their inputs as references.
+- *hnix-store: a request goes out in many small writes.* The project
+  derivation's builder made about 155,000 =sendto= calls for some 970
+  requests to the daemon, about 160 per request, where one buffered write
+  per request would do. Seen with strace on 2026-11-28; the cost is in
+  the builder's system time, 0.4 s of its 1.6 s of CPU. Fixable in our
+  hnix-store fork.
+- *GHC: a splice needs every dependency's library, and bytecode serves
+  home modules only.* When GHC 9.14's interpreter starts, it links every
+  unit that a =-package= or =-package-id= flag names, eagerly: the
+  "preload" units of =mkUnitState= ([[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/Unit/State.hs][State.hs]]), which
+  =reallyInitLoaderState= loads ([[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/Linker/Loader.hs][Loader.hs]]). Cabal names every
+  direct dependency that way. Bytecode, with =-fprefer-byte-code= and
+  =-fwrite-if-simplified-core= or =-fbyte-code-and-object-code=, serves
+  home-unit modules only (=homeModLinkable= in =getLinkDeps=,
+  [[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/Linker/Deps.hs][Deps.hs]]); a package's code comes from its library. So a module with
+  splices waits until every dependency is compiled, linked and
+  installed, which puts Cabal-syntax, Cabal and cabal-install one after
+  another on [[#measurements-critical-path][the critical path]]. The ideal: GHC loads a package when a
+  splice's code needs it (=getLinkDeps= computes those units already), and
+  runs a dependency's code from the bytecode in its interfaces, so that a
+  splice waits only for the modules whose code it runs. GHC 9.15's
+  bytecode libraries (=.bytecodelib=; the fork's Cabal builds them from
+  GHC 9.15.0 on, [[file:cabal/doc/internal/bytecode-libraries.md][bytecode-libraries.md]]) are linked per package after all
+  of its modules, so with them a splice would still wait for a
+  dependency's whole compile, though not for its native link and install.
+  Not changed: there is no GHC fork here, and vendoring GHC is an option.
 - *Cabal: a program's location is its identity.* A =ConfiguredProgram=
   names its program by path (=programLocation=,
   [[file:cabal/Cabal/src/Distribution/Simple/Program/Types.hs::134][Types.hs:134]]), and planning reads the =ProgramDb=. So the backend's
@@ -2979,7 +3020,8 @@ happened to end then.
 The path, 85 builds:
 - 2.7 s before the first build: cabal's planning and the backend's start.
 - The project derivation, 8.4 s: it writes every unit's derivations
-  before any configure derivation can start.
+  before any configure derivation can start. Most of it is the Nix
+  daemon scanning each inserted derivation ([[#measurements-project-derivation][the project derivation's time]]).
 - The first configure derivations and unit plans, about 5 s.
 - Cabal-syntax's modules, its install, Cabal's modules, the installs of
   Cabal and cabal-install-solver, cabal-install's modules and its
@@ -3003,6 +3045,37 @@ A compile derivation starts 0.24 s (median; mean 0.56 s, 90th percentile
 output, resolving the dependent derivation and setting up its sandbox.
 The compiles on the path took 1.1 s on average, against 0.81 s for all
 641; =Distribution.Types.BuildInfo= alone took 8.8 s.
+
+** The project derivation's time
+:PROPERTIES:
+:CUSTOM_ID: measurements-project-derivation
+:END:
+
+2026-11-28, the project derivation of the Cabal repository's clean =-O0=
+build, which [[#measurements-critical-path][the critical path]] starts with. With line-buffered builders
+(22d99fc) and a timestamped log ([[file:test/measure-project-builder.py][measure-project-builder.py]]), it wrote
+its first unit after 0.19 s and its last after 7.64 s: 157 units, a
+median of 0.047 s each for Hackage units and 0.038 s for local ones, with
+no unit much slower than the rest. Rebuilt with nothing else running
+([[file:test/measure-process-cpu.py][measure-process-cpu.py]]), it took 8.4 s; the builder used 1.55 s of CPU,
+and the Nix daemon worker that serves its store operations used 7.1 s.
+So most of the time goes to the daemon.
+
+The builder inserts each unit's derivations, about six for a Hackage unit
+and four for a local one, some 870 in all, though most of them already
+exist: only 82 were new in the clean build. sandstone inserts them with
+=addToStoreScanning= ([[file:sandstone/src/Sandstone/RemoteStore.hs::111][RemoteStore.hs:111]]), which makes the daemon scan
+the derivation for references to every path that the build may refer
+to, before it looks whether the derivation exists ([[#upstream-bugs][a Nix deficiency]]).
+For the project derivation, that is its input closure of 16,212 paths:
+the pkg-config and library maps name nixpkgs derivations, whose closures
+come along. About 8 ms of daemon CPU per insert.
+
+A derivation's references are its inputs, which sandstone knows
+(=inputStorePaths=, as in =declaredStoreOps=), and the daemon accepts
+=AddToStore= with declared references from a builder; that would skip
+the scan. strace also showed about 155,000 =sendto= calls for some 970
+requests: hnix-store writes a request in many small pieces.
 
 * Things to know
 :PROPERTIES:
