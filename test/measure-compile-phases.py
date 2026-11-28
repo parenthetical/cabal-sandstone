@@ -1,13 +1,15 @@
 """Splits the time of a sample of a build log's compile derivations into
 phases (linking or copying inputs, ghc, copying outputs). It times each
 one rebuilt in the sandbox, its script outside the sandbox with a
-timestamp per command, and its ghc command with -ddump-timings. Each is
-first resolved to the deriver of its object output, since that's the
-derivation that ran.
+timestamp per command, and its ghc command with -ddump-timings. The
+script outside the sandbox gets the inputs' outputs in place of their
+placeholders, as Nix resolves a content-addressed derivation. The
+outputs' deriver doesn't do: an identical output keeps the first
+derivation that made it.
 
 Usage: python3 -I test/measure-compile-phases.py BUILD_LOG [SAMPLES]
 """
-import collections, json, os, re, statistics, subprocess, sys, tempfile, time
+import collections, hashlib, json, os, re, statistics, subprocess, sys, tempfile, time
 
 log_path = sys.argv[1]
 sample_count = int(sys.argv[2]) if len(sys.argv) > 2 else 30
@@ -20,12 +22,54 @@ if not compile_derivations:
 step = max(1, len(compile_derivations) // sample_count)
 
 
-def resolved_derivation(path):
-    output = subprocess.run(nix + ["build", "--no-link", "--print-out-paths", path + "^object"], check=True, capture_output=True, text=True).stdout.strip()
-    return subprocess.run(["nix-store", "--query", "--deriver", output], check=True, capture_output=True, text=True).stdout.strip()
+sample = compile_derivations[::step][:sample_count]
 
 
-sample = [resolved_derivation(path) for path in compile_derivations[::step][:sample_count]]
+def nix32(digest):
+    """Nix's base 32 encoding of a hash."""
+    alphabet = "0123456789abcdfghijklmnpqrsvwxyz"
+    length = (len(digest) * 8 - 1) // 5 + 1
+    characters = []
+    for index in range(length - 1, -1, -1):
+        byte, bit = divmod(index * 5, 8)
+        value = digest[byte] >> bit
+        if byte + 1 < len(digest):
+            value |= digest[byte + 1] << (8 - bit)
+        characters.append(alphabet[value & 0x1f])
+    return "".join(characters)
+
+
+def input_placeholder(derivation_path, output_name):
+    """The placeholder of a content-addressed input's output
+    (DownstreamPlaceholder::unknownCaOutput in Nix)."""
+    name = os.path.basename(derivation_path)[33:-len(".drv")]
+    output_path_name = name if output_name == "out" else f"{name}-{output_name}"
+    clear_text = f"nix-upstream-output:{os.path.basename(derivation_path)[:32]}:{output_path_name}"
+    return "/" + nix32(hashlib.sha256(clear_text.encode()).digest())
+
+
+def built_output(derivation_path, output_name):
+    return subprocess.run(nix + ["build", "--no-link", "--print-out-paths", f"{derivation_path}^{output_name}"], check=True, capture_output=True, text=True).stdout.strip()
+
+
+def resolve(derivation_json):
+    """The derivation with its inputs' outputs in place of their placeholders."""
+    replacements = {}
+    input_derivations = derivation_json.get("inputDrvs") or derivation_json.get("inputs", {}).get("drvs", {})
+    for input_name, input_spec in input_derivations.items():
+        input_path = input_name if input_name.startswith("/") else "/nix/store/" + input_name
+        outputs = input_spec["outputs"] if isinstance(input_spec, dict) else input_spec
+        for output_name in outputs:
+            replacements[input_placeholder(input_path, output_name)] = built_output(input_path, output_name)
+    def substitute(text):
+        for placeholder, path in replacements.items():
+            text = text.replace(placeholder, path)
+        return text
+    resolved = dict(derivation_json)
+    resolved["env"] = {key: substitute(value) for key, value in derivation_json["env"].items()}
+    resolved["args"] = [substitute(argument) for argument in derivation_json["args"]]
+    resolved["builder"] = substitute(derivation_json["builder"])
+    return resolved
 
 
 def show_derivation(path):
@@ -35,7 +79,7 @@ def show_derivation(path):
 
 
 def phase_of(command):
-    if "/bin/lndir " in command or command.startswith("ln "):
+    if "/bin/lndir " in command or command.startswith("ln ") or command.startswith("cp -rs "):
         return "link inputs"
     if command.startswith("cp -rT") or command.startswith("cp -r "):
         return "copy inputs"
@@ -87,7 +131,7 @@ def ghc_timings(command, work, script):
 
 phases_per_derivation = []
 for path in sample:
-    derivation_json = show_derivation(path)
+    derivation_json = resolve(show_derivation(path))
     started = time.time()
     checked = subprocess.run(["nix-store", "--realise", "--check", path], capture_output=True, text=True)
     sandboxed = time.time() - started if checked.returncode == 0 else float("nan")
