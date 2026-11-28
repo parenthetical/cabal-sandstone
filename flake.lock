@@ -3,10 +3,10 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795858781,
-        "narHash": "sha256-Ox/GTePeNsfCoC22FJHcJC7FcA2Wr5zQYMZGtngQeIg=",
+        "lastModified": 1795863247,
+        "narHash": "sha256-2/9TIYthmNDD6up9Z3gmgYYXAq/DerUhIbKWZUoRLY8=",
         "ref": "cabal-build-backend",
-        "rev": "59f8d842669bc03148a3e6d6235c479dfd15844e",
+        "rev": "d2b72ddbebf563fb94f16669a3d2cd1d948b7dcc",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/cabal.git"
