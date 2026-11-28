@@ -3,10 +3,10 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795877835,
-        "narHash": "sha256-y9ceSPd9hVljzDVKcNWnhaum3TUrrd/tGiaTSt3hUK0=",
+        "lastModified": 1795898274,
+        "narHash": "sha256-knzigF7TI8ppXBb7nf+t0ytRnu+4328bBQVuOzLOLsQ=",
         "ref": "cabal-build-backend",
-        "rev": "3548ad5f9ceab4327e1032400d39de6de16d9d27",
+        "rev": "8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/cabal.git"
@@ -67,11 +67,11 @@
     "sandstone-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795887947,
-        "narHash": "sha256-uwoCY/mAdfGZN2V9KRyp3LokJsAiRtcW6iQHiAkv3Hg=",
+        "lastModified": 1795897985,
+        "narHash": "sha256-+dlZtRMBuyP4Z/v1yAjWZp9fs5poS6dSy65t/APPZ/E=",
         "ref": "cabal-sandstone",
-        "rev": "e9eac356eb3a639ef6070317c1511ef3813a7fe8",
-        "revCount": 99,
+        "rev": "64e6a8f279840345b1cf8e09f2484d5bce899044",
+        "revCount": 100,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
       },
