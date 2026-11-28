@@ -1,14 +1,17 @@
--- | The builder of an install derivation: it configures a unit, links
--- it and installs it to the derivation's output.
+-- | The builder of an install derivation: it links a unit and installs
+-- it to the derivation's output.
 --
 -- A unit without a custom @Setup.hs@ is built with the Cabal library
 -- that this program is linked with, running the hooks of its build type
--- as cabal-install does. When its Haskell modules come from compile
--- derivations, Cabal only compiles the other sources and links. A unit
--- with a custom @Setup.hs@ is built whole by that @Setup.hs@.
+-- as cabal-install does. When its modules and other sources come from
+-- compile derivations, it takes the configuration of the unit's configure
+-- derivation and only links. A unit with a custom @Setup.hs@ is
+-- configured and built whole by that @Setup.hs@.
 module CabalSandstone.InstallUnit
   ( installUnitBuilder
   , InstallInputs (..)
+  , InstallConfiguration (..)
+  , ConfiguredUnit (..)
   , SetupDependencies (..)
   , installEnvironment
   , runCabalWithHooks
@@ -31,7 +34,8 @@ import Distribution.Parsec (eitherParsec)
 import Distribution.Simple (defaultMainWithSetupHooksArgs)
 import Distribution.Types.BuildType (BuildType (Simple))
 import Distribution.Verbosity (defaultVerbosityHandles)
-import Distribution.Simple.Configure (getPersistBuildConfig)
+import Distribution.Simple.Compiler (PackageDBX (GlobalPackageDB, SpecificPackageDB))
+import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatabases, writePersistBuildConfig)
 import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
 import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
 import Distribution.Types.TargetInfo (TargetInfo (targetCLBI))
@@ -56,11 +60,31 @@ data SetupDependencies = SetupDependencies
   -- packages that they depend on, which are not the compiler's.
   }
 
+-- | How an install derivation gets Cabal's configuration of the unit.
+data InstallConfiguration
+  = -- | It configures the unit with these arguments.
+    ConfigureWith [ContextText]
+  | -- | It takes the configuration from the unit's configure derivation.
+    TakeConfigured ConfiguredUnit
+
+-- | A unit that its configure derivation configured against the planned
+-- entries of its dependencies.
+data ConfiguredUnit = ConfiguredUnit
+  { configuredBuildDirectory :: ContextText
+  -- ^ The configured @dist@ directory, with the preprocessed and
+  -- generated files.
+  , configuredConfiguration :: ContextText
+  -- ^ The directory with Cabal's configuration file.
+  , installedPackageDatabases :: [ContextText]
+  -- ^ The package databases of the installed dependencies, which take
+  -- the place of those the unit was configured against.
+  }
+
 data InstallInputs = InstallInputs
   { installGhc :: ContextText
   , installSource :: ContextText
   -- ^ The source directory of the unit's package.
-  , installConfigureArguments :: [ContextText]
+  , installConfiguration :: InstallConfiguration
   , installCompiledModules :: Maybe (ContextText, Text)
   -- ^ For a unit that is built per module: the directory tree with the
   -- objects and interfaces of its modules, and the directory of the
@@ -93,7 +117,10 @@ installEnvironment :: InstallInputs -> [(Text, ContextText)]
 installEnvironment inputs =
   [ ("ghc", installGhc inputs)
   , ("source", installSource inputs)
-  , ("configureArguments", argumentLines (installConfigureArguments inputs))
+  , ("configureArguments", argumentLines (case installConfiguration inputs of ConfigureWith arguments -> arguments; TakeConfigured _ -> []))
+  , ("configuredBuildDirectory", maybe "" configuredBuildDirectory configuredUnit)
+  , ("unitConfiguration", maybe "" configuredConfiguration configuredUnit)
+  , ("installedPackageDatabases", argumentLines (maybe [] installedPackageDatabases configuredUnit))
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
   , ("outputDirectory", maybe "" (textWithoutContext . snd) (installCompiledModules inputs))
   , ("compiledSources", maybe "" id (installCompiledSources inputs))
@@ -106,6 +133,10 @@ installEnvironment inputs =
   , ("isRegistered", if installIsRegistered inputs then "1" else "")
   , ("installName", textWithoutContext (installName inputs))
   ]
+  where
+    configuredUnit = case installConfiguration inputs of
+      ConfigureWith _ -> Nothing
+      TakeConfigured configured -> Just configured
 
 -- | Cabal writes the prefix into the Paths module before the install
 -- derivation's output path is known, so configure gets this same-length
@@ -184,6 +215,9 @@ installUnitBuilder = do
   ghc <- getEnv "ghc"
   source <- getEnv "source"
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
+  configuredBuildDirectoryPath <- getEnv "configuredBuildDirectory"
+  unitConfigurationPath <- getEnv "unitConfiguration"
+  installedPackageDatabasePaths <- map T.unpack . fromArgumentLines . T.pack <$> getEnv "installedPackageDatabases"
   compiledModules <- getEnv "compiledModules"
   compiledSources <- getEnv "compiledSources"
   inLibraryBuildType <- traverse parseBuildType . mfilter (not . null) . Just =<< getEnv "inLibraryBuildType"
@@ -233,7 +267,9 @@ installUnitBuilder = do
           <> setupPackageArguments
       pure (callProcess setupExecutable . map T.unpack)
 
-  runSetup ("configure" : configureArguments)
+  if null unitConfigurationPath
+    then runSetup ("configure" : configureArguments)
+    else takeConfiguredUnit configuredBuildDirectoryPath unitConfigurationPath installedPackageDatabasePaths
   when isBuiltPerModule $ do
     createDirectoryIfMissing True outputDirectory
     callProcess "cp" ["-r", "--no-preserve=mode", compiledModules </> ".", outputDirectory </> "."]
@@ -267,6 +303,22 @@ installUnitBuilder = do
 
   when isRegistered $
     callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> outputPath </> "package.conf.d"]
+
+-- | Put the configure derivation's build directory and configuration in
+-- place, with the installed dependencies' package databases instead of
+-- the planned entries that the unit was configured against. Cabal checks
+-- that those databases have the same units.
+takeConfiguredUnit :: FilePath -> FilePath -> [FilePath] -> IO ()
+takeConfiguredUnit buildDirectory configurationDirectory packageDatabases = do
+  callProcess "cp" ["-rT", "--no-preserve=mode", buildDirectory, "dist"]
+  configured <- getPersistBuildConfig Nothing (makeSymbolicPath configurationDirectory)
+  withInstalledDependencies <-
+    replacePackageDatabases builderVerbosity
+      (GlobalPackageDB : map (SpecificPackageDB . makeSymbolicPath) packageDatabases)
+      configured
+  -- Written after the package's files, so that Cabal doesn't find the
+  -- .cabal file newer than the configuration and configure again.
+  writePersistBuildConfig Nothing (makeSymbolicPath "dist") withInstalledDependencies
 
 -- | @Setup copy@ doesn't install test suites and benchmarks, so their
 -- executables are copied to @bin@ from the build directory, where cabal

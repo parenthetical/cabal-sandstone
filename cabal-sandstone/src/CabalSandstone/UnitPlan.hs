@@ -90,9 +90,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The package's skeleton, for the install derivation.
   , unitConfigured :: ContextText
   -- ^ The output of the unit's configure derivation.
-  , unitConfigureArguments :: [ContextText]
-  -- ^ The arguments of the configure command from cabal's plan, without
-  -- the compiler, the package databases and the install directories.
+  , unitConfiguration :: ContextText
+  -- ^ The configure derivation's output with the configuration, for the
+  -- install derivation.
   , unitDependencies :: [DependencyUnit]
   , unitBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
@@ -119,6 +119,7 @@ unitPlanEnvironment inputs =
   , ("source", unitSource inputs)
   , ("skeleton", unitSkeleton inputs)
   , ("configured", unitConfigured inputs)
+  , ("configuration", unitConfiguration inputs)
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
@@ -127,7 +128,6 @@ unitPlanEnvironment inputs =
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   , ("buildType", textWithoutContext (T.pack (prettyShow (unitBuildType inputs))))
   ]
-    <> contextLinesEnvironment "configureArguments" (unitConfigureArguments inputs)
 
 renderDependencyUnit :: DependencyUnit -> ContextText
 renderDependencyUnit dependency = intercalateContext "\t" $
@@ -197,7 +197,7 @@ configureUnitEnvironment inputs =
 -- calls. The output has the configured build directory, without the
 -- configuration itself, the file of compiler calls for the Haskell
 -- modules, and for a unit with extra sources, the file of their compiler
--- calls.
+-- calls. The @configuration@ output has the configuration.
 configureUnitBuilder :: IO ()
 configureUnitBuilder = do
   ghc <- T.pack <$> getEnv "ghc"
@@ -212,6 +212,7 @@ configureUnitBuilder = do
   configureScriptTools <- T.pack <$> getEnv "configureScriptTools"
   buildType <- parseBuildType =<< getEnv "buildType"
   outputPath <- getEnv "out"
+  configurationPath <- getEnv "configuration"
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
@@ -241,9 +242,11 @@ configureUnitBuilder = do
       ]
   createDirectoryIfMissing True outputPath
   callProcess "cp" ["-r", "--no-preserve=mode", work </> "dist", outputPath </> "dist"]
-  -- ghc doesn't read the configuration, and the configuration changes
-  -- with the package databases.
-  removePathForcibly (outputPath </> "dist" </> "setup-config")
+  -- The install derivation links with the configuration, which changes
+  -- with the package databases. ghc doesn't read it, so the compile
+  -- derivations don't get it.
+  createDirectoryIfMissing True configurationPath
+  renameFile (outputPath </> "dist" </> "setup-config") (configurationPath </> "setup-config")
   removePathForcibly (outputPath </> "dist" </> "cache")
   -- A ./configure script's log names the C compiler's temporary files, so
   -- it differs on every run; ghc reads neither it nor config.status.
@@ -312,6 +315,7 @@ unitPlanBuilder = do
   let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (contextText (renderStorePath skeleton))) skeletonDirectory)
   skeletonDirectoryText <- either fail pure (pathInStoreText skeletonDirectory)
   configuredDirectory <- getEnv "configured"
+  configuration <- storePathFromEnvironment "configuration"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
   tools <- toolsFromEnvironment id
   builders <- buildersOfBuilder UnitPlanBuilder
@@ -321,7 +325,6 @@ unitPlanBuilder = do
     Nothing -> fail $ "the name of a unit plan derivation must end in .drv, because its output is a derivation: " <> show planName
     Just name -> pure name
   buildTop <- getEnv "NIX_BUILD_TOP"
-  planConfigureArguments <- contextLinesFromEnvironment "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   isLibrary <- not . null <$> getEnv "isLibrary"
   buildType <- parseBuildType =<< getEnv "buildType"
@@ -587,9 +590,11 @@ unitPlanBuilder = do
             -- Linking only checks that the module files exist, so an
             -- edit that leaves the objects alone doesn't link again.
             , installSource = skeletonDirectoryText
-            , installConfigureArguments =
-                configureArgumentsFor installName ghcText planConfigureArguments
-                  [rendered installed <> "/package.conf.d" | installed <- installedUnits]
+            , installConfiguration = TakeConfigured ConfiguredUnit
+                { configuredBuildDirectory = renderStorePath configured <> "/dist"
+                , configuredConfiguration = renderStorePath configuration
+                , installedPackageDatabases = [rendered installed <> "/package.conf.d" | installed <- installedUnits]
+                }
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
             , installCompiledSources = rendered <$> sourceObjectTree
             , installInLibraryBuildType = Just buildType

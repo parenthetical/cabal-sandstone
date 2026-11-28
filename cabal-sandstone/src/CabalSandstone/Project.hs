@@ -392,7 +392,7 @@ projectBuilder = do
                       ( installEnvironment InstallInputs
                           { installGhc = ghcText
                           , installSource = sourceDirectory
-                          , installConfigureArguments =
+                          , installConfiguration = ConfigureWith $
                               configureArgumentsFor unitName ghcText
                                 (planArguments $ case inLibraryBuildTypeOf unit of
                                   Just _ -> UnderstoodByThisProgram
@@ -443,7 +443,7 @@ projectBuilder = do
                         | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                         ]
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation builders tools (unitName <> "-configured") ValueOutput ConfigureUnitBuilder
+                    builderDerivation builders tools (unitName <> "-configured") (ValueOutputs [configurationOutput]) ConfigureUnitBuilder
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
                           , configureSkeleton = rendered skeleton
@@ -466,7 +466,7 @@ projectBuilder = do
                           , unitSource = sourceDirectory
                           , unitSkeleton = rendered skeleton
                           , unitConfigured = rendered configured
-                          , unitConfigureArguments = planArguments UnderstoodByThisProgram
+                          , unitConfiguration = rendered (builtOutput configurationOutput (opaque configureDerivation))
                           , unitDependencies = dependencies
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists

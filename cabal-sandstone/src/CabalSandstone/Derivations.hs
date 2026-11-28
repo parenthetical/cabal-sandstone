@@ -12,6 +12,7 @@ module CabalSandstone.Derivations
   , built
   , builtOutput
   , modulesOutput
+  , configurationOutput
   , rendered
   , parseDerivingPath
   , renderDerivingPath
@@ -50,6 +51,9 @@ import CabalSandstone.Tools
 data OutputKind
   = -- | The builder writes a file or directory to @$out@.
     ValueOutput
+  | -- | The builder writes a file or directory to @$out@ and to each of
+    -- the other outputs.
+    ValueOutputs [OutputName]
   | -- | The builder adds derivations to the store through the builder
     -- RPC and registers one of them as its @out@ output. It registers
     -- a file or directory for each of the other outputs.
@@ -219,6 +223,12 @@ contentAddressed method = ContentAddressedDerivationOutput
 modulesOutput :: OutputName
 modulesOutput = OutputName $ bad "modules"
 
+-- | The output of a configure derivation next to @out@: Cabal's
+-- configuration of the unit, which changes with the package databases
+-- that it was configured against. Compile derivations take @out@ only.
+configurationOutput :: OutputName
+configurationOutput = OutputName $ bad "configuration"
+
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
 builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName
 
@@ -243,6 +253,7 @@ builderDerivation builders tools derivationName outputKind kind environment = Co
   { contextDerivationName = bad derivationName
   , contextDerivationOutputs = case outputKind of
       ValueOutput -> outputsFromList [out]
+      ValueOutputs otherOutputs -> outputsFromList (out : otherOutputs)
       DerivationOutput valueOutputs -> DerivationType_ContentAddressing :=> Map.fromList
         ( (out, contentAddressed ContentAddressMethod_Text)
             : [(valueOutput, contentAddressed ContentAddressMethod_NixArchive) | valueOutput <- valueOutputs]
@@ -258,7 +269,8 @@ builderDerivation builders tools derivationName outputKind kind environment = Co
       , disallowSubstitutes
       ]
       <> (case outputKind of
-            ValueOutput -> [("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)]
+            ValueOutput -> [outputVariable out]
+            ValueOutputs otherOutputs -> map outputVariable (out : otherOutputs)
             DerivationOutput _ -> [("requiredSystemFeatures", "builder-rpc-v0")])
       <> [ (T.pack (builderVariable written), renderStorePath (builderStorePath builders written))
          | written <- writtenBuilderKinds kind
@@ -266,3 +278,5 @@ builderDerivation builders tools derivationName outputKind kind environment = Co
       <> toolEnvironment tools
       <> environment
   }
+  where
+    outputVariable outputName = (outputNameToText outputName, textWithoutContext $ renderPlaceholder $ createPlaceholder outputName)
