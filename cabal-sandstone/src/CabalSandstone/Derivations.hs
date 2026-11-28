@@ -154,9 +154,9 @@ built derivation = SingleDerivedPath_Built derivation out
 rendered :: SingleDerivedPath -> ContextText
 rendered = derivedPathText storeDir
 
--- | Text from Cabal, such as @ghc@'s flags, with the store paths it
--- names as context. Not needed once Cabal hands over its calls as
--- records.
+-- | Text from Cabal, such as configure arguments or a package database
+-- entry, with the store paths it names as context. Not needed once those
+-- come as records too, as @ghc@'s calls do.
 textWithStorePathsAsContext :: Text -> ContextText
 textWithStorePathsAsContext text =
   ContextText text $ Set.fromList

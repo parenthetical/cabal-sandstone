@@ -46,11 +46,12 @@ expect_only_linking() {
   echo "ok: the install derivations only linked"
 }
 
-# Runs an executable of a built project inside the test store.
+# Runs an executable of a built project inside the test store, with the
+# arguments after the executable.
 run_built() {
   local project=$1 executable=$2
   nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
-    --store "$TEST_STORE_ROOT" shell "$project" -c "$project/$executable"
+    --store "$TEST_STORE_ROOT" shell "$project" -c "$project/$executable" "${@:3}"
 }
 
 expect_output() {

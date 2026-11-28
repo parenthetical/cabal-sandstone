@@ -36,7 +36,8 @@ import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
 import Distribution.Pretty (prettyShow)
-import Distribution.Simple.Setup (ExtraSourceCommand (..), HaskellModuleCommand (..))
+import Distribution.Simple.Program.GHC (GhcCall, ghcCallArguments)
+import Distribution.Simple.Setup (ExtraSourceCommand (..), readCommandsFile)
 import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
@@ -49,7 +50,6 @@ import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StringContext (ContextText, contextText, textWithoutContext)
 import Sandstone.WriteDerivation (intercalateContext)
 import System.Process hiding (env)
-import Text.Read (readMaybe)
 
 import Sandstone.CompileModules hiding (compileDerivation)
 import Sandstone.GhcMakefile.Graph
@@ -267,17 +267,11 @@ readExtraSourceCommands :: FilePath -> IO [(FilePath, [ExtraSourceCommand])]
 readExtraSourceCommands configuredDirectory = do
   let file = configuredDirectory </> extraSourceCommandsName
   exists <- doesFileExist file
-  if not exists
-    then pure []
-    else do
-      fileLines <- lines <$> readFile file
-      commands <- for fileLines $ \line -> case readMaybe line of
-        Just command -> pure command
-        Nothing -> fail $ "not the compiler call of an extra source: " <> line
-      pure
-        [ (source, filter ((== source) . extraSourceFile) commands)
-        | source <- List.nub (map extraSourceFile commands)
-        ]
+  commands <- if exists then either fail pure =<< readCommandsFile file else pure []
+  pure
+    [ (source, filter ((== source) . extraSourceFile) commands)
+    | source <- List.nub (map extraSourceFile commands)
+    ]
 
 -- | Write a library's package database entry from before it is built,
 -- with the database's cache.
@@ -387,35 +381,22 @@ unitPlanBuilder = do
     createDirectoryIfMissing True (takeDirectory packageDb)
     createDirectoryLink (T.unpack (contextText installed) </> "package.conf.d") packageDb
 
-  (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports) <- withCurrentDirectory work $ do
-    commands <- lines <$> readFile haskellModuleCommands
-    -- Cabal calls the compiler once per way. The modules are compiled
-    -- one at a time with the flags of the first call. A library without
-    -- modules, such as one that only exists for older compilers, gets
-    -- no call, and its plan has no compile derivations.
-    recordedCommand <- case commands of
-      [] -> pure Nothing
-      first : _ -> case readMaybe first of
-        Just command -> pure (Just command)
-        Nothing -> fail $ "not a compiler call: " <> first
-    -- The plan configured the compiler, so only the arguments matter.
-    let flags = case recordedCommand of
-          Nothing -> []
-          Just command ->
-            filter (`notElem` ["--make", "-no-link"]) (dropParallelFlags (map T.pack (haskellModuleCompilerArguments command)))
-              -- The data for a module's own recompilation check changes
-              -- with every edit of its source, and importers don't read it.
-              <> ["-fno-write-if-self-recomp"]
-        outputDirectory = outputDirectoryOf flags
+  (graph, lookupVertex, recordedCalls, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports) <- withCurrentDirectory work $ do
+    -- Cabal calls the compiler once per way that it can't add to another
+    -- call with -dynamic-too, the compiler's own way first. A library
+    -- without modules, such as one that only exists for older compilers,
+    -- gets no call, and its plan has no compile derivations.
+    recordedCalls <- either fail pure =<< readCommandsFile haskellModuleCommands :: IO [GhcCall]
+    outputDirectory <- case recordedCalls of
+      [] -> pure "."
+      firstCall : _ -> either fail pure (outputDirectoryOf firstCall)
 
-    moduleGraphMakefile <- case recordedCommand of
-      Nothing -> pure ""
-      Just command -> do
+    moduleGraphMakefile <- case recordedCalls of
+      [] -> pure ""
+      firstCall : _ -> do
         callProcess (ghcBin </> "ghc") $
           ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"]
-            <> map T.unpack flags
-            <> haskellModuleInputFiles command
-            <> haskellModuleInputModules command
+            <> ghcCallArguments (dependencyCall firstCall)
         T.readFile (buildTop </> "module-graph.mk")
 
     let (unitMakefile, packageImports) = splitPackageImports moduleGraphMakefile
@@ -424,11 +405,11 @@ unitPlanBuilder = do
       Failure errors -> fail $ show errors
       Success parsed -> pure parsed
 
-    headers <- includeDirectoryHeaders flags
+    headers <- includeDirectoryHeaders (concatMap packageIncludeDirectories (take 1 recordedCalls))
     statedFiles <- packageExtraFiles work
     packageFiles <- nonHaskellFilesBelow "."
     let spliceInputFiles = List.nub (statedFiles <> packageFiles)
-    pure (graph, lookupVertex, flags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
+    pure (graph, lookupVertex, recordedCalls, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports)
 
   let moduleOf = (\(module', _, _) -> module') . lookupVertex
       sourcePathOf module' = Map.findWithDefault
@@ -467,16 +448,17 @@ unitPlanBuilder = do
         | interface <- Set.toList (Map.findWithDefault Set.empty module' dependencyInterfaces)
         ]
 
-  let unitHasSplices = any (`elem` moduleFlags) ["-XTemplateHaskell", "-XQuasiQuotes"]
+  let unitHasSplices = any callEnablesSplices (take 1 recordedCalls)
   modulesWithSplices <- fmap (Set.fromList . concat) $ for (map moduleOf (vertices graph)) $ \module' -> do
     moduleSource <- T.decodeUtf8Lenient <$> BS.readFile (work </> sourcePathOf module')
     pure [module' | unitHasSplices || sourceEnablesSplices moduleSource]
 
   -- A dynamically linked ghc loads dynamic objects for splices, and
   -- Cabal doesn't build them for executables.
-  let dynamicObjectFlags
-        | Set.null modulesWithSplices || any (`elem` moduleFlags) ["-dynamic-too", "-dynamic"] = []
-        | otherwise = ["-dynamic-too", "-dynosuf", "dyn_o", "-dynhisuf", "dyn_hi"]
+  let moduleCalls = case map moduleCall recordedCalls of
+        firstCall : laterCalls
+          | not (Set.null modulesWithSplices) -> withDynamicObjects firstCall : laterCalls
+        calls -> calls
 
   connection <- builderStoreConnection
   installDerivationOrError <- runBuilderRpc connection $ do
@@ -540,7 +522,7 @@ unitPlanBuilder = do
           , coreutilsPath = opaque (coreutils tools)
           , lndirPath = opaque (lndir tools)
           , buildPlatform = platform
-          , ghcFlags = map textWithStorePathsAsContext (moduleFlags <> dynamicObjectFlags)
+          , moduleCompileCalls = map moduleCompileCall moduleCalls
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
           -- Cabal turns what pkg-config reports into flags with the
@@ -574,7 +556,7 @@ unitPlanBuilder = do
     sourceDrvs <- for extraSourceCommands $ \(sourceFile, commands) -> do
       sourceDrv <- writeSourceDerivation storeDir remoteStoreOps sourceOptions work sourceFile
         [ SourceCompileCall
-            { sourceCompileArguments = map (textWithStorePathsAsContext . T.pack) (extraSourceCompilerArguments command)
+            { sourceCompileArguments = callArguments (extraSourceCall command)
             , sourceCompileObjectFile = T.pack (extraSourceObjectFile command)
             }
         | command <- commands
@@ -646,26 +628,16 @@ unitPlanBuilder = do
   installDrv <- either (fail . show) pure installDerivationOrError
   T.putStrLn $ "unit plan: " <> contextText (renderStorePath installDrv)
 
--- | The files in the package's include directories that are not
--- Haskell sources. Cabal passes @-I.@, so the package's own directory
--- counts. The current directory is the package's.
-includeDirectoryFiles :: [Text] -> IO [FilePath]
-includeDirectoryFiles flags = fmap concat $ for includeDirectories $ \directory -> do
+-- | The files in the given include directories of the package that are
+-- not Haskell sources. The current directory is the package's.
+includeDirectoryFiles :: [FilePath] -> IO [FilePath]
+includeDirectoryFiles includeDirectories = fmap concat $ for includeDirectories $ \directory -> do
   exists <- doesDirectoryExist directory
   if exists then nonHaskellFilesBelow directory else pure []
-  where
-    includeDirectories =
-      [ directory
-      | flag <- flags
-      , Just directory <- [T.unpack <$> T.stripPrefix "-I" flag]
-      , not (null directory)
-      , not ("/" `List.isPrefixOf` directory)
-      , not ("dist" `List.isPrefixOf` directory)
-      ]
 
 -- | The C headers in the package's include directories.
-includeDirectoryHeaders :: [Text] -> IO [FilePath]
-includeDirectoryHeaders flags = List.nub . filter ((== ".h") . takeExtension) <$> includeDirectoryFiles flags
+includeDirectoryHeaders :: [FilePath] -> IO [FilePath]
+includeDirectoryHeaders includeDirectories = List.nub . filter ((== ".h") . takeExtension) <$> includeDirectoryFiles includeDirectories
 
 -- | The package's files below the given directory that are not Haskell
 -- sources, without build directories and hidden ones.
