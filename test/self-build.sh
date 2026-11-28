@@ -15,8 +15,11 @@ source "$repository/test/lib.sh"
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
 
+# A build directory of its own, so that ghcid's cabal repl in the
+# repository and other runs of this test don't share it.
+builddir=$scratch/dist-newstyle
 (cd "$repository" && CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-  "$cabal" build cabal-sandstone:exes) > "$scratch/self-build.log" 2>&1 \
+  "$cabal" build cabal-sandstone:exes --builddir="$builddir") > "$scratch/self-build.log" 2>&1 \
   || { tail -50 "$scratch/self-build.log"; exit 1; }
 if grep '\] Compiling ' "$scratch/self-build.log" | grep -v 'interpreted'; then
   echo "FAIL: cabal compiled modules itself" >&2
@@ -24,7 +27,7 @@ if grep '\] Compiling ' "$scratch/self-build.log" | grep -v 'interpreted'; then
 fi
 built_executable() {
   (cd "$repository" && CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-    "$cabal" list-bin "exe:$1")
+    "$cabal" list-bin "exe:$1" --builddir="$builddir")
 }
 built=$(built_executable cabal-sandstone)
 echo "ok: the tool built itself: $built"

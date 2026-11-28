@@ -297,17 +297,17 @@ names GHC by deriving path.
 :END:
 
 The user's wish (2026-11-28): tests run in parallel where that's
-logically possible. Today [[file:test/test-store.sh][test/test-store.sh]] starts a daemon and copies
-the tool into the test store for each test, all on one socket, so the
-test-store tests run one at a time. What stands in the way:
-- One test daemon for the whole run, the tool copied into the test store
-  once, and a runner with a job count.
-- =expect_compiled= ([[file:test/lib.sh][test/lib.sh]]) compares every compile derivation in a
-  test's log. When two tests need the same Hackage dependency, the one
-  that doesn't build it doesn't log it, so the check fails. It should
-  look at the test's own units only.
-- [[file:test/self-build.sh][test/self-build.sh]] builds in the repository's =dist-newstyle=, which
-  ghcid's =cabal repl= uses too; it needs a =--builddir= of its own.
+logically possible. Done: [[file:test/run-tests.sh][test/run-tests.sh]] runs tests with a job count
+(=-j=, 4 unless given), each with a log of its own, and starts one test
+daemon for the tests in the test store, which [[file:test/test-store.sh][test/test-store.sh]] uses
+when =TEST_DAEMON_SOCKET= is set. The daemon's code is in
+[[file:test/test-daemon.sh][test/test-daemon.sh]], shared by the two. [[file:test/self-build.sh][test/self-build.sh]] builds in a
+=--builddir= of its own instead of the repository's =dist-newstyle=,
+which ghcid's =cabal repl= uses too. Each test appends its scratch
+directory to its fixture's modules, so two tests don't build the same
+module, and no test's expected compiles include a module of a Hackage
+dependency; =expect_compiled= needed no change. More jobs mean more
+builds at once, which makes [[#signal-9-kills][the signal 9 kills]] more likely.
 
 ** Package database entries through Cabal's functions
 :PROPERTIES:
@@ -2132,8 +2132,9 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   =cabal sandstone= command. Run the whole suite and the self-build at
   the end of a session, before fork commits go into [[file:flake.lock][flake.lock]], and
   after a change to what every test shares, such as the compile
-  derivations' script. [[#next-parallel-tests][Tests in parallel]] would make the whole suite
-  quicker.
+  derivations' script. =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
+  in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
+  parallel]]).
 - Typecheck the tool: ghcid in =nix-shell -A shell=, which sets
   =CABAL_BUILD_BACKEND=, with a target such as
   =--target=lib:cabal-sandstone=, since the root project has all the forks'
