@@ -354,24 +354,35 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
 From reading the fork's backend protocol and the configure, unit plan
 and install builders on 2026-11-28. The first two make rebuilds
 smaller; the rest are mostly about correctness.
-- *Preprocessor runs as records* ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][PackageSkeleton.hs:55]],
-  [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::544][UnitPlan.hs:544-546]]). The skeleton empties only =.hs=, =.lhs= and
-  =.hsig= files, so editing an =.hsc=, =.x=, =.y= or =.chs= file runs the
-  unit's configure derivation again, which runs every preprocessor of
-  the unit. Every compile derivation takes the configure derivation's
-  whole =dist=, so all modules of the unit compile again. The fork could
-  write each preprocessor run as a record, like =GhcCall=, and name the
-  generated files that each module's call reads. Each preprocessed
-  module then gets a derivation of its own, and a compile derivation
-  takes only the autogen files and its own generated source.
-- *Linking without a second configure* ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::236][InstallUnit.hs:236]]). The install
-  derivation runs =Setup configure= again, against the installed
-  dependencies. A unit with =build-type: Configure= runs its
-  =./configure= script twice, and nothing checks that the two
-  configurations agree. The fork could let =Setup build= take the
-  configure derivation's =LocalBuildInfo= with other package databases
-  (the shorter reruns in [[#ideas][the ideas]]), or write the link and archive calls
-  as records too, so that the install derivation runs those and copies.
+- *Preprocessor runs as records* ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][PackageSkeleton.hs:55]]). Half done
+  on 2026-11-28 without the fork ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::47d39c3b07aa35baab6bc1b5d4287ed819f0c053][47d39c3]]): the compile derivations
+  take a copy of the configure derivation's =dist= without the modules'
+  sources that =ghc -M= finds there, so an edit of an =.hsc=, =.x=, =.y=
+  or =.chs= file compiles only its module and the modules whose imports
+  change. [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] checks it. Left: the skeleton
+  empties only =.hs=, =.lhs= and =.hsig= files, so the edit still runs
+  the unit's configure derivation, which runs every preprocessor of the
+  unit one after another. Records of the runs, like =GhcCall=, would
+  give each preprocessed module a derivation of its own. Two things in
+  Cabal stand in the way: c2hs runs depend on each other through the
+  =.chi= files of the modules they import (=ppC2hs='s =ppOrdering=,
+  [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), and hsc2hs writes =_hsc.c= files that Cabal finds
+  only after preprocessing (=ppHsc2hsExtras=, [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]), which
+  the extra-source commands need.
+- *Linking without a second configure*. Done on 2026-11-28 (fork
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8c9f9169550fe7e67da9fee0953d5bc2527d5a04][8c9f916]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0b89a60d3f78f4afd650f24ad252c450f6b8a341][0b89a60]]). The configure derivation has a
+  =configuration= output with Cabal's =setup-config=, which the compile
+  derivations don't take. The install derivation takes it and the
+  configured =dist=, and points the configuration at the installed
+  dependencies' package databases with the fork's
+  =replacePackageDatabases= ([[file:cabal/Cabal/src/Distribution/Simple/Configure.hs::2293][Configure.hs:2293]]), which checks that they
+  have the same units (=takeConfiguredUnit=,
+  [[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::311][InstallUnit.hs:311]]). Then it links, copies and registers, without
+  running =./configure= or a preprocessor again. Link and archive calls
+  written as records by the configure derivation wouldn't work: a
+  library's =ghc -shared= call and a dynamic executable's link get
+  runtime paths from the installed dependencies' library directories
+  (=getRPaths=), which the planned entries don't have.
 - *The toolchain from the backend* ([[#next-backend-toolchain][its own section]]). The plan's
   programs are those that cabal found on the host's =PATH=, and each
   unit's configure gets them as =--with-PROGRAM=PATH=.
@@ -2252,10 +2263,6 @@ Reruns pass.
 :CUSTOM_ID: ideas
 :END:
 
-- Shorter reruns: the install derivation runs Cabal's configure again,
-  against the installed dependencies, while the configure derivation
-  configured against their planned entries. Reusing that configuration
-  needs Cabal to accept moved package databases.
 - A module tree of symlinks: an object file is stored up to three times
   (compile output, module tree, install output).
 - Where the time goes at =-O0=: per-derivation times from Nix's JSON log,
@@ -2278,18 +2285,17 @@ Collected on 2026-11-28 from the plans in this file. These are
 expectations from reading the code; none of it is measured.
 
 Faster:
-- [[#next-fork-changes][Preprocessor runs as records]]: the biggest one for incremental work.
-  Today an edit to one =.hsc=, =.x=, =.y= or =.chs= file runs the unit's
-  configure derivation again, with every preprocessor of the unit, and
-  then every compile derivation of the unit; afterwards one preprocessor
-  derivation runs again, with its module and the modules whose
-  interfaces change. A fresh build runs the preprocessors in parallel,
-  one derivation per module, instead of one after another in the
+- [[#next-fork-changes][Preprocessor runs as records]]: since 47d39c3, an edit to one =.hsc=,
+  =.x=, =.y= or =.chs= file compiles only its module and the modules
+  whose interfaces change, but it still runs the unit's configure
+  derivation, with every preprocessor of the unit. Records would run one
+  preprocessor derivation, and a fresh build would run the
+  preprocessors in parallel instead of one after another in the
   configure derivation.
-- [[#next-fork-changes][Linking without a second configure]]: every unit's install derivation
-  stops running =Setup configure=, and a =build-type: Configure= unit
-  stops running its =./configure= script a second time, which often takes
-  tens of seconds. Fresh builds and every link.
+- [[#next-fork-changes][Linking without a second configure]]: done in 0b89a60. Every unit's
+  install derivation stopped running =Setup configure=, and a
+  =build-type: Configure= unit stopped running its =./configure= script
+  a second time. Not measured.
 - [[#next-registration-from-configure][Planned registrations from the configure derivation]]: units that
   depend on a library with pkg-config dependencies or =build-type:
   Configure= wait for its configure derivation instead of its install,
@@ -2300,7 +2306,9 @@ Faster:
   headers of the package's include directories today, so an edit to any
   header compiles every module of the unit again; exact lists compile
   only the modules that include it. Fewer inputs per derivation also mean
-  less sandbox setup, which [[#measurements-kernel-time][the kernel time measurement]] points at.
+  less sandbox setup, which [[#measurements-kernel-time][the kernel time measurement]] points at,
+  though the headers are one store path per unit, so a sandbox gets at
+  most one mount fewer.
 - [[#next-backend-toolchain][The toolchain by deriving path]]: a machine whose builds are all cached
   fetches neither GHC nor binutils, about 4 GB, which matters for CI and
   new machines.
