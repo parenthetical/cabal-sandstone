@@ -417,7 +417,10 @@ smaller; the rest are mostly about correctness.
   directories to configure scripts]]): =runConfigureScript= adds
   =--extra-include-dirs= and =--extra-lib-dirs= to the script's =CPPFLAGS=
   and =LDFLAGS=, so a unit gets its C libraries as configure flags only.
-  It helps every Cabal user and can go upstream.
+  It helps every Cabal user and can go upstream. Done in the fork on
+  2026-11-28 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::3548ad5f9ceab4327e1032400d39de6de16d9d27][3548ad5]]). The builders still put the library outputs on
+  the search paths, for the =.pc= files of a rule's packages and for
+  their programs.
 - *A structured backend protocol* ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::104][BuildBackend.hs:104-105]]). The
   units file and the output of =pkg-config-modules= and
   =unit-environment= are lines split at tabs or spaces, which a path with
@@ -2507,7 +2510,9 @@ preferred over a workaround (the user, 2026-11-28).
   [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::330][UnitPlan.hs:330]], and =writeConfiguredRegistration=). Clearing all of
   =library-dirs= first dropped the =extra-lib-dirs= that hsc2hs in a
   dependent links with, and postgresql-libpq failed with "cannot find
-  -lpq". The ideal is a Cabal function for that entry.
+  -lpq". Fixed in the fork with =plannedInstalledPackageInfo=
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::140b267e7da62b35778489da209bfb2da2a61401][140b267]]), which the tool uses for both kinds of entries
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::fc2af776e2423a2da192b7cf1f2dee06ce21023f][fc2af77]]).
 - *Cabal: a program's location is its identity.* A =ConfiguredProgram=
   names its program by path (=programLocation=,
   [[file:cabal/Cabal/src/Distribution/Simple/Program/Types.hs::134][Types.hs:134]]), and planning reads the =ProgramDb=. So the backend's
@@ -3108,10 +3113,11 @@ one value, a dist directory per backend, the output layout, the executor,
 then the protocol. The store and the program options need John; the
 graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are those of
 [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]].
-- *The toolchain as one value from the backend.* Planning gets the
-  compiler from the backend but still runs =ghc-pkg= on the host for the
-  global package database ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::871][ProjectPlanning.hs:871]]), and asks
-  for the pkg-config modules in a call of its own. One backend call would
+- *The toolchain as one value from the backend.* Half done on
+  2026-11-28: planning takes the global packages from the compiler
+  description instead of running =ghc-pkg= on the host
+  (=buildBackendGlobalPackages=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4b509872df6f97b9d583148964b39c6fc6925ea9][4b50987]]). It still asks for the
+  pkg-config modules in a call of its own. One backend call would
   give a record with the compiler, the platform, the programs, the global
   packages and the pkg-config modules; the host backend makes the same
   record as cabal does now. Planning is then =solveProjectPlan= and
@@ -3639,7 +3645,10 @@ from gnutls's header. The host's =path= lines aren't tested.
 :CUSTOM_ID: configure-script-flags
 :END:
 
-The fifth option, for later. Cabal's =runConfigureScript= would add
+Done in the fork on 2026-11-28 (3548ad5), as the fifth option below
+describes; the builders keep the library outputs on the search paths.
+
+The fifth option. Cabal's =runConfigureScript= would add
 =--extra-include-dirs= to the script's =CPPFLAGS= and =--extra-lib-dirs=
 to its =LDFLAGS=; a rule's programs would go in =--extra-prog-path=,
 which Cabal already puts on the script's =PATH=
