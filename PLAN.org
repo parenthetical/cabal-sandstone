@@ -180,12 +180,20 @@ Left:
 - The compile derivations ignore the call's =ghcOptExtraPath= and the
   program's =programOverrideEnv=, which =ghcInvocation= adds to =ghc='s
   environment, as before.
-- A module that turns on Template Haskell with a pragma, in an
-  executable built with profiling only: =withDynamicObjects= adds
-  =-dynamic-too= to the profiled call, which gives profiled dynamic
-  objects that a dynamic =ghc= can't load for splices. Cabal adds a call
-  in the compiler's own way only for extensions in the =.cabal= file
-  (=doingTH=, [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build.hs::124][Build.hs:124]]). Not tried.
+- A module that turns on Template Haskell with a pragma only, in an
+  executable built with profiling. Tried on 2026-11-28 with the
+  template-haskell fixture and =profiling: True=. Cabal makes the
+  profiled call only, since =doingTH= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build.hs::124][Build.hs:124]]) looks at the
+  =.cabal= file's extensions. Plain cabal fails: =ghc --make= looks for
+  =Doubling.dyn_o= to run a splice and doesn't find it. The tool fails
+  differently: =withDynamicObjects= adds =-dynamic-too= to the profiled
+  call, which writes profiled dynamic objects, and the dynamic =ghc=
+  can't load them ("undefined symbol: CCS_DONT_CARE"). With
+  =other-extensions: TemplateHaskell= in the =.cabal= file, Cabal makes a
+  dynamic call and then the profiled one, and plain cabal and the tool
+  both build the executable, which writes =consumer.prof=. To do better
+  than cabal, the tool could add a dynamic call before a profiled first
+  call, as Cabal does for =doingTH=, instead of =-dynamic-too=.
 
 ** Package database entries through Cabal's functions
 :PROPERTIES:
