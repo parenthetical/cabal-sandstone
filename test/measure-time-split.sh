@@ -4,7 +4,9 @@
 # process (measure-cpu-split.py), and for the backend the phases of a
 # sample of compile derivations (measure-compile-phases.py, skipped when
 # BENCHMARK_SAMPLES is 0) and the critical path of the derivations that it
-# built (measure-critical-path.py). A warm-up build
+# built (measure-critical-path.py) and the project derivation's progress
+# (measure-project-builder.py). Each line of a build's log starts with the
+# time it arrived. A warm-up build
 # first builds the dependencies; the measured build gets a ghc option of
 # its own, so only the local packages build.
 #
@@ -36,7 +38,15 @@ build() {
   esac
   (cd "$project" && CABAL_BUILD_BACKEND=$backend \
     "$cabal" build all --enable-tests --enable-benchmarks -j "${compiler_flags[@]}" \
-    --disable-optimisation --enable-executable-dynamic)
+    --disable-optimisation --enable-executable-dynamic) 2>&1 | timestamp_lines
+}
+
+# Each line with the time it arrived, in seconds since the epoch.
+timestamp_lines() {
+  local line
+  while IFS= read -r line; do
+    printf '%s %s\n' "$EPOCHREALTIME" "$line"
+  done
 }
 
 # A new ghc option for the units that cabal builds inplace.
@@ -78,6 +88,8 @@ case " ${BENCHMARK_TOOLS-sandstone cabal} " in
     read -r start end < "$prefix-window-sandstone.txt"
     python3 -I "$repository/test/measure-critical-path.py" "${start:0:-6}.${start: -6}" "${end:0:-6}.${end: -6}" \
       | tee "$prefix-critical-path.txt"
+    python3 -I "$repository/test/measure-project-builder.py" "$prefix-build-sandstone.log" \
+      | tee "$prefix-project-builder.txt"
     if [ "$samples" -gt 0 ]; then
       python3 -I "$repository/test/measure-compile-phases.py" "$prefix-build-sandstone.log" "$samples" \
         | tee "$prefix-phases.txt"
