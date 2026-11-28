@@ -81,10 +81,9 @@ first. The branch is pushed, and the flake's =hnix-store-source= names it
   store paths only, so an output missing from a derivation's input list
   went unnoticed until its builder ran. Two inputs that no text named
   got variables of their own: the project derivations' source
-  repositories and planned programs. Text from Cabal still gets its
-  store paths by a scan, =textWithStorePathsAsContext=
-  ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::160][Derivations.hs:160]]); since [[#next-ghc-call-record][Cabal's GHC call as a record]] only
-  configure arguments and planned package database entries.
+  repositories and planned programs. Text from Cabal got its store
+  paths by a scan, =textWithStorePathsAsContext=, until [[#next-ghc-call-record][Cabal's GHC call
+  as a record]] removed it.
 Two upstream bugs were fixed on the way ([[#upstream-bugs][upstream bugs]]). After the
 string context, the 33 tests and the NixOS module's evaluation passed,
 and the self-build passed on its third run, after two [[#signal-9-kills][signal 9 kills]].
@@ -127,8 +126,8 @@ instances ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4
 =readCommandsFile= ([[file:cabal/Cabal/src/Distribution/Simple/Setup.hs::252][Setup.hs:252]]) reads back ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::59f8d842669bc03148a3e6d6235c479dfd15844e][59f8d84]]).
 - The unit plan reads every call ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::389][UnitPlan.hs:389]]) and changes
   fields instead of strings ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::44][GhcArguments.hs:44]]): =dependencyCall= clears
-  the mode and the job count for =ghc -M=, =moduleCall= the inputs too,
-  and =withDynamicObjects= sets =ghcOptDynLinkMode=. =dropParallelFlags=,
+  the mode and the job count for =ghc -M=, and =moduleCall= the inputs
+  too. =dropParallelFlags=,
   the search for =-odir= and the parsing of =-X= and =-I= are gone.
   =-jsem= no longer reaches the compile derivations, and a package's own
   =+RTS= options do.
@@ -145,69 +144,79 @@ instances ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4
   and =-dynamic-too=. Profiling works: [[file:test/profiling.sh][test/profiling.sh]] builds the
   two-packages fixture with =profiling: True= and runs the executable
   with =+RTS -p= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::01acffa35744fb818fd5ab032fb31e93d02852f5][01acffa]]).
-- A call's arguments get their string context from the store paths in
-  the options' path fields (=callArguments=, [[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::126][GhcArguments.hs:126]]), not
-  from a scan of the text. =renderGhcOptions= renders text without
-  context, so the context goes with the call's first argument rather
-  than the one that names the path. Free-text fields, such as the
-  =-optc= flags from pkg-config, don't give context; their store paths
-  are in the closures of =flagInputs=, as before.
+- Each argument of a call has the context of the path it names: the
+  fork's =renderGhcOptionsWith= ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::830][GHC.hs:830]]) renders the options as
+  any type of string, with a function for the options' text and one for
+  their paths ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9769234d9a5e0d4692cf8ddd5808620cd7d149bc][9769234]]), and =callArguments=
+  ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::108][GhcArguments.hs:108]]) renders a path in the store with its store object
+  as context ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::87bd45217accb6e91e6ba4a1bbce21e8d935e8af][87bd452]]). Free-text fields, such as the =-optc=
+  flags from pkg-config, don't give context; their store paths are in
+  the closures of =flagInputs=, as before.
+- Nothing scans text for store paths any more ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::1dbe6f70fde97ba098f14f0fe8e8402ffdf374f9][1dbe6f7]]). The
+  configure arguments get their context from =ConfigFlags='s paths:
+  =separatePaths= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::589][Project.hs:589]]) takes each path out of the flags,
+  and =commandShowOptions= renders flags with that path alone, so the
+  argument that names it gets its context. The unit plan's builder gets
+  each argument's context in a variable of its own
+  (=contextLinesEnvironment=, [[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::189][Derivations.hs:189]]), with the outputs'
+  placeholders, which Nix replaces with their paths. Planned package
+  database entries come from Cabal's =libraryInstalledPackageInfo=, for
+  which the fork splits =generalInstalledPackageInfo= from the
+  =LocalBuildInfo= and exports =addExtraIncludeLibDirsFromConfigFlags=
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::a35cfb986fa19849040f835ff05fcee330d1716b][a35cfb9]]); [[#next-package-db-entries][package database entries through Cabal's
+  functions]] has the rest. =textWithStorePathsAsContext= is gone.
+- Splices in modules that turn on Template Haskell with a pragma only:
+  Cabal adds a call in the compiler's own way only when the component's
+  extensions turn it on (=doingTH=, [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build.hs::126][Build.hs:126]]). Without profiling,
+  =ghc --make= writes the dynamic objects that splices need by itself;
+  with profiling it doesn't, and plain cabal fails with "cannot find
+  object file ‘…/Doubling.dyn_o’", as [[#upstream-bugs][the upstream bugs]] record. The
+  fork also writes, to =--write-haskell-module-splice-commands=, the calls
+  for the component's ways with the compiler's own way added, as Cabal
+  makes them when =doingTH= holds ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d2b72ddbebf563fb94f16669a3d2cd1d948b7dcc][d2b72dd]]). The unit plan takes
+  those calls when a module has splices ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::5df510e844c672efcb30694b90413b2bad202a5f][5df510e]]), so the tool
+  builds what plain cabal doesn't. This replaces =withDynamicObjects=,
+  which added =-dynamic-too= to Cabal's first call, gave a profiled call
+  profiled dynamic objects that =ghc= can't load ("undefined symbol:
+  CCS_DONT_CARE"), and didn't check whether the compiler is dynamic.
+  [[file:test/template-haskell-profiling.sh][test/template-haskell-profiling.sh]] builds the template-haskell fixture
+  with profiling, with pragmas only and with the extension in the
+  =.cabal= file, and runs the executable with =+RTS -p=.
 
 The 34 tests and the NixOS module's evaluation passed after the change.
 [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] passed once its pkg-config
 resolver was built again, after [[#upstream-bugs][a Nix bug]] that a garbage collection
 had set off. The self-build passed on its third run, after two [[#signal-9-kills][signal 9
 kills]]. The flake builds the pushed commits ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0f0da2a9c0bc7e35a14176b3142592162ec7617b][0f0da2a]]).
+After the per-argument context, the typed paths and the splice calls,
+the 35 tests and the NixOS module's evaluation passed, the self-build
+passed on its fourth run after three signal 9 kills, and the flake builds
+the fork's new commits ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29c81271e88dd876efec30a561a66885f79f7ce3][29c8127]]).
 
 Left:
-- Context per argument. =renderGhcOptions= returns plain text, so
-  =callArguments= puts the context of every path of the options on the
-  call's first argument. The derivations get the right inputs, since Nix
-  takes the union of the arguments' contexts, but the context isn't on
-  the argument that names the path, so code that drops or reorders
-  rendered arguments can lose it. A renderer in Cabal over the type of
-  string, such as =renderGhcOptions= with a function from a path to the
-  string, would let the tool render each path as =ContextText=. That's an
-  upstream Cabal change.
-- =textWithStorePathsAsContext= still scans the configure arguments
-  ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::373][Project.hs:373]], and in the unit plan's builder [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::582][UnitPlan.hs:582]]) and the
-  planned package database entries ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::420][Project.hs:420]]). =ConfigFlags= has
-  =Binary= and =Structured= instances and typed paths too. The unit
-  plan's builder reads the arguments from a variable, without context,
-  so its derivation would also need their store paths in a variable of
-  their own. The entries go with [[#next-package-db-entries][package database entries through
-  Cabal's functions]].
 - The compile derivations ignore the call's =ghcOptExtraPath= and the
   program's =programOverrideEnv=, which =ghcInvocation= adds to =ghc='s
   environment, as before.
-- A module that turns on Template Haskell with a pragma only, in an
-  executable built with profiling. Tried on 2026-11-28 with the
-  template-haskell fixture and =profiling: True=. Cabal makes the
-  profiled call only, since =doingTH= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build.hs::124][Build.hs:124]]) looks at the
-  =.cabal= file's extensions. Plain cabal fails: =ghc --make= looks for
-  =Doubling.dyn_o= to run a splice and doesn't find it. The tool fails
-  differently: =withDynamicObjects= adds =-dynamic-too= to the profiled
-  call, which writes profiled dynamic objects, and the dynamic =ghc=
-  can't load them ("undefined symbol: CCS_DONT_CARE"). With
-  =other-extensions: TemplateHaskell= in the =.cabal= file, Cabal makes a
-  dynamic call and then the profiled one, and plain cabal and the tool
-  both build the executable, which writes =consumer.prof=. To do better
-  than cabal, the tool could add a dynamic call before a profiled first
-  call, as Cabal does for =doingTH=, instead of =-dynamic-too=.
+- =plannedLibraryComponent= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::702][Project.hs:702]]) builds the library's
+  =ComponentLocalBuildInfo= from the plan as Backpack's
+  =mkLinkedComponentsLocalBuildInfo= does from its ready components,
+  which cabal-install doesn't make for a plan. Units with signatures
+  are built whole, so their entries don't come from it.
 
 ** Package database entries through Cabal's functions
 :PROPERTIES:
 :CUSTOM_ID: next-package-db-entries
 :END:
 
-=plannedRegistrationEntry= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::650][Project.hs:650]]) writes a planned library's
-package database entry by hand. A field missing there was [[#problem-planned-headers][the include
-directories problem]], and Backpack's instantiations are still missing. Do:
-the fork exposes =generalInstalledPackageInfo= ([[file:cabal/Cabal/src/Distribution/Simple/Register.hs::480][Register.hs:480]]) for an
-elaborated unit, with a placeholder ABI hash, and the tool writes the
-entry with =showInstalledPackageInfo=. Likewise the package databases
-that the tool writes and recaches by hand ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]) use
-Cabal's =writeRegistrationFileDirectly= and =recache=.
+Half done on 2026-11-28 with [[#next-ghc-call-record][Cabal's GHC call as a record]]:
+=plannedRegistrationEntry= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::661][Project.hs:661]]) makes a planned library's
+package database entry with Cabal's =libraryInstalledPackageInfo= and
+=showInstalledPackageInfo=, with an empty ABI hash, instead of writing it
+by hand. Its fields are Cabal's, Backpack's instantiations, virtual
+modules and the library's visibility included. Left: the package
+databases that the tool writes and recaches by hand
+([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]) use Cabal's =writeRegistrationFileDirectly= and
+=recache=.
 
 ** What the backend doesn't implement yet
 :PROPERTIES:
@@ -2034,7 +2043,11 @@ Reruns pass.
   =compile-Distribution.Types.LibraryName= 13 seconds in, again with
   nothing else running. The kills in these self-builds come in their
   first minute or so, when Cabal-syntax's modules are most of what
-  builds. The third run passed.
+  builds. The third run passed. Later that day the self-build after the
+  suite lost =compile-Network.Socket.Posix.HostName= (network) 62 seconds
+  in, and its reruns lost =compile-Control.Concurrent.Counter.Lifted.IO=
+  26 seconds in and =compile-Distribution.Solver.Modular.Index= 36
+  seconds in, with nothing else running; the fourth run passed.
 
 ** Ideas
 :PROPERTIES:
@@ -2122,6 +2135,24 @@ The missing features of hnix-store that the tool works around are in
   output path that it takes from the trace. Not fixed: there is no Nix
   fork here.
 
+- *Cabal and GHC: a profiled component whose splices are turned on by
+  pragmas only doesn't build.* Cabal adds a call in the compiler's own
+  way, whose objects splices run, only when the =.cabal= file's
+  extensions turn on Template Haskell or QuasiQuotes (=doingTH=,
+  [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build.hs::126][Build.hs:126]]). For a static component that's enough, because =ghc
+  --make= writes the dynamic objects that splices need by itself; for a
+  profiled one it doesn't, and plain cabal fails with "cannot find object
+  file ‘…/Doubling.dyn_o’ while linking an interpreted expression". Found
+  on 2026-11-28 with the template-haskell fixture, =profiling: True= and
+  GHC 9.14.1; with =other-extensions: TemplateHaskell= it builds. It
+  should be fixed upstream too: =ghc --make= could compile the modules
+  that splices need in the compiler's own way for a profiled target as it
+  does for a static one, or Cabal could take from GHC which modules turn
+  on splices (GHC's downsweep has =isTemplateHaskellOrQQNonBoot=) instead
+  of the extensions alone. The tool builds such components with the
+  fork's splice calls ([[#next-ghc-call-record][Cabal's GHC call as a record]]); plain cabal with the
+  fork still fails.
+
 * Re-implemented upstream knowledge
 :PROPERTIES:
 :CUSTOM_ID: reimplemented-upstream
@@ -2171,9 +2202,9 @@ Which modules run code at compile time:
   extensions and looks for =-XTemplateHaskell= in the =ghc-options=.
   Cabal has =usesTemplateHaskellOrQQ= (=BuildInfo.hs=), over the
   component's =BuildInfo=, which the call doesn't have.
-- =withDynamicObjects= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::65][GhcArguments.hs:65]]) adds =-dynamic-too= for
-  splices without checking whether the compiler is dynamic. Cabal's
-  =isDynamic= and =finalModBuildWays= decide that.
+- Done: =withDynamicObjects= added =-dynamic-too= for splices without
+  checking whether the compiler is dynamic. The calls for splices are
+  Cabal's now, from =finalModBuildWays='s rule.
 
 Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
 - Done: =isTarget= found the module names and the main module's file
@@ -2222,12 +2253,10 @@ GHC's file names:
   interface's flag hash stays the same.
 
 Cabal's package layout, registration and build steps:
-- =plannedRegistrationEntry= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::570][Project.hs:570]]) writes package database entries
-  by hand, without =include-dirs= ([[#problem-planned-headers][Include directories of dependencies]]),
-  virtual modules or instantiations. Cabal has
-  =generalInstalledPackageInfo= ([[file:cabal/Cabal/src/Distribution/Simple/Register.hs::480][Register.hs:480]]) and
-  =showInstalledPackageInfo=; the fork could offer it for an elaborated
-  unit, with a placeholder ABI hash.
+- Done: =plannedRegistrationEntry= wrote package database entries by
+  hand. It uses Cabal's =libraryInstalledPackageInfo= now, with a
+  =ComponentLocalBuildInfo= that =plannedLibraryComponent= builds from
+  the plan.
 - Package databases are written and recached by hand
   ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]). Cabal has =writeRegistrationFileDirectly= and
   =recache=, which the fork's =BuildBackend.hs= uses already.
@@ -2292,11 +2321,10 @@ ATerm writing, deriving paths, store path names, store path splitting,
 the connection, garbage collector roots, =NIX_REMOTE= and the scan of
 derivations' text for their inputs are gone since the [[#next-hnix-store][hnix-store fixes]].
 Left:
-- =textWithStorePathsAsContext= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::160][Derivations.hs:160]]) scans text from
-  Cabal for the store paths it names: configure arguments and planned
-  package database entries, which Cabal hands over as strings. =ghc='s
-  calls get their context from their records' paths since [[#next-ghc-call-record][Cabal's GHC
-  call as a record]].
+- Done: =textWithStorePathsAsContext= scanned text from Cabal for the
+  store paths it named. Since [[#next-ghc-call-record][Cabal's GHC call as a record]], GHC calls,
+  configure arguments and planned package database entries get their
+  context from typed paths.
 
 Nix's derivation features:
 - Lists and records go into environment variables as lines and tabs
