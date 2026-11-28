@@ -80,7 +80,7 @@ import System.Nix.StringContext
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..), bad, intercalateContext, out, outputsFromList)
+import Sandstone.WriteDerivation (StoreOperations (..), bad, bashBuilderScript, out, outputsFromList)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
@@ -501,7 +501,7 @@ projectBuilder = do
       , contextDerivationBuilder = renderStorePath (bash tools) <> "/bin/bash"
       , contextDerivationArgs = V.fromList
           [ "-c"
-          , intercalateContext ";" $
+          , bashBuilderScript $
               ["set -eu", "mkdir -p $out"]
                 <> [ "ln -s " <> rendered installed <> textWithoutContext (" $out/" <> shellQuote (unitText unitId))
                    | (unitId, installed) <- installedUnits

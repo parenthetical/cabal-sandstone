@@ -36,7 +36,7 @@ import System.Nix.StorePath (StorePath, storePathToText)
 import System.Nix.StorePath.ContentAddressed (makeFixedOutputPath)
 
 import Sandstone.RemoteStore (storeDir)
-import Sandstone.WriteDerivation (bad, out)
+import Sandstone.WriteDerivation (bad, bashBuilderScript, out)
 import CabalSandstone.Tools
 
 
@@ -103,7 +103,7 @@ repositoryDerivation tools gitTools repository = do
     , contextDerivationBuilder = store (bash tools) <> "/bin/bash"
     , contextDerivationArgs = V.fromList
         [ "-c"
-        , textWithoutContext $ T.intercalate ";"
+        , bashBuilderScript $ map textWithoutContext
             [ "set -eu"
             , "git init --quiet \"$NIX_BUILD_TOP/repository\""
             , "cd \"$NIX_BUILD_TOP/repository\""

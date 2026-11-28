@@ -42,7 +42,7 @@ import System.Process (readProcess)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..), bad, intercalateContext, out, outputsFromList)
+import Sandstone.WriteDerivation (StoreOperations (..), bad, bashBuilderScript, intercalateContext, out, outputsFromList)
 
 import CabalSandstone.Derivations
 import CabalSandstone.Tools
@@ -156,7 +156,10 @@ pkgConfigModuleBuilder = do
       , contextDerivationBuilder = renderStorePath (bash tools) <> "/bin/bash"
       , contextDerivationArgs = V.fromList
           [ "-c"
-          , "set -eu; { for directory in $directories; do echo \"$directory\"; done; for list in $requiredDirectoryLists; do cat \"$list\"; done; } | sort -u > \"$out\""
+          , bashBuilderScript
+              [ "set -eu"
+              , "{ for directory in $directories; do echo \"$directory\"; done; for list in $requiredDirectoryLists; do cat \"$list\"; done; } | sort -u > \"$out\""
+              ]
           ]
       , contextDerivationEnv = Map.fromList
           [ ("out", textWithoutContext (renderPlaceholder (createPlaceholder out)))

@@ -5,9 +5,8 @@
 #
 # Usage: test/run-tests.sh [-j JOBS] [TEST...]
 # TEST is a name such as two-packages. Without one, it runs every test
-# but the measurements. JOBS is 4 unless given: more builds at once make
-# the signal 9 kills that PLAN.org describes more likely. The logs go to
-# TEST_LOGS, or to a new directory that it prints.
+# but the measurements. JOBS is 4 unless given. The logs go to TEST_LOGS,
+# or to a new directory that it prints.
 set -euo pipefail
 
 repository=$(cd "$(dirname "$0")/.." && pwd)
