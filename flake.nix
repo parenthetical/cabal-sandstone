@@ -18,10 +18,10 @@
       url = "git+ssh://git@code.obsidian.systems/src/haskell.nix.git?ref=cabal-sandstone&shallow=1";
       flake = false;
     };
-    # hnix-store's overlay reads test data from its submodule, the Nix
-    # repository.
+    # Our hnix-store fork. Its overlay reads test data from its submodule,
+    # the Nix repository.
     hnix-store-source = {
-      url = "git+https://github.com/haskell-nix/hnix-store?ref=master&submodules=1&shallow=1";
+      url = "git+https://github.com/parenthetical/hnix-store?ref=cabal-sandstone-to-upstream&submodules=1&shallow=1";
       flake = false;
     };
   };

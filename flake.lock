@@ -39,21 +39,21 @@
     "hnix-store-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795562855,
-        "narHash": "sha256-p52B8p7Iu5u9PHfqCtF1RjdROX9HheUTjKy+DAiLh28=",
-        "ref": "master",
-        "rev": "bf2be1ffa025743e7948f69946a2448ddad32595",
+        "lastModified": 1795823665,
+        "narHash": "sha256-ztNR+JshI6oDiU+FIs4Zm58rGHm2Fo/Tc5JheTD9aHQ=",
+        "ref": "cabal-sandstone-to-upstream",
+        "rev": "028376e4d77adcb5b410f51cc5a7ff9ed7716815",
         "shallow": true,
         "submodules": true,
         "type": "git",
-        "url": "https://github.com/haskell-nix/hnix-store"
+        "url": "https://github.com/parenthetical/hnix-store"
       },
       "original": {
-        "ref": "master",
+        "ref": "cabal-sandstone-to-upstream",
         "shallow": true,
         "submodules": true,
         "type": "git",
-        "url": "https://github.com/haskell-nix/hnix-store"
+        "url": "https://github.com/parenthetical/hnix-store"
       }
     },
     "root": {
