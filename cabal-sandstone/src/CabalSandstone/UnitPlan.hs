@@ -459,6 +459,19 @@ unitPlanBuilder = do
         | interface <- Set.toList (Map.findWithDefault Set.empty module' dependencyInterfaces)
         ]
 
+  -- Each compile derivation gets its own module's source, so the dist
+  -- that they share leaves out the sources that Cabal's preprocessors
+  -- write there. Otherwise an edit of one .hsc file compiles the whole
+  -- unit again.
+  let sharedBuildDirectory = buildTop </> "shared-dist"
+      generatedSources =
+        [ generated
+        | module' <- map moduleOf (vertices graph)
+        , Just generated <- [List.stripPrefix "dist/" (normalise (sourcePathOf module'))]
+        ]
+  callProcess "cp" ["-rT", "--no-preserve=mode", configuredDirectory </> "dist", sharedBuildDirectory]
+  forM_ generatedSources $ \generated -> removePathForcibly (sharedBuildDirectory </> generated)
+
   let unitHasSplices = any callEnablesSplices (take 1 recordedCalls)
   modulesWithSplices <- fmap (Set.fromList . concat) $ for (map moduleOf (vertices graph)) $ \module' -> do
     moduleSource <- T.decodeUtf8Lenient <$> BS.readFile (work </> sourcePathOf module')
@@ -492,6 +505,7 @@ unitPlanBuilder = do
     -- The C stub of a foreign import capi includes a header, which ghc -M
     -- doesn't report.
     headerEntries <- packageFilesEntry "headers" headers
+    sharedBuildDirectoryObject <- insert sharedBuildDirectory (installName <> "-dist")
     -- A splice can read any file of the package. Other modules don't get
     -- these, so editing a package's other files doesn't compile them.
     spliceInputEntries <- packageFilesEntry "splice-inputs" spliceInputFiles
@@ -546,7 +560,7 @@ unitPlanBuilder = do
           , workingDirectoryEntries =
               -- Cabal's flags name files of the configured build
               -- directory, so every compile derivation gets it.
-              [WorkingDirectoryEntry "dist" (opaque configured) "dist"]
+              [WorkingDirectoryEntry "dist" (opaque sharedBuildDirectoryObject) ""]
                 <> headerEntries
           , allowSubstitutes = False
           }
@@ -561,7 +575,7 @@ unitPlanBuilder = do
     let sourceOptions = options
           { workingDirectoryEntries =
               [ WorkingDirectoryEntry "." (opaque skeleton) skeletonSubpath
-              , WorkingDirectoryEntry "dist" (opaque configured) "dist"
+              , WorkingDirectoryEntry "dist" (opaque sharedBuildDirectoryObject) ""
               ]
                 <> map installedPackageDb dependencies
           }
