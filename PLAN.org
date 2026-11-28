@@ -2298,6 +2298,18 @@ Faster:
 - A cost added on 2026-11-28: every cabal command runs the backend's
   =compiler-description=, a process and a =nix build= of an output that
   exists. Not measured; [[#backend-follow-ups][the toolchain as one value]] could cache it.
+- Measured in [[#measurements-rebuild-after-edit][a rebuild after an edit]], where the backend adds 14 s to
+  GHC's 25 s:
+  - One read of the install derivation's package databases instead of a
+    =ghc-pkg dump= per database: one =ghc-pkg dump= with every
+    =--package-db=, or reading the =.conf= files in the fork's
+    =replacePackageDatabases=. Saves about 2 s per install.
+  - The daemon's 1.0 s and 1.9 s at full CPU after each dynamic
+    derivation: find out with root what it does, and whether Nix resolves
+    derivations whose inputs didn't change. Up to 3 s per rebuild.
+  - Writing the derivations: 1.5 s for the project's 89 units and 1.6 s
+    for a unit's 40 compile derivations, about 17 and 40 ms each, though
+    only the edited unit's can change.
 The other [[#backend-follow-ups][follow-up refactorings]] are about correctness. Store values
 out of the plan would let backends and machines share the plan's cache,
 which saves seconds of planning, and the graph may be the biggest gain in
@@ -3076,6 +3088,64 @@ derivation is written. What it gives up: the daemon checks that a
 declared reference exists, but not that the builder may see it, which the
 restricted store doesn't check. Files keep the scanning add, since their
 references aren't known up front.
+
+** A rebuild after an edit
+:PROPERTIES:
+:CUSTOM_ID: measurements-rebuild-after-edit
+:END:
+
+2026-11-28, reflex 0.10.0.0, a library of 40 modules with 87 dependencies,
+built with the backend in the user's profile and the package's own
+=-O2 -fspecialise-aggressively -fexpose-overloaded-unfoldings=. The edit
+adds an exported binding to =Reflex.Spider.Internal= (3038 lines), so its
+interface changes, the four modules that import it compile again and the
+unit links again. One run, 39.1 s, with a desktop session next to it. The
+tools: [[file:test/nix-timestamped-json-log.sh][nix-timestamped-json-log.sh]] logs the backend's =nix= calls with
+=--log-format internal-json= and a timestamp per line, which
+[[file:test/measure-nix-events.py][measure-nix-events.py]] turns into a timeline; [[file:test/measure-cpu-windows.py][measure-cpu-windows.py]]
+samples every process's CPU time, the daemon's workers included; and
+[[file:test/trace-builder-outside-sandbox.py][trace-builder-outside-sandbox.py]] runs a resolved derivation's builder
+under strace.
+
+| Time (s)    | What runs                                                                    |
+|-------------+------------------------------------------------------------------------------|
+| 0–0.36      | cabal's planning and the =compiler-description= build                        |
+| 0.36–1.07   | the daemon resolves the project and starts =project.drv.drv='s sandbox       |
+| 1.07–2.54   | =project.drv.drv= writes the derivations of the 89 units                     |
+| 2.54–3.56   | the daemon worker at full CPU, then about 820 "resolved derivation" events   |
+| 3.56–4.60   | the unit plan's sandbox start and =ghc -M=                                   |
+| 4.60–6.19   | the unit plan writes 40 compile derivations, about 40 ms of its CPU each     |
+| 6.22–8.14   | the daemon worker at full CPU, then about 800 "resolved derivation" events   |
+| 8.14–33.35  | the compile of =Reflex.Spider.Internal=                                      |
+| 33.35–35.63 | the four modules that import it, about 0.7 s each                            |
+| 35.82–38.77 | the install derivation: 2.05 s of =ghc-pkg dump=, then link and register     |
+| 38.8–39.1   | =project.drv= and cabal's =ghc-pkg update=                                   |
+
+GHC takes 23.5 s of the 25.2 s compile when its script runs outside the
+sandbox, so the module costs that much with plain cabal too. The other
+14 s are the backend's, and most of them don't depend on what changed:
+- The daemon spends 1.0 s and 1.9 s at full CPU after each of the two
+  dynamic derivations ends, before the next build starts. Each time ends
+  with a "resolved derivation" event for nearly every derivation of the
+  project, so it looks like the daemon resolves the whole closure of the
+  new =.drv=, not only what changed. Not proven: the worker runs as root,
+  and strace or =perf= on it needs root.
+- The two dynamic derivations write every derivation again: 1.5 s for the
+  89 units and 1.6 s for the module compiles. Only the edited unit's
+  derivations can be new.
+- The install derivation runs =ghc-pkg dump= 88 times, once for each
+  dependency's package database and the global one, one after the other,
+  before "Preprocessing". =takeConfiguredUnit=
+  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::311][InstallUnit.hs:311]]) calls the fork's =replacePackageDatabases=
+  ([[file:cabal/Cabal/src/Distribution/Simple/Configure.hs::2293][Configure.hs:2293]]), and Cabal's =getInstalledPackages= reads each
+  database with a =ghc-pkg= process of its own. Under strace outside the
+  sandbox, the 90 =ghc-pkg= processes took 3.1 s of the builder's 5.3 s.
+- The compile derivation's first output comes 1 s after it starts: that
+  is GHC type-checking, not overhead.
+
+The same edit as a comment, which keeps the interface, compiles only
+=Reflex.Spider.Internal=: 32.5 s, of which the steps before the compile
+take 8.1 s as above.
 
 * Things to know
 :PROPERTIES:
