@@ -2,7 +2,9 @@
 # Measures a clean -O0 build of the Cabal repository's local packages with
 # cabal-sandstone and with plain cabal: the build's time, its CPU time by
 # process (measure-cpu-split.py), and for the backend the phases of a
-# sample of compile derivations (measure-compile-phases.py). A warm-up build
+# sample of compile derivations (measure-compile-phases.py, skipped when
+# BENCHMARK_SAMPLES is 0) and the critical path of the derivations that it
+# built (measure-critical-path.py). A warm-up build
 # first builds the dependencies; the measured build gets a ghc option of
 # its own, so only the local packages build.
 #
@@ -62,6 +64,7 @@ for tool_name in ${BENCHMARK_TOOLS-sandstone cabal}; do
     exit 1
   fi
   end=${EPOCHREALTIME/./}
+  echo "$start $end" > "$prefix-window-$tool_name.txt"
   touch "$stop_file"
   wait "$sampler"
   rm -f "$stop_file"
@@ -72,8 +75,13 @@ done
 
 case " ${BENCHMARK_TOOLS-sandstone cabal} " in
   *" sandstone "*)
-    python3 -I "$repository/test/measure-compile-phases.py" "$prefix-build-sandstone.log" "$samples" \
-      | tee "$prefix-phases.txt"
+    read -r start end < "$prefix-window-sandstone.txt"
+    python3 -I "$repository/test/measure-critical-path.py" "${start:0:-6}.${start: -6}" "${end:0:-6}.${end: -6}" \
+      | tee "$prefix-critical-path.txt"
+    if [ "$samples" -gt 0 ]; then
+      python3 -I "$repository/test/measure-compile-phases.py" "$prefix-build-sandstone.log" "$samples" \
+        | tee "$prefix-phases.txt"
+    fi
     ;;
 esac
 git -C "$project" checkout --quiet -- cabal.project.local 2>/dev/null || printf '%s\n' "$index_state" > "$project/cabal.project.local"
