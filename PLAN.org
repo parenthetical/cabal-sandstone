@@ -203,6 +203,83 @@ Left:
   which cabal-install doesn't make for a plan. Units with signatures
   are built whole, so their entries don't come from it.
 
+** The toolchain from the backend
+:PROPERTIES:
+:CUSTOM_ID: next-backend-toolchain
+:END:
+
+The user's pick on 2026-11-28, as the first piece of [[#every-build-through-backend][every build
+through a backend]]: the backend chooses every program, GHC included, and
+Nix realises a program only when a derivation that runs it has to build.
+
+Where cabal finds each program today, read on 2026-11-28: while
+planning, the fork runs =configureAllKnownPrograms=
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::942][ProjectPlanning.hs:942]]) over Cabal's built-in programs
+([[file:cabal/Cabal/src/Distribution/Simple/Program/Builtin.hs::68][Builtin.hs:68-94]]) on the host's =PATH= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::590][ProjectPlanning.hs:590-592]]). Each
+program it finds goes into =elabProgramPaths= and into every unit's
+configure as =--with-PROGRAM=PATH= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::2513][ProjectPlanning.hs:2513-2518]]).
+- =ghc= comes from =-w= or =PATH=, and =ghc-pkg=, =hsc2hs=, =haddock=, =hpc=
+  and =runghc= from next to it.
+- =gcc= and =ar= come from GHC's settings, as store paths.
+- =ld= and =strip= come from =PATH=: GHC 9.14's settings don't name them
+  ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Internal.hs::187][Internal.hs:187-191]]).
+- =alex=, =happy=, =c2hs=, =cpphs=, =pkg-config=, =tar= and the rest come
+  from =PATH= when they're on it.
+So in a dev shell the plan names the shell's =ld=, =strip= and
+=pkg-config=, and its =--with-pkg-config= takes the place of the map's
+pkgconf in the derivations. The user's =PATH= has no =strip=, so the
+install derivations don't strip, where plain cabal strips executables
+and libraries by default.
+
+Nix is lazy only for inputs named by deriving path (=ghc.drv^out=): a
+path in a derivation's =inputSrcs= has to be valid when the derivation
+is added, and it's in the =.drv='s closure, so substituting the =.drv=
+fetches it. Where the tool isn't lazy:
+- cabal runs =ghc= and =ghc-pkg= on the host to plan
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::536][ProjectPlanning.hs:536]], [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::851][ProjectPlanning.hs:851-857]]), and every program
+  that =configureAllKnownPrograms= finds.
+- The backend names GHC by the path that cabal planned with
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::179][BuildUnits.hs:179-183]]), the project builder reads it as a store path
+  ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::169][Project.hs:169]]), and every compile derivation has it in =inputSrcs=
+  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::529][UnitPlan.hs:529]]).
+- The plan's other programs become inputs by output path
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::197][BuildUnits.hs:197-202]]).
+- cabal runs =ghc-pkg recache= when it registers units
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::283][BuildBackend.hs:283-285]]), and =ghc= for =cabal repl= and for
+  configuring tests and benchmarks on the host.
+
+Steps:
+- The compiler from the backend. With a backend, cabal runs =PROGRAM
+  compiler-description LINK= and reads the compiler description that it
+  prints, the one that the =cabal sandstone= command plans from already
+  ([[file:cabal-sandstone/src/CabalSandstone/CompilerDescription.hs::57][CompilerDescription.hs:57-76]]), instead of finding and running =ghc= on
+  the host. It stops on the options that choose a program: =-w= and
+  =with-compiler=, =with-hc-pkg=, =--with-PROGRAM= and =program-locations=.
+  Later the backend could get their values and interpret them, for
+  example =-w= as an installable. =extra-prog-path= doesn't stop it: cabal
+  also finds the programs that it runs on the host itself with it, such
+  as =curl= for downloads ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::280][ProjectOrchestration.hs:280-284]]), and with a
+  backend it doesn't reach the toolchain or the units. The tests stop
+  passing =-w=.
+- A program map from program name to nixpkgs package, hard-coded in
+  [[file:default.nix][default.nix]] for now, like the pkg-config and library maps. First
+  =ld= and =strip= from =binutils=, the binutils-wrapper that GHC's
+  settings name for =ar=, which is in GHC's closure already. The compiler
+  description gets them, so the plan names them, and the install
+  derivations strip as plain cabal does. The other built-in programs
+  stay out of the plan: units get =pkg-config= from the map and build
+  tools from =build-tool-depends=.
+- The toolchain by deriving path all the way down: the project
+  derivation, the unit plans, and the compile and install derivations. A
+  plan path under GHC's output becomes GHC's deriving path with the
+  subpath, and any other store path fails.
+- Host-side runs realise what they run through the backend, and cabal
+  takes the global package database from the compiler description
+  instead of running =ghc-pkg=.
+Open: the compiler description names GHC's paths, so realising it
+realises GHC. Planning without GHC on the host needs a description that
+names GHC by deriving path.
+
 ** Package database entries through Cabal's functions
 :PROPERTIES:
 :CUSTOM_ID: next-package-db-entries
@@ -228,16 +305,7 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
   above give a planned entry its instantiations.
 - Plugins and =ANN= ([[#problem-annotations][code that GHC runs at compile time]]), from GHC's answer
   ([[#next-ghc-objects-needed][below]]) rather than more scanning.
-- Programs only from our toolchain. The plan's programs are those that
-  cabal found on the host (=elabProgramPaths=), and a unit's configure
-  gets them as =--with-PROGRAM=PATH=, so a path outside the store such as
-  =/run/current-system/sw/bin/ld= reaches a sandbox that doesn't have it.
-  Cabal's =ProgramSearchPath= is a list of directories and of the default
-  entry, the host's =PATH= ([[file:cabal/Cabal/src/Distribution/Simple/Program/Types.hs::98][Types.hs:98]]). With a backend, the fork could
-  search a directory of tools that the backend provides from its nixpkgs
-  only, without the default entry: every program is then a store path,
-  and a missing one fails when cabal plans, not in a sandbox. Find out
-  first where cabal finds each program of =elabProgramPaths=.
+- The toolchain from the backend: [[#next-backend-toolchain][its own section]].
 - Registration after the link: the backend links a unit into the store
   before cabal registers it ([[#known-gaps][the known gaps]]). Use cabal's =newStoreEntry=
   ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::169][Store.hs:169]]), which registers before it renames the directory into
@@ -275,14 +343,9 @@ smaller; the rest are mostly about correctness.
   configure derivation's =LocalBuildInfo= with other package databases
   (the shorter reruns in [[#ideas][the ideas]]), or write the link and archive calls
   as records too, so that the install derivation runs those and copies.
-- *Programs from the backend only* ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][BuildUnits.hs:194-202]]). The plan's
+- *The toolchain from the backend* ([[#next-backend-toolchain][its own section]]). The plan's
   programs are those that cabal found on the host's =PATH=, and each
-  unit's configure gets them as =--with-PROGRAM=PATH=. A path outside the
-  store reaches a sandbox that doesn't have it, and the derivations
-  depend on the machine's =PATH=, so machines don't share them. With a
-  backend, the fork could search only directories that the backend
-  lists, as it asks the backend for its pkg-config modules. Also in
-  [[#next-backend-features][what the backend doesn't implement yet]].
+  unit's configure gets them as =--with-PROGRAM=PATH=.
 - *=Setup.hs='s compile as a =GhcCall=* ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::231][InstallUnit.hs:231-233]],
   [[file:cabal-sandstone/src/CabalSandstone/Project.hs::539][Project.hs:539-542]]). For a custom =Setup.hs=, the install builder runs
   =ghc --make= with flags of its own, and a =Setup.hs= without
@@ -2752,6 +2815,37 @@ type for Cabal's own rules (John: user rules keep paths in the build
 directory, a type parameter for the rest), a =StaticKey= resolves only in
 the binary that defines it, and which of cabal-install's phases become
 rules.
+
+** Every build through a backend
+:PROPERTIES:
+:CUSTOM_ID: every-build-through-backend
+:END:
+
+The user's direction (2026-11-28): the fork has no build without a
+backend. cabal-install's build phase (=rebuildTargets=,
+[[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs][ProjectBuilding.hs]]) becomes the host backend. It runs each unit's Setup
+steps (configure, build, haddock, copy, register) on the host in
+dependency order, as many at once as =-j= allows, with the programs that
+it finds on the host's =PATH= and the C libraries that pkg-config finds
+there. It installs units from outside the project into cabal's store,
+builds the project's own units in place under =dist-newstyle=, and skips
+units whose inputs didn't change by their file monitors. Every backend
+provides three things:
+- The toolchain: the compiler description, the programs, the pkg-config
+  modules and the C libraries. The host backend finds them as cabal does
+  today.
+- Building the plan's units.
+- The environment for what cabal runs on the host: =repl=, tests and
+  registration.
+The options that choose a program (=-w=, =with-hc-pkg=, =--with-PROGRAM=,
+=program-locations=, =extra-prog-path=) become options that cabal passes
+to the backend. The host backend uses them as now; ours stops on those
+that name a program for now, and could interpret them later, for example
+=-w= as an installable. The fork's checks for a backend (the pkg-config
+database in planning, the store directory, registration, =list-bin=)
+become calls to the active backend. With [[#build-graph-feedback][Cabal issues a build graph]], this
+is the refactor that a pluggable backend needs. [[#next-backend-toolchain][The toolchain from the
+backend]] is its first piece.
 
 ** System dependencies as a map
 :PROPERTIES:
