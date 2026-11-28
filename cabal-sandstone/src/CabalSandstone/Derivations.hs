@@ -13,8 +13,11 @@ module CabalSandstone.Derivations
   , builtOutput
   , modulesOutput
   , rendered
+  , textWithStorePathsAsContext
+  , appendPathContext
   , parseDerivingPath
   , renderDerivingPath
+  , derivingPathText
   , argumentLines
   , fromArgumentLines
   ) where
@@ -23,9 +26,11 @@ import Data.Char (toUpper)
 import Data.Dependent.Sum (DSum (..))
 import Data.Map (Map)
 import Data.Map qualified as Map
+import Data.Set qualified as Set
 import Data.Some (Some (..))
 import Data.Text (Text)
 import Data.Text qualified as T
+import Data.Text.Encoding qualified as T
 import Data.Traversable (for)
 import Data.Vector qualified as V
 import System.Environment (lookupEnv)
@@ -36,9 +41,10 @@ import System.Nix.Hash
 import System.Nix.OutputName
 import System.Nix.Placeholder
 import System.Nix.StorePath
+import System.Nix.StringContext
 
 import Sandstone.RemoteStore (storeDir)
-import Sandstone.WriteDerivation (bad, out, outputsFromList)
+import Sandstone.WriteDerivation (bad, intercalateContext, out, outputsFromList)
 
 import CabalSandstone.Tools
 
@@ -143,10 +149,28 @@ opaque = SingleDerivedPath_Opaque
 built :: SingleDerivedPath -> SingleDerivedPath
 built derivation = SingleDerivedPath_Built derivation out
 
--- | The text that Nix replaces with the store path when it builds a
--- derivation that has the path as an input.
-rendered :: SingleDerivedPath -> Text
-rendered = pathOrPlaceholderFromSingleDerivedPath storeDir
+-- | The path, or the placeholder that Nix replaces with an output's
+-- path, with the path as context.
+rendered :: SingleDerivedPath -> ContextText
+rendered = derivedPathText storeDir
+
+-- | Text from Cabal, such as @ghc@'s flags, with the store paths it
+-- names as context. Not needed once Cabal hands over its calls as
+-- records.
+textWithStorePathsAsContext :: Text -> ContextText
+textWithStorePathsAsContext text =
+  ContextText text $ Set.fromList
+    [ StringContextElem_Path (SingleDerivedPath_Opaque path)
+    | afterStoreDirectory <- drop 1 (T.splitOn storePrefix text)
+    , Right path <- [parsePathFromText storeDir (storePrefix <> T.takeWhile validStorePathNameChar afterStoreDirectory)]
+    ]
+  where
+    storePrefix = T.decodeUtf8 (unStoreDir storeDir) <> "/"
+
+-- | Like Nix's @appendContext@, for text from Cabal that names an
+-- output's placeholder, which 'textWithStorePathsAsContext' doesn't find.
+appendPathContext :: [SingleDerivedPath] -> ContextText -> ContextText
+appendPathContext paths text = text <> ContextText "" (foldMap (textContext . rendered) paths)
 
 -- | A deriving path as the Nix command line writes it, with @^@
 -- between a derivation and its output.
@@ -158,10 +182,21 @@ parseDerivingPath text =
 renderDerivingPath :: SingleDerivedPath -> Text
 renderDerivingPath = singleDerivedPathToText storeDir
 
+-- | A deriving path as text, with its derivation's file as context, as
+-- Nix's @unsafeDiscardOutputDependency@ gives it: a builder that writes
+-- derivations with the path needs the file, not the outputs.
+derivingPathText :: SingleDerivedPath -> ContextText
+derivingPathText path =
+  ContextText (renderDerivingPath path) (Set.singleton (StringContextElem_Path (SingleDerivedPath_Opaque (derivationFile path))))
+  where
+    derivationFile = \case
+      SingleDerivedPath_Opaque storePath -> storePath
+      SingleDerivedPath_Built drvPath _ -> derivationFile drvPath
+
 -- | A list of command line arguments or paths as the value of one
 -- environment variable.
-argumentLines :: [Text] -> Text
-argumentLines = T.intercalate "\n"
+argumentLines :: [ContextText] -> ContextText
+argumentLines = intercalateContext "\n"
 
 fromArgumentLines :: Text -> [Text]
 fromArgumentLines = filter (not . T.null) . T.lines
@@ -182,7 +217,7 @@ builtOutput outputName derivation = SingleDerivedPath_Built derivation outputNam
 
 -- | Caches don't have the outputs of cabal-sandstone's derivations, and
 -- Nix would ask every substituter about every content-addressed one.
-disallowSubstitutes :: (Text, Text)
+disallowSubstitutes :: (Text, ContextText)
 disallowSubstitutes = ("allowSubstitutes", "")
 
 builderDerivation
@@ -193,38 +228,30 @@ builderDerivation
   -- @.drv@.
   -> OutputKind
   -> BuilderKind
-  -> [SingleDerivedPath]
-  -- ^ The inputs, next to the builders and the tools.
-  -> [(Text, Text)]
-  -> Derivation
-builderDerivation builders tools derivationName outputKind kind inputPaths environment = Derivation
-  { name = bad derivationName
-  , outputs = case outputKind of
+  -> [(Text, ContextText)]
+  -- ^ The environment, next to the builders and the tools. Its context
+  -- gives the derivation its inputs.
+  -> ContextDerivation DerivationOutputs
+builderDerivation builders tools derivationName outputKind kind environment = ContextDerivation
+  { contextDerivationName = bad derivationName
+  , contextDerivationOutputs = case outputKind of
       ValueOutput -> outputsFromList [out]
       DerivationOutput valueOutputs -> DerivationType_ContentAddressing :=> Map.fromList
         ( (out, contentAddressed ContentAddressMethod_Text)
             : [(valueOutput, contentAddressed ContentAddressMethod_NixArchive) | valueOutput <- valueOutputs]
         )
-  , inputs = foldMap derivationInputsFromSingleDerivedPath $
-      [opaque (builderStorePath builders builderKind) | builderKind <- kind : writtenBuilderKinds kind]
-      <>
-      [ opaque (bash tools)
-      , opaque (coreutils tools)
-      , opaque (lndir tools)
-      , opaque (configureScriptTools tools)
-      ] <> inputPaths
-  , platform = "x86_64-linux"
-  , builder = renderStorePath (builderStorePath builders kind) <> "/bin/cabal-sandstone-" <> builderKindName kind
-  , args = V.empty
-  , env = Map.fromList $
-      [ ("name", derivationName)
+  , contextDerivationPlatform = "x86_64-linux"
+  , contextDerivationBuilder = renderStorePath (builderStorePath builders kind) <> textWithoutContext ("/bin/cabal-sandstone-" <> builderKindName kind)
+  , contextDerivationArgs = V.empty
+  , contextDerivationEnv = Map.fromList $
+      [ ("name", textWithoutContext derivationName)
       , ("system", "x86_64-linux")
       , ("PATH", renderStorePath (coreutils tools) <> "/bin")
       , ("LANG", "C.UTF-8")
       , disallowSubstitutes
       ]
       <> (case outputKind of
-            ValueOutput -> [("out", renderPlaceholder $ createPlaceholder out)]
+            ValueOutput -> [("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)]
             DerivationOutput _ -> [("requiredSystemFeatures", "builder-rpc-v0")])
       <> [ (T.pack (builderVariable written), renderStorePath (builderStorePath builders written))
          | written <- writtenBuilderKinds kind

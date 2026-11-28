@@ -37,11 +37,12 @@ import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import System.Nix.StorePath (StorePath)
+import System.Nix.StringContext
 import System.Process (readProcess)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..), bad, out, outputsFromList)
+import Sandstone.WriteDerivation (StoreOperations (..), bad, intercalateContext, out, outputsFromList)
 
 import CabalSandstone.Derivations
 import CabalSandstone.Tools
@@ -82,15 +83,14 @@ readPkgConfigMap path =
 
 -- | The resolver of a module. It is the same derivation wherever it is
 -- written, so units and the modules that require it share it.
-pkgConfigResolver :: Builders -> Tools -> StorePath -> SingleDerivedPath -> Text -> PkgConfigModule -> Derivation
+pkgConfigResolver :: Builders -> Tools -> StorePath -> SingleDerivedPath -> Text -> PkgConfigModule -> ContextDerivation DerivationOutputs
 pkgConfigResolver builders tools mapFile pkgConfig moduleName module' =
   builderDerivation builders tools (resolverName moduleName <> ".drv") (DerivationOutput []) PkgConfigModuleBuilder
-    (opaque mapFile : pkgConfig : moduleOutputs module')
     [ ("pkgConfigMap", renderStorePath mapFile)
     , ("pkgConfig", rendered pkgConfig)
-    , ("module", moduleName)
-    , ("moduleOutputs", T.unwords (map rendered (moduleOutputs module')))
-    , ("pcFileDirectory", fromMaybe "" (pcFileDirectory module'))
+    , ("module", textWithoutContext moduleName)
+    , ("moduleOutputs", intercalateContext " " (map rendered (moduleOutputs module')))
+    , ("pcFileDirectory", textWithoutContext (fromMaybe "" (pcFileDirectory module')))
     ]
 
 resolverName :: Text -> Text
@@ -141,7 +141,7 @@ pkgConfigModuleBuilder = do
               Nothing -> fail $ "the pkg-config module " <> T.unpack moduleName <> " requires " <> T.unpack name
                 <> ", which neither its outputs nor the pkg-config map have"
   requiredResolvers <- resolversOf Set.empty [moduleName]
-  outputObjects <- traverse (either fail pure . storeObjectOf . T.pack) outputs
+  directoryTexts <- traverse (either fail pure . pathInStoreText . T.pack) directories
 
   connection <- builderStoreConnection
   result <- runBuilderRpc connection $ do
@@ -149,22 +149,20 @@ pkgConfigModuleBuilder = do
       Right inserted <- insertDerivation remoteStoreOps resolver
       pure inserted
     let requiredDirectoryLists = map resolvedPkgConfigDirectories resolvers
-    Right collect <- insertDerivation remoteStoreOps $ Derivation
-      { name = bad (resolverName moduleName)
-      , outputs = outputsFromList [out]
-      , inputs = foldMap derivationInputsFromSingleDerivedPath $
-          [opaque (bash tools), opaque (coreutils tools)] <> map opaque outputObjects <> requiredDirectoryLists
-      , platform = "x86_64-linux"
-      , builder = renderStorePath (bash tools) <> "/bin/bash"
-      , args = V.fromList
+    Right collect <- insertDerivation remoteStoreOps $ ContextDerivation
+      { contextDerivationName = bad (resolverName moduleName)
+      , contextDerivationOutputs = outputsFromList [out]
+      , contextDerivationPlatform = "x86_64-linux"
+      , contextDerivationBuilder = renderStorePath (bash tools) <> "/bin/bash"
+      , contextDerivationArgs = V.fromList
           [ "-c"
           , "set -eu; { for directory in $directories; do echo \"$directory\"; done; for list in $requiredDirectoryLists; do cat \"$list\"; done; } | sort -u > \"$out\""
           ]
-      , env = Map.fromList
-          [ ("out", renderPlaceholder (createPlaceholder out))
+      , contextDerivationEnv = Map.fromList
+          [ ("out", textWithoutContext (renderPlaceholder (createPlaceholder out)))
           , ("PATH", renderStorePath (coreutils tools) <> "/bin")
-          , ("directories", T.unwords (map T.pack directories))
-          , ("requiredDirectoryLists", T.unwords (map rendered requiredDirectoryLists))
+          , ("directories", intercalateContext " " directoryTexts)
+          , ("requiredDirectoryLists", intercalateContext " " (map rendered requiredDirectoryLists))
           , disallowSubstitutes
           ]
       }

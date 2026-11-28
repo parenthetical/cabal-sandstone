@@ -46,6 +46,8 @@ import System.Directory
 import System.Environment (getEnv)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.Nix.DerivedPath (SingleDerivedPath)
+import System.Nix.StringContext (ContextText, contextText, textWithoutContext)
+import Sandstone.WriteDerivation (intercalateContext)
 import System.Process hiding (env)
 import Text.Read (readMaybe)
 
@@ -75,31 +77,31 @@ data DependencyAvailability
   = -- | The outputs of the dependency's plan derivation: its package
     -- database entry and its module map. The dependency itself is not
     -- built yet.
-    PlannedModules Text Text
+    PlannedModules ContextText ContextText
   | -- | The installed dependency's store path, for a library that is
     -- built whole and for the libraries it depends on.
-    InstalledUnit Text
+    InstalledUnit ContextText
 
 data UnitPlanInputs = UnitPlanInputs
-  { unitGhc :: Text
-  , unitSource :: Text
+  { unitGhc :: ContextText
+  , unitSource :: ContextText
   -- ^ The source directory of the unit's package.
-  , unitSkeleton :: Text
+  , unitSkeleton :: ContextText
   -- ^ The package's skeleton, for the install derivation.
-  , unitConfigured :: Text
+  , unitConfigured :: ContextText
   -- ^ The output of the unit's configure derivation.
-  , unitConfigureArguments :: [Text]
+  , unitConfigureArguments :: [ContextText]
   -- ^ The arguments of the configure command from cabal's plan, without
   -- the compiler, the package databases and the install directories.
   , unitDependencies :: [DependencyUnit]
-  , unitBuildTools :: [Text]
+  , unitBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
-  , unitPkgConfigDirectoryLists :: [Text]
+  , unitPkgConfigDirectoryLists :: [ContextText]
   -- ^ The files that list the pkg-config directories of the unit's
   -- pkg-config modules.
-  , unitSystemDependencies :: [Text]
-  , unitLibraryOutputs :: [Text]
+  , unitSystemDependencies :: [ContextText]
+  , unitLibraryOutputs :: [ContextText]
   -- ^ The outputs of the unit's @extra-libraries@, whose directories its
   -- configure arguments name.
   , unitIsLibrary :: Bool
@@ -111,7 +113,7 @@ data UnitPlanInputs = UnitPlanInputs
 
 -- | The variables that the builder reads, next to those that every
 -- builder gets.
-unitPlanEnvironment :: UnitPlanInputs -> [(Text, Text)]
+unitPlanEnvironment :: UnitPlanInputs -> [(Text, ContextText)]
 unitPlanEnvironment inputs =
   [ ("ghc", unitGhc inputs)
   , ("source", unitSource inputs)
@@ -124,43 +126,45 @@ unitPlanEnvironment inputs =
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
   , ("libraryOutputs", argumentLines (unitLibraryOutputs inputs))
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
-  , ("buildType", T.pack (prettyShow (unitBuildType inputs)))
+  , ("buildType", textWithoutContext (T.pack (prettyShow (unitBuildType inputs))))
   ]
 
-renderDependencyUnit :: DependencyUnit -> Text
-renderDependencyUnit dependency = T.intercalate "\t" $
-  [dependencyName dependency, renderDerivingPath (dependencyInstalledUnit dependency)]
+renderDependencyUnit :: DependencyUnit -> ContextText
+renderDependencyUnit dependency = intercalateContext "\t" $
+  [textWithoutContext (dependencyName dependency), derivingPathText (dependencyInstalledUnit dependency)]
     <> case dependencyAvailability dependency of
       PlannedModules registration modules -> ["planned", registration, modules]
       InstalledUnit installed -> ["installed", installed]
 
+-- | A dependency unit as a builder reads it, from the text of its
+-- environment.
 parseDependencyUnit :: Text -> Either String DependencyUnit
 parseDependencyUnit line = case T.splitOn "\t" line of
   [name, installedUnit, "planned", registration, modules] ->
-    (\parsed -> DependencyUnit name parsed (PlannedModules registration modules)) <$> parseDerivingPath installedUnit
+    (\parsed -> DependencyUnit name parsed (PlannedModules (textWithoutContext registration) (textWithoutContext modules))) <$> parseDerivingPath installedUnit
   [name, installedUnit, "installed", installed] ->
-    (\parsed -> DependencyUnit name parsed (InstalledUnit installed)) <$> parseDerivingPath installedUnit
+    (\parsed -> DependencyUnit name parsed (InstalledUnit (textWithoutContext installed))) <$> parseDerivingPath installedUnit
   _ -> Left $ "not a dependency unit: " <> T.unpack line
 
 -- | A dependency's package database entries, for configuring a unit.
 data DependencyDatabase
   = -- | The entry that the dependency's plan writes before the dependency
     -- is built.
-    PlannedRegistration Text
+    PlannedRegistration ContextText
   | -- | The installed dependency.
-    InstalledDatabase Text
+    InstalledDatabase ContextText
 
 data ConfigureUnitInputs = ConfigureUnitInputs
-  { configureGhc :: Text
-  , configureSkeleton :: Text
+  { configureGhc :: ContextText
+  , configureSkeleton :: ContextText
   , configureInstallName :: Text
   -- ^ The name of the unit's install derivation, for the prefix.
-  , configurePlanArguments :: [Text]
+  , configurePlanArguments :: [ContextText]
   , configureDependencyDatabases :: [(Text, DependencyDatabase)]
   -- ^ By unit name.
-  , configureBuildTools :: [Text]
-  , configurePkgConfigDirectoryLists :: [Text]
-  , configureSystemDependencies :: [Text]
+  , configureBuildTools :: [ContextText]
+  , configurePkgConfigDirectoryLists :: [ContextText]
+  , configureSystemDependencies :: [ContextText]
   , configureBuildType :: BuildType
   -- ^ The build type whose hooks configure runs.
   }
@@ -169,15 +173,15 @@ data ConfigureUnitInputs = ConfigureUnitInputs
 -- entries by output placeholders only, not by the dependencies' plan
 -- derivations, so an edit in a dependency doesn't change the derivation
 -- once Nix has resolved the placeholders.
-configureUnitEnvironment :: ConfigureUnitInputs -> [(Text, Text)]
+configureUnitEnvironment :: ConfigureUnitInputs -> [(Text, ContextText)]
 configureUnitEnvironment inputs =
   [ ("ghc", configureGhc inputs)
   , ("skeleton", configureSkeleton inputs)
-  , ("installName", configureInstallName inputs)
+  , ("installName", textWithoutContext (configureInstallName inputs))
   , ("configureArguments", argumentLines (configurePlanArguments inputs))
   , ( "dependencyDatabases"
     , argumentLines
-        [ T.intercalate "\t" $ name : case database of
+        [ intercalateContext "\t" $ textWithoutContext name : case database of
             PlannedRegistration registration -> ["planned", registration]
             InstalledDatabase installed -> ["installed", installed]
         | (name, database) <- configureDependencyDatabases inputs
@@ -186,7 +190,7 @@ configureUnitEnvironment inputs =
   , ("buildTools", argumentLines (configureBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (configurePkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (configureSystemDependencies inputs))
-  , ("buildType", T.pack (prettyShow (configureBuildType inputs)))
+  , ("buildType", textWithoutContext (T.pack (prettyShow (configureBuildType inputs))))
   ]
 
 -- | Configure a unit on its package's skeleton and write its compiler
@@ -221,10 +225,13 @@ configureUnitBuilder = do
     let packageDb = work </> T.unpack (packageDbOf name)
     createDirectoryIfMissing True (takeDirectory packageDb)
     case database of
-      PlannedRegistration registration -> callProcess "cp" ["-r", "--no-preserve=mode", T.unpack registration, packageDb]
-      InstalledDatabase installed -> createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
+      PlannedRegistration registration -> callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (contextText registration), packageDb]
+      InstalledDatabase installed -> createDirectoryLink (T.unpack (contextText installed) </> "package.conf.d") packageDb
   withCurrentDirectory work $ do
-    runCabalWithHooks buildType $ "configure" : configureArgumentsFor installName ghc planConfigureArguments (map (packageDbOf . fst) databases)
+    runCabalWithHooks buildType $ "configure" : map contextText
+      (configureArgumentsFor installName (textWithoutContext ghc)
+        (map textWithoutContext planConfigureArguments)
+        (map (textWithoutContext . packageDbOf . fst) databases))
     runCabalWithHooks buildType
       [ "build"
       , "--write-haskell-module-commands=" <> T.pack commandsFile
@@ -286,8 +293,8 @@ plannedRegistrationBuilder = do
 
 parseDependencyDatabase :: Text -> Either String (Text, DependencyDatabase)
 parseDependencyDatabase line = case T.splitOn "\t" line of
-  [name, "planned", registration] -> Right (name, PlannedRegistration registration)
-  [name, "installed", installed] -> Right (name, InstalledDatabase installed)
+  [name, "planned", registration] -> Right (name, PlannedRegistration (textWithoutContext registration))
+  [name, "installed", installed] -> Right (name, InstalledDatabase (textWithoutContext installed))
   _ -> Left $ "not a dependency database: " <> T.unpack line
 
 unitPlanBuilder :: IO ()
@@ -300,7 +307,8 @@ unitPlanBuilder = do
   sourceDirectory <- T.pack <$> getEnv "source"
   skeletonDirectory <- T.pack <$> getEnv "skeleton"
   skeleton <- either fail pure (storeObjectOf skeletonDirectory)
-  let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (renderStorePath skeleton)) skeletonDirectory)
+  let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (contextText (renderStorePath skeleton))) skeletonDirectory)
+  skeletonDirectoryText <- either fail pure (pathInStoreText skeletonDirectory)
   configuredDirectory <- getEnv "configured"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
   tools <- toolsFromEnvironment id
@@ -333,12 +341,12 @@ unitPlanBuilder = do
   extraSourceCommands <- readExtraSourceCommands configuredDirectory
 
   dependencyMaps <- fmap Map.fromList $ for plannedDependencies $ \(dependency, _, modules) -> do
-    text <- T.readFile (T.unpack modules)
+    text <- T.readFile (T.unpack (contextText modules))
     moduleMap <- either fail pure (parseModuleMap text)
     pure (dependencyName dependency, moduleMap)
 
   let ghcText = renderStorePath ghc
-      ghcBin = T.unpack ghcText </> "bin"
+      ghcBin = T.unpack (contextText ghcText) </> "bin"
       workingDirectoryName = "work"
       work = buildTop </> workingDirectoryName
       haskellModuleCommands = configuredDirectory </> "haskell-module-commands"
@@ -349,11 +357,12 @@ unitPlanBuilder = do
   -- names with -pgmF. Like the configure derivation, they find the library
   -- outputs on the search paths too.
   let searchPathDependencies = systemDependencies <> libraryOutputs
+  let plainStorePathText = contextText . renderStorePath
   useProgramsAndSystemDependencies
-    [renderStorePath (coreutils tools) <> "/bin"]
-    (map renderStorePath buildTools)
-    (map renderStorePath pkgConfigDirectoryLists)
-    (map renderStorePath searchPathDependencies)
+    [plainStorePathText (coreutils tools) <> "/bin"]
+    (map plainStorePathText buildTools)
+    (map plainStorePathText pkgConfigDirectoryLists)
+    (map plainStorePathText searchPathDependencies)
 
   callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
   -- The configured build directory has the generated modules and headers
@@ -367,7 +376,7 @@ unitPlanBuilder = do
     let packageDb = work </> T.unpack (packageDbOf dependency)
         interfaces = work </> T.unpack (interfaceDirectoryOf (dependencyName dependency))
     createDirectoryIfMissing True (takeDirectory packageDb)
-    callProcess "cp" ["-r", "--no-preserve=mode", T.unpack registration, packageDb]
+    callProcess "cp" ["-r", "--no-preserve=mode", T.unpack (contextText registration), packageDb]
     forM_ (maybe [] Map.keys (Map.lookup (dependencyName dependency) dependencyMaps)) $ \path ->
       forM_ ["hi", "dyn_hi"] $ \extension -> do
         let interfaceFile = interfaces </> T.unpack path <> "." <> extension
@@ -376,7 +385,7 @@ unitPlanBuilder = do
   forM_ installedDependencies $ \(dependency, installed) -> do
     let packageDb = work </> T.unpack (packageDbOf dependency)
     createDirectoryIfMissing True (takeDirectory packageDb)
-    createDirectoryLink (T.unpack installed </> "package.conf.d") packageDb
+    createDirectoryLink (T.unpack (contextText installed) </> "package.conf.d") packageDb
 
   (graph, lookupVertex, moduleFlags, sourceFiles, cppIncludedFiles, outputDirectory, headers, spliceInputFiles, packageImports) <- withCurrentDirectory work $ do
     commands <- lines <$> readFile haskellModuleCommands
@@ -506,7 +515,7 @@ unitPlanBuilder = do
           maybe [] pure (Map.lookup (pathNoExt module', sourceExt module') includedFileEntries)
 
     plannedPackageDbs <- for plannedDependencies $ \(dependency, registration, _) -> do
-      registrationPath <- either fail pure $ parseStorePath registration
+      registrationPath <- either fail pure $ parseStorePath (contextText registration)
       pure $ WorkingDirectoryEntry (packageDbOf dependency) (opaque registrationPath) ""
     let installedPackageDb dependency =
           WorkingDirectoryEntry (packageDbOf dependency) (dependencyInstalledUnit dependency) "package.conf.d"
@@ -531,7 +540,7 @@ unitPlanBuilder = do
           , coreutilsPath = opaque (coreutils tools)
           , lndirPath = opaque (lndir tools)
           , buildPlatform = platform
-          , ghcFlags = moduleFlags <> dynamicObjectFlags
+          , ghcFlags = map textWithStorePathsAsContext (moduleFlags <> dynamicObjectFlags)
           , workingDirectory = T.pack workingDirectoryName
           , outputDirectory = outputDirectory
           -- Cabal turns what pkg-config reports into flags with the
@@ -565,12 +574,12 @@ unitPlanBuilder = do
     sourceDrvs <- for extraSourceCommands $ \(sourceFile, commands) -> do
       sourceDrv <- writeSourceDerivation storeDir remoteStoreOps sourceOptions work sourceFile
         [ SourceCompileCall
-            { sourceCompileArguments = map T.pack (extraSourceCompilerArguments command)
+            { sourceCompileArguments = map (textWithStorePathsAsContext . T.pack) (extraSourceCompilerArguments command)
             , sourceCompileObjectFile = T.pack (extraSourceObjectFile command)
             }
         | command <- commands
         ]
-      liftIO $ T.putStrLn $ "compile " <> T.pack sourceFile <> ": " <> renderStorePath sourceDrv
+      liftIO $ T.putStrLn $ "compile " <> T.pack sourceFile <> ": " <> contextText (renderStorePath sourceDrv)
       pure sourceDrv
     sourceObjectTree <-
       if null sourceDrvs
@@ -582,20 +591,13 @@ unitPlanBuilder = do
         compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
       builderDerivation builders tools installName ValueOutput InstallUnitBuilder
-        ( [opaque skeleton, opaque ghc, compiledModules]
-            <> maybe [] pure sourceObjectTree
-            <> installedUnits
-            <> map opaque programInputs
-            <> map opaque pkgConfigDirectoryLists
-            <> map opaque libraryOutputs
-        )
         ( installEnvironment InstallInputs
             { installGhc = ghcText
             -- Linking only checks that the module files exist, so an
             -- edit that leaves the objects alone doesn't link again.
-            , installSource = skeletonDirectory
+            , installSource = skeletonDirectoryText
             , installConfigureArguments =
-                configureArgumentsFor installName ghcText planConfigureArguments
+                configureArgumentsFor installName ghcText (map textWithStorePathsAsContext planConfigureArguments)
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
             , installCompiledSources = rendered <$> sourceObjectTree
@@ -642,7 +644,7 @@ unitPlanBuilder = do
     pure installDrv
 
   installDrv <- either (fail . show) pure installDerivationOrError
-  T.putStrLn $ "unit plan: " <> renderStorePath installDrv
+  T.putStrLn $ "unit plan: " <> contextText (renderStorePath installDrv)
 
 -- | The files in the package's include directories that are not
 -- Haskell sources. Cabal passes @-I.@, so the package's own directory

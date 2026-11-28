@@ -19,9 +19,11 @@ import Data.Set (Set)
 import Data.Set qualified as Set
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Nix.StorePath (StorePath)
+import System.Nix.StorePath (StorePath, storePathToText)
 
-import CabalSandstone.Tools (parseStorePath, renderStorePath)
+import Sandstone.RemoteStore (storeDir)
+
+import CabalSandstone.Tools (parseStorePath)
 
 -- | The compile derivation of a module of some unit.
 data InterfaceSource = InterfaceSource
@@ -54,8 +56,8 @@ interfaceDirectoryOf unit = dependencyDirectory unit <> "/interfaces"
 renderModuleMap :: ModuleMap -> Text
 renderModuleMap entries = T.unlines
   [ T.intercalate "\t" $
-      [path, renderStorePath (moduleDerivation entry)]
-        <> [ T.intercalate "|" [unitName source, modulePath source, renderStorePath (compileDerivation source)]
+      [path, storePathToText storeDir (moduleDerivation entry)]
+        <> [ T.intercalate "|" [unitName source, modulePath source, storePathToText storeDir (compileDerivation source)]
            | source <- Set.toList (readWithModule entry)
            ]
   | (path, entry) <- Map.toList entries

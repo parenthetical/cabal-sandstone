@@ -16,6 +16,7 @@ import Data.Foldable (for_, traverse_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Store.Remote (addPermRoot)
+import System.Nix.StringContext (contextText, textWithoutContext)
 import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T
@@ -235,7 +236,6 @@ buildUnitsCommand planFile unitsFile = do
 
       compilerDescription <- insertBuilder $
         builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
-          (ghc : systemDependencies)
           [ ("ghc", rendered ghc)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           ]
@@ -243,13 +243,6 @@ buildUnitsCommand planFile unitsFile = do
 
       insertBuilder $
         builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
-          ( [opaque plan, compilerDescriptionOutput, ghc]
-              <> map (opaque . snd) sources
-              <> maybe [] pure pkgConfigMap
-              <> maybe [] pure libraryMap
-              <> systemDependencies
-              <> programStoreObjects
-          )
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", "")
@@ -258,11 +251,14 @@ buildUnitsCommand planFile unitsFile = do
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          , ("units", argumentLines [T.pack (prettyShow (requestedUnit request)) | request <- requests])
+          , ("units", argumentLines [textWithoutContext (T.pack (prettyShow (requestedUnit request))) | request <- requests])
+          -- The plan names these, and the builder writes derivations that
+          -- run them.
+          , ("programs", argumentLines (map rendered programStoreObjects))
           ]
     either (fail . show) pure projectDerivationOrError
 
-  let installable = renderStorePath projectDerivation <> "^out^out"
+  let installable = contextText (renderStorePath projectDerivation) <> "^out^out"
   -- A caller can build the derivations of many projects in one nix build,
   -- which runs their units in parallel. The exit code stops cabal from
   -- looking for the units, which aren't built.

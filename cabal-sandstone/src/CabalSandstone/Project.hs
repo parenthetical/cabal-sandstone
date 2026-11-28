@@ -62,13 +62,13 @@ import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Version (Version)
 import System.Environment (getEnv, lookupEnv)
 import System.FilePath (dropTrailingPathSeparator, isAbsolute, makeRelative, normalise, (</>))
-import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
+import System.Nix.StringContext
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..), bad, out, outputsFromList)
+import Sandstone.WriteDerivation (StoreOperations (..), bad, intercalateContext, out, outputsFromList)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
@@ -96,9 +96,9 @@ import CabalSandstone.UnitPlan
 -- package's directory relative to the project root, or for a plan that
 -- cabal made outside a derivation, the package's directory or the sdist
 -- tarball of a source-repository-package.
-packageSourceLines :: [(FilePath, StorePath)] -> Text
+packageSourceLines :: [(FilePath, StorePath)] -> ContextText
 packageSourceLines sources =
-  argumentLines [T.pack directory <> "\t" <> renderStorePath source | (directory, source) <- sources]
+  argumentLines [textWithoutContext (T.pack directory <> "\t") <> renderStorePath source | (directory, source) <- sources]
 
 parsePackageSources :: Text -> Either String (Map FilePath StorePath)
 parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLines text)
@@ -204,21 +204,21 @@ projectBuilder = do
       dependencyClosure :: UnitId -> [UnitId]
       dependencyClosure unitId = Map.findWithDefault [] unitId dependencyClosures
 
-      -- A unit's source directory, and the store object or derivation
-      -- output that it is in.
+      -- A unit's source directory, with the store object or derivation
+      -- output that it is in as context, and its skeleton.
       sourceOf unit = case elabPkgSourceLocation unit of
         LocalUnpackedPackage directory
           | Just source <- Map.lookup (packageSourceKey directory) packageSources -> do
-              skeleton <- writeSkeleton unit (renderStorePath source)
-              pure (opaque source, renderStorePath source, skeleton)
+              skeleton <- writeSkeleton unit (contextText (renderStorePath source))
+              pure (renderStorePath source, skeleton)
           | null projectRoot || projectRoot `List.isPrefixOf` directory ->
               fail $ "the project does not have the source of the package in " <> packageSourceKey directory
           -- A package of a locked source-repository-package.
           | otherwise -> do
-              repository <- either fail pure (storeObjectOf (T.pack directory))
               let packageDirectory = T.pack (dropTrailingPathSeparator (normalise directory))
+              packageDirectoryText <- either fail pure (pathInStoreText packageDirectory)
               skeleton <- writeSkeleton unit packageDirectory
-              pure (opaque repository, packageDirectory, skeleton)
+              pure (packageDirectoryText, skeleton)
         RepoTarballPackage _ tarballPackageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
@@ -245,15 +245,14 @@ projectBuilder = do
             pure (Just inserted)
         Right unpackDerivation <- insertDerivation remoteStoreOps $
           builderDerivation builders tools (T.pack name <> "-source") ValueOutput UnpackSourceBuilder
-            ([tarball] <> maybe [] (pure . opaque) cabalFile)
             (unpackSourceEnvironment (rendered tarball) (renderStorePath <$> cabalFile))
         let unpacked = built (opaque unpackDerivation)
         -- The unpacked source isn't an input of this derivation, so a
         -- derivation of its own writes the skeleton.
         Right skeletonDerivation <- insertDerivation remoteStoreOps $
           builderDerivation builders tools (T.pack name <> "-skeleton")
-            ValueOutput PackageSkeletonBuilder [unpacked] [("source", rendered unpacked)]
-        pure (unpacked, rendered unpacked, built (opaque skeletonDerivation))
+            ValueOutput PackageSkeletonBuilder [("source", rendered unpacked)]
+        pure (rendered unpacked, built (opaque skeletonDerivation))
 
       packageSourceKey directory
         | null projectRoot = dropTrailingPathSeparator (normalise directory)
@@ -331,7 +330,7 @@ projectBuilder = do
                   , elabRequiresRegistration neededUnit
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
-            (source, sourceDirectory, skeleton) <- lift $ sourceOf unit
+            (sourceDirectory, skeleton) <- lift $ sourceOf unit
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
             let unitLibraryOutputs = libraryOutputsOfUnit unit
                 libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
@@ -371,21 +370,13 @@ projectBuilder = do
                 isLibrary = elabRequiresRegistration unit
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 installedSetupPackages = map installedUnit setupDerivations
-                planArguments compatibility = map T.pack $
+                planArguments compatibility = map (textWithStorePathsAsContext . T.pack) $
                   configureArguments compatibility installPlan sharedConfig (withLibraryDirectories unitLibraryOutputs unit)
             derivation <- case perModuleBuildType unit of
                 Nothing -> do
                   let installedDependencies = map installedUnit dependencyDerivations
                   Right install <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools unitName ValueOutput InstallUnitBuilder
-                      ( [opaque ghc, source]
-                          <> map opaque systemDependencies
-                          <> installedDependencies
-                          <> buildTools
-                          <> pkgConfigDirectoryLists
-                          <> libraryOutputInputs
-                          <> installedSetupPackages
-                      )
                       ( installEnvironment InstallInputs
                           { installGhc = ghcText
                           , installSource = sourceDirectory
@@ -422,10 +413,12 @@ projectBuilder = do
                       then do
                         Right registration <- lift $ insertDerivation remoteStoreOps $
                           builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
-                            ([opaque ghc] <> includeOutputs unitLibraryOutputs)
                             [ ("ghc", ghcText)
-                            , ("unitName", unitName)
-                            , ("entry", plannedRegistrationEntry unitLibraryOutputs unit)
+                            , ("unitName", textWithoutContext unitName)
+                            , ( "entry"
+                              , appendPathContext (includeOutputs unitLibraryOutputs)
+                                  (textWithStorePathsAsContext (plannedRegistrationEntry unitLibraryOutputs unit))
+                              )
                             ]
                         pure (Just registration)
                       else pure Nothing
@@ -441,13 +434,6 @@ projectBuilder = do
                         ]
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> "-configured") ValueOutput ConfigureUnitBuilder
-                      ( [opaque ghc, skeleton]
-                          <> map opaque systemDependencies
-                          <> map (fst . snd) dependencyDatabases
-                          <> buildTools
-                          <> pkgConfigDirectoryLists
-                          <> libraryOutputInputs
-                      )
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
                           , configureSkeleton = rendered skeleton
@@ -465,20 +451,6 @@ projectBuilder = do
                     builderDerivation builders tools (unitName <> ".drv")
                       (DerivationOutput (if isLibrary then [modulesOutput] else []))
                       UnitPlanBuilder
-                      ( [opaque ghc, source, skeleton, configured]
-                          <> map opaque systemDependencies
-                          <> concat
-                            [ case dependencyDerivation of
-                                UnitPlanDerivation dependencyPlan (Just registration)
-                                  | dependency `notElem` librariesToWaitFor ->
-                                      [built (opaque registration), planOutput modulesOutput dependencyPlan]
-                                _ -> [installedUnit dependencyDerivation]
-                            | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
-                            ]
-                          <> buildTools
-                          <> pkgConfigDirectoryLists
-                          <> libraryOutputInputs
-                      )
                       ( unitPlanEnvironment UnitPlanInputs
                           { unitGhc = ghcText
                           , unitSource = sourceDirectory
@@ -495,7 +467,7 @@ projectBuilder = do
                           }
                       )
                   pure (UnitPlanDerivation plan plannedRegistration)
-            liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> renderStorePath (unitDerivationPath derivation)
+            liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> contextText (renderStorePath (unitDerivationPath derivation))
             modify $ Map.insert unitId derivation
             pure derivation
 
@@ -508,23 +480,21 @@ projectBuilder = do
       traverse (\unitId -> (,) unitId <$> unitDerivation unitId) projectUnits
 
     let installedUnits = [(unitId, installedUnit derivation) | (unitId, derivation) <- unitDerivations]
-    Right linksDerivation <- insertDerivation remoteStoreOps $ Derivation
-      { name = bad linksName
-      , outputs = outputsFromList [out]
-      , inputs = foldMap derivationInputsFromSingleDerivedPath $
-          [opaque (bash tools), opaque (coreutils tools)] <> map snd installedUnits
-      , platform = "x86_64-linux"
-      , builder = renderStorePath (bash tools) <> "/bin/bash"
-      , args = V.fromList
+    Right linksDerivation <- insertDerivation remoteStoreOps $ ContextDerivation
+      { contextDerivationName = bad linksName
+      , contextDerivationOutputs = outputsFromList [out]
+      , contextDerivationPlatform = "x86_64-linux"
+      , contextDerivationBuilder = renderStorePath (bash tools) <> "/bin/bash"
+      , contextDerivationArgs = V.fromList
           [ "-c"
-          , T.intercalate ";" $
+          , intercalateContext ";" $
               ["set -eu", "mkdir -p $out"]
-                <> [ "ln -s " <> rendered installed <> " $out/" <> shellQuote (unitText unitId)
+                <> [ "ln -s " <> rendered installed <> textWithoutContext (" $out/" <> shellQuote (unitText unitId))
                    | (unitId, installed) <- installedUnits
                    ]
           ]
-      , env = Map.fromList
-          [ ("out", renderPlaceholder $ createPlaceholder out)
+      , contextDerivationEnv = Map.fromList
+          [ ("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)
           , ("PATH", renderStorePath (coreutils tools) <> "/bin")
           , disallowSubstitutes
           ]
@@ -533,7 +503,7 @@ projectBuilder = do
     pure linksDerivation
 
   linksDerivation <- either (fail . show) pure linksDerivationOrError
-  T.putStrLn $ "project: " <> renderStorePath linksDerivation
+  T.putStrLn $ "project: " <> contextText (renderStorePath linksDerivation)
 
 -- | Which program reads a unit's configure arguments.
 data ConfigureArgumentCompatibility
@@ -615,8 +585,8 @@ componentNamesOf unit = case elabPkgOrComp unit of
 -- dependents link.
 withLibraryDirectories :: LibraryOutputs -> ElaboratedConfiguredPackage -> ElaboratedConfiguredPackage
 withLibraryDirectories outputs unit = unit
-  { elabExtraIncludeDirs = elabExtraIncludeDirs unit <> [T.unpack (rendered output) <> "/include" | output <- includeOutputs outputs]
-  , elabExtraLibDirs = elabExtraLibDirs unit <> [T.unpack (rendered output) <> "/lib" | output <- libraryOutputs outputs]
+  { elabExtraIncludeDirs = elabExtraIncludeDirs unit <> [T.unpack (contextText (rendered output)) <> "/include" | output <- includeOutputs outputs]
+  , elabExtraLibDirs = elabExtraLibDirs unit <> [T.unpack (contextText (rendered output)) <> "/lib" | output <- libraryOutputs outputs]
   }
 
 -- | The modules that a library provides from other modules, under the

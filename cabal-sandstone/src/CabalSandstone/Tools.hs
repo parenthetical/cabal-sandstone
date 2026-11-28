@@ -8,6 +8,7 @@ module CabalSandstone.Tools
   , parseStorePath
   , storeObjectOf
   , renderStorePath
+  , pathInStoreText
   ) where
 
 import Data.Char (isUpper, toUpper)
@@ -15,6 +16,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Environment (lookupEnv)
 import System.Nix.StorePath
+import System.Nix.StringContext
 
 import Sandstone.RemoteStore (storeDir)
 
@@ -32,8 +34,8 @@ parseStorePath text =
   either (\invalid -> Left $ "not a store path: " <> T.unpack text <> ": " <> show invalid) Right $
     parsePathFromText storeDir text
 
-renderStorePath :: StorePath -> Text
-renderStorePath = storePathToText storeDir
+renderStorePath :: StorePath -> ContextText
+renderStorePath = storePathText storeDir
 
 -- | Read the tools from the variables named by the given function,
 -- which differ between the command line program and a builder.
@@ -48,7 +50,7 @@ toolsFromEnvironment variableName =
         Nothing -> fail $ "the environment variable " <> variable <> " is not set"
         Just path -> either fail pure $ parseStorePath $ T.pack path
 
-toolEnvironment :: Tools -> [(Text, Text)]
+toolEnvironment :: Tools -> [(Text, ContextText)]
 toolEnvironment tools =
   [ ("bash", renderStorePath (bash tools))
   , ("coreutils", renderStorePath (coreutils tools))
@@ -69,3 +71,10 @@ storeObjectOf :: Text -> Either String StorePath
 storeObjectOf path =
   either (\invalid -> Left $ T.unpack path <> " is not in the Nix store: " <> show invalid) (Right . fst) $
     parsePathAndSubpathFromText storeDir path
+
+-- | A path in the store, with its store object as context.
+pathInStoreText :: Text -> Either String ContextText
+pathInStoreText path =
+  either (\invalid -> Left $ T.unpack path <> " is not in the Nix store: " <> show invalid)
+    (\(storeObject, subpath) -> Right $ renderStorePath storeObject <> textWithoutContext subpath)
+    (parsePathAndSubpathFromText storeDir path)

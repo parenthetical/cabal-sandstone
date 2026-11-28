@@ -27,10 +27,10 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Dependent.Sum (DSum (..))
 import Data.Vector qualified as V
+import System.Nix.StringContext
 import System.Environment (lookupEnv)
 import System.Nix.ContentAddress
 import System.Nix.Derivation
-import System.Nix.DerivedPath (SingleDerivedPath (..))
 import System.Nix.Hash
 import System.Nix.StorePath (StorePath, storePathToText)
 import System.Nix.StorePath.ContentAddressed (makeFixedOutputPath)
@@ -83,7 +83,7 @@ gitToolsFromEnvironment = GitTools <$> tool "CABAL_SANDSTONE_GIT" <*> tool "CABA
 -- | The derivation that fetches a repository's tag with git. Its output
 -- has the files of that commit without the @.git@ directory, which is
 -- what nixpkgs' @fetchgit@ produces.
-repositoryDerivation :: Tools -> GitTools -> LockedRepository -> Either String Derivation
+repositoryDerivation :: Tools -> GitTools -> LockedRepository -> Either String (ContextDerivation DerivationOutputs)
 repositoryDerivation tools gitTools repository = do
   digest <-
     (if T.length (treeSha256 repository) == 64 then decodeDigestWith Base16 else decodeDigestWith NixBase32)
@@ -93,19 +93,17 @@ repositoryDerivation tools gitTools repository = do
       outputPath :: StorePath
       outputPath = makeFixedOutputPath storeDir ContentAddressMethod_NixArchive hash mempty (bad "source")
       store = renderStorePath
-  pure Derivation
-    { name = bad "source"
-    , outputs = DerivationType_Fixed :=> Map.singleton out FixedDerivationOutput
+  pure ContextDerivation
+    { contextDerivationName = bad "source"
+    , contextDerivationOutputs = DerivationType_Fixed :=> Map.singleton out FixedDerivationOutput
         { fMethod = ContentAddressMethod_NixArchive
         , fHash = hash
         }
-    , inputs = foldMap (derivationInputsFromSingleDerivedPath . SingleDerivedPath_Opaque)
-        [bash tools, coreutils tools, git gitTools, caCertificates gitTools]
-    , platform = "x86_64-linux"
-    , builder = store (bash tools) <> "/bin/bash"
-    , args = V.fromList
+    , contextDerivationPlatform = "x86_64-linux"
+    , contextDerivationBuilder = store (bash tools) <> "/bin/bash"
+    , contextDerivationArgs = V.fromList
         [ "-c"
-        , T.intercalate ";"
+        , textWithoutContext $ T.intercalate ";"
             [ "set -eu"
             , "git init --quiet \"$NIX_BUILD_TOP/repository\""
             , "cd \"$NIX_BUILD_TOP/repository\""
@@ -116,15 +114,16 @@ repositoryDerivation tools gitTools repository = do
             , "cp -r ./. \"$out/\""
             ]
         ]
-    , env = Map.fromList
+    , contextDerivationEnv = Map.fromList
         [ ("name", "source")
-        , ("out", storePathToText storeDir outputPath)
-        , ("location", location repository)
-        , ("tag", tag repository)
+        -- The derivation's own output, which isn't an input.
+        , ("out", textWithoutContext (storePathToText storeDir outputPath))
+        , ("location", textWithoutContext (location repository))
+        , ("tag", textWithoutContext (tag repository))
         , ("PATH", store (git gitTools) <> "/bin:" <> store (coreutils tools) <> "/bin")
         , ("HOME", "/homeless-shelter")
         , ("GIT_SSL_CAINFO", store (caCertificates gitTools) <> "/etc/ssl/certs/ca-bundle.crt")
-        , ("outputHash", encodeDigestWith Base16 digest)
+        , ("outputHash", textWithoutContext (encodeDigestWith Base16 digest))
         , ("outputHashAlgo", "sha256")
         , ("outputHashMode", "recursive")
         , ("system", "x86_64-linux")
@@ -133,9 +132,12 @@ repositoryDerivation tools gitTools repository = do
 
 -- | The source directory of each locked repository, by location and
 -- tag, as the value of an environment variable.
-repositoryLines :: [(LockedRepository, Text)] -> Text
+repositoryLines :: [(LockedRepository, ContextText)] -> ContextText
 repositoryLines repositories =
-  argumentLines [T.intercalate "\t" [location repository, tag repository, directory] | (repository, directory) <- repositories]
+  argumentLines
+    [ textWithoutContext (location repository <> "\t" <> tag repository <> "\t") <> directory
+    | (repository, directory) <- repositories
+    ]
 
 parseRepositoryLines :: Text -> Either String (Map (Text, Text) FilePath)
 parseRepositoryLines text = Map.fromList <$> traverse parseLine (fromArgumentLines text)

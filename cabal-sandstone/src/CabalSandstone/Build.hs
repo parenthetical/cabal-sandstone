@@ -14,6 +14,7 @@ import Control.Monad (filterM, forM, forM_, mfilter, unless, when)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
+import System.Nix.StringContext (contextText)
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import System.Directory
@@ -273,7 +274,6 @@ buildCommand arguments = do
 
       compilerDescription <- insertBuilder $
         builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
-          (ghc : systemDependencies)
           [ ("ghc", rendered ghc)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
           ]
@@ -282,7 +282,6 @@ buildCommand arguments = do
       packageIndex <- for allCabalHashes $ \archive ->
         built . opaque <$> insertBuilder
           ( builderDerivation builders tools "package-index" ValueOutput PackageIndexBuilder
-              [archive]
               [("allCabalHashes", rendered archive)]
           )
 
@@ -293,7 +292,6 @@ buildCommand arguments = do
 
       plan <- insertBuilder $
         builderDerivation builders tools "project-plan" ValueOutput ProjectPlanBuilder
-          ([compilerDescriptionOutput, opaque description] <> maybe [] pure packageIndex <> maybe [] pure pkgConfigMap <> map snd repositories)
           [ ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
           , ("packageIndex", maybe "" rendered packageIndex)
@@ -304,13 +302,6 @@ buildCommand arguments = do
 
       insertBuilder $
         builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
-          ( [planOutput, compilerDescriptionOutput, opaque description, ghc]
-              <> map (opaque . snd) sources
-              <> map snd repositories
-              <> maybe [] pure pkgConfigMap
-              <> maybe [] pure libraryMap
-              <> systemDependencies
-          )
           [ ("plan", rendered planOutput)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", renderStorePath description)
@@ -319,10 +310,13 @@ buildCommand arguments = do
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
+          -- The plan names the repositories' sources, which the builder
+          -- reads.
+          , ("sourceRepositories", sourceRepositories)
           ]
     either (fail . show) pure added
 
-  let installable = renderStorePath projectDerivation <> "^out^out"
+  let installable = contextText (renderStorePath projectDerivation) <> "^out^out"
       linkArguments = maybe ["--no-link"] (\link -> ["--out-link", link]) (outLink options)
       storeArguments = maybe [] (\store -> ["--store", store]) (nixStore options)
   T.hPutStrLn stderr $ "building " <> installable

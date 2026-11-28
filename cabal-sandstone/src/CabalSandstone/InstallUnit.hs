@@ -24,6 +24,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
+import System.Nix.StringContext (ContextText, textWithoutContext)
 import Distribution.Pretty (prettyShow)
 import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
 import Distribution.Parsec (eitherParsec)
@@ -50,22 +51,22 @@ import CabalSandstone.SystemDependencies
 data SetupDependencies = SetupDependencies
   { setupPackageIds :: [Text]
   -- ^ The unit ids of the packages that @Setup.hs@ imports from.
-  , setupInstalledPackages :: [Text]
+  , setupInstalledPackages :: [ContextText]
   -- ^ The store paths of the installed packages among those and the
   -- packages that they depend on, which are not the compiler's.
   }
 
 data InstallInputs = InstallInputs
-  { installGhc :: Text
-  , installSource :: Text
+  { installGhc :: ContextText
+  , installSource :: ContextText
   -- ^ The source directory of the unit's package.
-  , installConfigureArguments :: [Text]
-  , installCompiledModules :: Maybe (Text, Text)
+  , installConfigureArguments :: [ContextText]
+  , installCompiledModules :: Maybe (ContextText, Text)
   -- ^ For a unit that is built per module: the directory tree with the
   -- objects and interfaces of its modules, and the directory of the
   -- build tree that they belong in. 'Nothing' for a unit that is built
   -- whole.
-  , installCompiledSources :: Maybe Text
+  , installCompiledSources :: Maybe ContextText
   -- ^ For a unit that is built per module and has C, C++, assembly or
   -- C-- sources: the directory tree with their objects, at their paths in
   -- the package directory.
@@ -73,13 +74,13 @@ data InstallInputs = InstallInputs
   -- ^ The build type whose hooks the Cabal library runs in-process.
   -- 'Nothing' for a unit with a custom @Setup.hs@.
   , installSetupDependencies :: SetupDependencies
-  , installBuildTools :: [Text]
+  , installBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
-  , installPkgConfigDirectoryLists :: [Text]
+  , installPkgConfigDirectoryLists :: [ContextText]
   -- ^ The files that list the pkg-config directories of the unit's
   -- pkg-config modules.
-  , installSystemDependencies :: [Text]
+  , installSystemDependencies :: [ContextText]
   , installIsRegistered :: Bool
   -- ^ Whether the unit is a library, which gets an entry in a package
   -- database.
@@ -88,22 +89,22 @@ data InstallInputs = InstallInputs
 
 -- | The variables that the builder reads, next to those that every
 -- builder gets.
-installEnvironment :: InstallInputs -> [(Text, Text)]
+installEnvironment :: InstallInputs -> [(Text, ContextText)]
 installEnvironment inputs =
   [ ("ghc", installGhc inputs)
   , ("source", installSource inputs)
   , ("configureArguments", argumentLines (installConfigureArguments inputs))
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
-  , ("outputDirectory", maybe "" snd (installCompiledModules inputs))
+  , ("outputDirectory", maybe "" (textWithoutContext . snd) (installCompiledModules inputs))
   , ("compiledSources", maybe "" id (installCompiledSources inputs))
-  , ("inLibraryBuildType", maybe "" (T.pack . prettyShow) (installInLibraryBuildType inputs))
+  , ("inLibraryBuildType", maybe "" (textWithoutContext . T.pack . prettyShow) (installInLibraryBuildType inputs))
   , ("buildTools", argumentLines (installBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (installPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (installSystemDependencies inputs))
-  , ("setupPackageIds", argumentLines (setupPackageIds (installSetupDependencies inputs)))
+  , ("setupPackageIds", argumentLines (map textWithoutContext (setupPackageIds (installSetupDependencies inputs))))
   , ("setupPackageDbs", argumentLines (setupInstalledPackages (installSetupDependencies inputs)))
   , ("isRegistered", if installIsRegistered inputs then "1" else "")
-  , ("installName", installName inputs)
+  , ("installName", textWithoutContext (installName inputs))
   ]
 
 -- | Cabal writes the prefix into the Paths module before the install
@@ -123,16 +124,16 @@ placeholderPrefix name = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> name
 configureArgumentsFor
   :: Text
   -- ^ The name of the unit's install derivation.
-  -> Text
+  -> ContextText
   -- ^ The store path of @ghc@.
-  -> [Text]
+  -> [ContextText]
   -- ^ The arguments from cabal's plan.
-  -> [Text]
+  -> [ContextText]
   -- ^ The package databases of the unit's dependencies.
-  -> [Text]
+  -> [ContextText]
 configureArgumentsFor name ghc planArguments packageDbs =
   planArguments
-    <> ["--prefix=" <> placeholderPrefix name, "--package-db=clear", "--package-db=global"]
+    <> ["--prefix=" <> textWithoutContext (placeholderPrefix name), "--package-db=clear", "--package-db=global"]
     <> map ("--package-db=" <>) packageDbs
     <> ["--with-ghc=" <> ghc <> "/bin/ghc", "--with-ghc-pkg=" <> ghc <> "/bin/ghc-pkg"]
     <> ["--ghc-option=-fobject-determinism"]

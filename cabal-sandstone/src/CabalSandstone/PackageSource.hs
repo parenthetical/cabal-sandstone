@@ -23,6 +23,7 @@ import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.Hash
 import System.Nix.StorePath (StorePath, storePathToText)
+import System.Nix.StringContext
 import System.Nix.StorePath.ContentAddressed (makeFixedOutputPath)
 import System.Process (callProcess)
 
@@ -37,28 +38,28 @@ tarballDerivation
   -> Text
   -> Text
   -- ^ The SHA-256 hash of the file, in base 16.
-  -> Either String (Derivation, StorePath)
+  -> Either String (ContextDerivation DerivationOutputs, StorePath)
 tarballDerivation fileName url sha256 = do
   digest <- decodeDigestWith Base16 sha256 :: Either String (Digest SHA256)
   let hash = HashAlgo_SHA256 :=> digest
       outputPath = makeFixedOutputPath storeDir ContentAddressMethod_Flat hash mempty (bad fileName)
   pure
-    ( Derivation
-        { name = bad fileName
-        , outputs = DerivationType_Fixed :=> Map.singleton out FixedDerivationOutput
+    ( ContextDerivation
+        { contextDerivationName = bad fileName
+        , contextDerivationOutputs = DerivationType_Fixed :=> Map.singleton out FixedDerivationOutput
             { fMethod = ContentAddressMethod_Flat
             , fHash = hash
             }
-        , inputs = mempty
-        , platform = "builtin"
-        , builder = "builtin:fetchurl"
-        , args = mempty
-        , env = Map.fromList
-            [ ("name", fileName)
-            , ("out", storePathToText storeDir outputPath)
-            , ("url", url)
-            , ("urls", url)
-            , ("outputHash", sha256)
+        , contextDerivationPlatform = "builtin"
+        , contextDerivationBuilder = "builtin:fetchurl"
+        , contextDerivationArgs = mempty
+        , contextDerivationEnv = Map.fromList
+            [ ("name", textWithoutContext fileName)
+            -- The derivation's own output, which isn't an input.
+            , ("out", textWithoutContext (storePathToText storeDir outputPath))
+            , ("url", textWithoutContext url)
+            , ("urls", textWithoutContext url)
+            , ("outputHash", textWithoutContext sha256)
             , ("outputHashAlgo", "sha256")
             , ("outputHashMode", "flat")
             , ("preferLocalBuild", "1")
@@ -70,11 +71,11 @@ tarballDerivation fileName url sha256 = do
 
 -- | The variables that 'unpackSourceBuilder' reads.
 unpackSourceEnvironment
-  :: Text
-  -> Maybe Text
+  :: ContextText
+  -> Maybe ContextText
   -- ^ The @.cabal@ file from the package index, when it is a later
   -- revision than the one in the tarball.
-  -> [(Text, Text)]
+  -> [(Text, ContextText)]
 unpackSourceEnvironment tarball cabalFile =
   [ ("tarball", tarball)
   , ("cabalFile", maybe "" id cabalFile)
