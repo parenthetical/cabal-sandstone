@@ -2894,6 +2894,119 @@ takes =with-compiler= and =program-locations=. Or cabal gets one way to
 pass a configuration to each backend, which the backend reads itself.
 The user wants to decide this with John.
 
+*** The ideals behind it
+:PROPERTIES:
+:CUSTOM_ID: backend-ideals
+:END:
+
+Collected on 2026-11-28, from [[#design-decisions][the design decisions]] and the user's choices
+since:
+- Every build goes through a backend, and cabal-install's build phase is
+  the host backend, one case among others.
+- The backend chooses every program, GHC included, and nothing from the
+  host reaches a derivation ([[#next-backend-toolchain][the toolchain from the backend]]).
+- Lazy in Nix's sense: a program is realised only when a derivation that
+  runs it has to build, and planning doesn't need the toolchain on the
+  host.
+- Planning is a pure function of values: the compiler description, the
+  global package database, the package index and the pkg-config modules.
+  The plan carries no store paths, cabal never asks whether a unit is
+  present, and cabal has no Nix concepts.
+- Cabal says what it knows, as data, instead of the backend working it
+  out again ([[#reimplemented-upstream][re-implemented upstream knowledge]]).
+- A backend gets a graph, a higher-order one, not a command ([[#build-graph-feedback][Cabal issues a
+  build graph]], [[#hooks-rules-as-graph][Cabal's hooks rules as the graph format]]).
+- Correct by construction first, then optimized; builds are repeatable
+  and shared between machines.
+- Changes help every Cabal user, so that they can go upstream
+  ([[file:CABAL_UPSTREAMING_PLAN.org][CABAL_UPSTREAMING_PLAN.org]]).
+
+*** Follow-up refactorings
+:PROPERTIES:
+:CUSTOM_ID: backend-follow-ups
+:END:
+
+The user's plan (2026-11-28), after the refactor that makes the host
+backend one case of =BuildBackend=. The suggested order: the toolchain as
+one value, a dist directory per backend, the output layout, the executor,
+then the protocol. The store and the program options need John; the
+graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are those of
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]].
+- *The toolchain as one value from the backend.* Planning gets the
+  compiler from the backend but still runs =ghc-pkg= on the host for the
+  global package database ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::871][ProjectPlanning.hs:871]]), and asks
+  for the pkg-config modules in a call of its own. One backend call would
+  give a record with the compiler, the platform, the programs, the global
+  packages and the pkg-config modules; the host backend makes the same
+  record as cabal does now. Planning is then =solveProjectPlan= and
+  =elaborateProjectPlan= over that value, as in the tool's own planner
+  ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to medium.
+- *A dist directory per backend.* The backends share =dist-newstyle='s
+  inplace package database, and only cache file names differ
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::769][Types.hs:769]]). On 2026-11-28 ghcid's plain
+  cabal stopped on inplace registrations whose dependencies only the
+  backend's store has ([[#next-backend-mode-switch][switching between the backend and plain cabal]]). Each
+  backend gets its own part of the dist layout, which replaces the cache
+  name prefix and settles the mode switch. Small to medium; review with
+  John.
+- *Where a unit's outputs are, as a backend property.* =list-bin=,
+  =binDirectories=, =binDirectoryFor= and the test executable directory
+  branch on =pkgConfigBuildBackendInplaceUnitsDirectory=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::2902][ProjectPlanning.hs:2902]], [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4716][ProjectPlanning.hs:4716]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4395][ProjectPlanning.hs:4395]]). One function per backend says where a
+  unit's installed files and executables are. Small; it mostly falls out
+  of the dist directory per backend.
+- *The executor as the host backend's build step.* =rebuildTargets= runs
+  for every backend: a program builds first, then cabal's phases register
+  its units and build what it left, such as repl and haddock targets,
+  with =backendInstalledFiles= threaded through ProjectBuilding.hs and
+  UnpackedPackage.hs ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::642][ProjectBuilding.hs:642]]). Building units
+  becomes the backend's operation: the host backend's is =rebuildTargets=,
+  and a program returns what it built and what it leaves, which the
+  orchestration hands to the host backend. The per-unit =Maybe= and the
+  separate registration path go. Medium to large.
+- *Store values out of the plan.* [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]]: the readers take
+  the store's layout as an argument instead of =ElaboratedSharedConfig=
+  carrying the store's database and directory. The store is a backend
+  property already (=buildBackendStoreDirectory=), so the plan stops
+  depending on it, and backends and machines can share the plan's cache.
+  Medium; can go upstream.
+- *Program options as backend configuration.* =-w=, =with-hc-pkg=,
+  =--with-PROGRAM=, =program-locations= and =extra-prog-path= are in the
+  general project config; the host backend uses them and a program
+  rejects them ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::186][BuildBackend.hs:186]]). They move
+  into the host backend's configuration, and each backend gets one of its
+  own: the question for John above. Design first.
+- *What cabal runs on the host, through the backend.* Registration runs
+  =ghc-pkg recache= on the host ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::343][BuildBackend.hs:343]]),
+  and =cabal repl= and tests run =ghc= there, so for us GHC has to be
+  realised. An operation that names the program to run lets a program
+  backend realise it then. With a compiler description that names GHC by
+  deriving path, GHC becomes lazy too.
+- *A versioned, structured protocol.* The plan file is plain =Binary=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::203][BuildBackend.hs:203]], read by
+  [[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs::46][ProjectPlan.hs:46]]), so a fork and a backend from different commits fail
+  to decode it or decode garbage. Cabal's =Structured= encoding checks a
+  hash of the types; the line-based commands get =Structured= requests
+  and answers too. Small.
+- *A backend for every command.* Only =establishProjectBaseContext= reads
+  =CABAL_BUILD_BACKEND= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::281][ProjectOrchestration.hs:281]]), so =cabal
+  install= outside a project and its temporary project use the host
+  backend and cabal's store ([[#known-gaps][the known gaps]]). Choosing the backend where
+  the global context is made gives every command one. Small to medium.
+- *Store entries through one operation, registered before they appear.*
+  A program links a unit into the store before cabal registers it, where
+  the host backend uses =newStoreEntry=, which builds into =incoming=,
+  registers and renames ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::169][Store.hs:169]]). One backend operation installs a unit
+  into the store and registers it under =newStoreEntry='s lock. Small to
+  medium.
+- *Towards the graph.* Each record that the fork writes (=GhcCall=, the
+  splice calls, the extra-source calls) is the command of a step;
+  preprocessor runs, links, the =Setup.hs= compile and the components'
+  file lists come next ([[#next-fork-changes][the Cabal changes]]). Once a unit's steps are records,
+  the host backend's executor runs them and ours translates them: Cabal
+  describes its steps as rules. Large; the long-term direction.
+
 ** System dependencies as a map
 :PROPERTIES:
 :CUSTOM_ID: system-dependency-map
