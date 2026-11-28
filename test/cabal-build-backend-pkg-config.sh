@@ -14,7 +14,6 @@ source "$repository/test/lib.sh"
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
-ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 
 export CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend
 export CABAL_DIR=$scratch/cabal
@@ -30,7 +29,7 @@ echo "-- $scratch" >> "$scratch/project/src/GObjectNames.hs"
 run_cabal() {
   local log=$1
   shift
-  (cd "$scratch/project" && "$cabal" "$@" -w "$ghc/bin/ghc") > "$log" 2>&1 || { cat "$log"; exit 1; }
+  (cd "$scratch/project" && "$cabal" "$@") > "$log" 2>&1 || { cat "$log"; exit 1; }
 }
 
 expect_in_log() {
@@ -69,7 +68,7 @@ expect_in_log "$scratch/bench.log" "benchmark: gint" "cabal bench ran the benchm
 # the library.
 printf 'import GObjectNames\ntypeName 24 >>= putStrLn\n:quit\n' > "$scratch/repl-input"
 for target in gobject-names print-type-name; do
-  (cd "$scratch/project" && "$cabal" repl "$target" -w "$ghc/bin/ghc" < "$scratch/repl-input") > "$scratch/repl-$target.log" 2>&1 \
+  (cd "$scratch/project" && "$cabal" repl "$target" < "$scratch/repl-input") > "$scratch/repl-$target.log" 2>&1 \
     || { cat "$scratch/repl-$target.log"; exit 1; }
   expect_in_log "$scratch/repl-$target.log" "ghci> gint" "cabal repl $target called into gobject"
 done

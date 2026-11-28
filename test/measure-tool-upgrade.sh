@@ -27,7 +27,6 @@ tool_source=$root/tool-source
 mkdir -p "$logs"
 
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
-ghc=$(nix-build "$repository" -A testGhc --no-out-link)/bin/ghc
 export CABAL_DIR=$root/cabal-dir
 
 # A copy of the repository whose tool gets a comment of its own per version.
@@ -64,7 +63,7 @@ fresh_checkout_build() {
   rm -rf "$project/dist-newstyle"
   start=${EPOCHREALTIME/./}
   (cd "$project" && CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-    "$cabal" build all --enable-tests --enable-benchmarks -j -w "$ghc") > "$log" 2>&1 \
+    "$cabal" build all --enable-tests --enable-benchmarks -j) > "$log" 2>&1 \
     || { tail -30 "$log"; echo "FAILED: $log" >&2; exit 1; }
   end=${EPOCHREALTIME/./}
   local tenths=$(( (end - start) / 100000 ))

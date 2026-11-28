@@ -46,7 +46,7 @@ find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scra
 run_cabal() {
   local directory=$1 log=$2
   shift 2
-  (cd "$directory" && "$cabal" "$@" -w "$ghc/bin/ghc") > "$log" 2>&1 || { cat "$log"; exit 1; }
+  (cd "$directory" && "$cabal" "$@") > "$log" 2>&1 || { cat "$log"; exit 1; }
   # ghc --make prints these when cabal compiles modules itself.
   if grep '\] Compiling ' "$log" | grep -v 'interpreted'; then
     echo "FAIL: cabal compiled modules itself" >&2
@@ -63,6 +63,18 @@ expect_backend_not_run() {
   echo "ok: cabal didn't run the build backend"
 }
 
+# The backend chooses the compiler, so cabal stops on -w.
+if (cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/compiler-option.log" 2>&1; then
+  echo "FAIL: cabal built with -w and a build backend" >&2
+  exit 1
+fi
+if ! grep -q 'with-compiler (-w)' "$scratch/compiler-option.log"; then
+  cat "$scratch/compiler-option.log"
+  echo "FAIL: cabal didn't name -w when it stopped" >&2
+  exit 1
+fi
+echo "ok: cabal stopped on -w"
+
 run_cabal "$scratch/project" "$scratch/first.log" build all
 expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
 garbage_collector_roots=$(nix-store --gc --print-roots)
@@ -76,7 +88,7 @@ for unit_link in $unit_links; do
   fi
 done
 echo "ok: the units' links are garbage collector roots"
-report=$(cd "$scratch/project" && "$cabal" list-bin report -w "$ghc/bin/ghc")
+report=$(cd "$scratch/project" && "$cabal" list-bin report)
 case $report in
   "$scratch/project/dist-newstyle/build-backend/"*) echo "ok: list-bin names the backend's output" ;;
   *) echo "FAIL: list-bin printed $report" >&2; exit 1 ;;
@@ -99,7 +111,7 @@ if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/test.log"
 fi
 echo "ok: cabal test ran the test suite"
 
-(cd "$scratch/project" && echo ':quit' | "$cabal" repl report -w "$ghc/bin/ghc") > "$scratch/repl.log" 2>&1 || { cat "$scratch/repl.log"; exit 1; }
+(cd "$scratch/project" && echo ':quit' | "$cabal" repl report) > "$scratch/repl.log" 2>&1 || { cat "$scratch/repl.log"; exit 1; }
 if ! grep -q "modules\? loaded" "$scratch/repl.log"; then
   cat "$scratch/repl.log"
   echo "FAIL: cabal repl didn't load the library" >&2
@@ -123,7 +135,7 @@ expect_not_built "$scratch/checkout.log" "-inplace.drv" "linking and installing 
 expect_not_built "$scratch/checkout.log" "-inplace-report.drv" "linking and installing the executable"
 expect_not_built "$scratch/checkout.log" "-inplace.drv.drv" "a library's unit plan"
 expect_not_built "$scratch/checkout.log" "project.drv.drv" "the project derivation"
-expect_output "$(cd "$scratch/checkout" && "$cabal" run report -v0 -w "$ghc/bin/ghc")" "total area: 16"
+expect_output "$(cd "$scratch/checkout" && "$cabal" run report -v0)" "total area: 16"
 
 # The directory of a package at the project root is the checkout itself,
 # whose name differs between checkouts. A second checkout of such a
@@ -143,7 +155,7 @@ expect_not_built "$scratch/root-package-checkout.log" "project.drv.drv" "the pro
 # -hisuf dyn_hi.
 run_cabal "$scratch/project" "$scratch/dynamic.log" build all --enable-executable-dynamic
 expect_compiled "$scratch/dynamic.log" "Main "
-dynamic_report=$(cd "$scratch/project" && "$cabal" list-bin report --enable-executable-dynamic -w "$ghc/bin/ghc")
+dynamic_report=$(cd "$scratch/project" && "$cabal" list-bin report --enable-executable-dynamic)
 expect_output "$("$dynamic_report")" "total area: 16"
 if ! ldd "$dynamic_report" | grep -q 'libHS'; then
   echo "FAIL: $dynamic_report isn't linked against Haskell shared libraries" >&2

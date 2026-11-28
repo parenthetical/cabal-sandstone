@@ -14,7 +14,6 @@ source "$repository/test/lib.sh"
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
-ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 
 export CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend
 export CABAL_DIR=$scratch/cabal
@@ -24,7 +23,7 @@ cp -r "$repository/test/fixtures/simple-library" "$scratch/project"
 find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scratch" {} \;
 
 if (cd "$scratch/project" && CABAL_SANDSTONE_PROJECT_DERIVATION_FILE=$scratch/project-derivation \
-      "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/write.log" 2>&1; then
+      "$cabal" build all) > "$scratch/write.log" 2>&1; then
   cat "$scratch/write.log"
   echo "FAIL: cabal build succeeded without the units" >&2
   exit 1
@@ -40,6 +39,6 @@ nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivation
   build -L --no-link "$project_derivation" > "$scratch/nix-build.log" 2>&1 || { cat "$scratch/nix-build.log"; exit 1; }
 expect_compiled "$scratch/nix-build.log" "A B Nested.C "
 
-(cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/build.log" 2>&1 || { cat "$scratch/build.log"; exit 1; }
+(cd "$scratch/project" && "$cabal" build all) > "$scratch/build.log" 2>&1 || { cat "$scratch/build.log"; exit 1; }
 expect_compiled "$scratch/build.log" ""
 echo "ok: cabal build found the units that nix build built"

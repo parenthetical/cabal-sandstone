@@ -14,10 +14,9 @@ source "$repository/test/lib.sh"
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
-ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 
 (cd "$repository" && CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-  "$cabal" build cabal-sandstone:exes -w "$ghc/bin/ghc") > "$scratch/self-build.log" 2>&1 \
+  "$cabal" build cabal-sandstone:exes) > "$scratch/self-build.log" 2>&1 \
   || { tail -50 "$scratch/self-build.log"; exit 1; }
 if grep '\] Compiling ' "$scratch/self-build.log" | grep -v 'interpreted'; then
   echo "FAIL: cabal compiled modules itself" >&2
@@ -25,7 +24,7 @@ if grep '\] Compiling ' "$scratch/self-build.log" | grep -v 'interpreted'; then
 fi
 built_executable() {
   (cd "$repository" && CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-    "$cabal" list-bin "exe:$1" -w "$ghc/bin/ghc")
+    "$cabal" list-bin "exe:$1")
 }
 built=$(built_executable cabal-sandstone)
 echo "ok: the tool built itself: $built"
@@ -49,9 +48,9 @@ chmod +x "$backend"
 cp -r "$repository/test/fixtures/two-packages" "$scratch/project"
 find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scratch" {} \;
 (cd "$scratch/project" && CABAL_DIR=$scratch/cabal CABAL_BUILD_BACKEND=$backend \
-  "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/project.log" 2>&1 \
+  "$cabal" build all) > "$scratch/project.log" 2>&1 \
   || { cat "$scratch/project.log"; exit 1; }
 expect_compiled "$scratch/project.log" "Main Report Shapes Shapes.Area "
 report=$(cd "$scratch/project" && CABAL_DIR=$scratch/cabal CABAL_BUILD_BACKEND=$backend \
-  "$cabal" list-bin report -w "$ghc/bin/ghc")
+  "$cabal" list-bin report)
 expect_output "$("$report")" "total area: 16"

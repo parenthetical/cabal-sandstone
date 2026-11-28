@@ -51,11 +51,19 @@ backend_of() {
   esac
 }
 
+# The backend chooses the compiler itself and rejects -w.
+compiler_flags() {
+  case $1 in
+    cabal) echo -w "$ghc" ;;
+    sandstone) ;;
+  esac
+}
+
 build() {
   local tool_name=$1 mode=$2
   # shellcheck disable=SC2046
   (cd "$project" && CABAL_BUILD_BACKEND=$(backend_of "$tool_name") \
-    "$cabal" build all --enable-tests --enable-benchmarks -j -w "$ghc" $(mode_flags "$mode"))
+    "$cabal" build all --enable-tests --enable-benchmarks -j $(compiler_flags "$tool_name") $(mode_flags "$mode"))
 }
 
 # ghc --make prints a line per module for cabal; Nix prints a line per

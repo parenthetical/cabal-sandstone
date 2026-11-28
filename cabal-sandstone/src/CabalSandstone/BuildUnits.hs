@@ -5,6 +5,7 @@
 -- the host finds them.
 module CabalSandstone.BuildUnits
   ( buildUnitsCommand
+  , compilerDescriptionCommand
   , pkgConfigModulesCommand
   , unitEnvironmentCommand
   ) where
@@ -41,7 +42,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
-import CabalSandstone.CompilerDescription (requireSupportedCompiler)
+import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
@@ -120,6 +121,35 @@ unitEnvironmentCommand planFile unitIdText environmentDirectory = do
         <> ["extra-lib-dir " <> path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
         <> ["path " <> path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
 
+-- | Build the compiler description of the backend's GHC, with the
+-- programs of its system dependencies, make the link point at it, and
+-- print its path. cabal plans with that compiler and those programs.
+compilerDescriptionCommand :: FilePath -> IO ()
+compilerDescriptionCommand link = do
+  ghc <- backendGhc
+  systemDependencies <- backendSystemDependencies
+  tools <- toolsOfWrapper
+  builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
+  daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
+  descriptionDerivationOrError <- runStoreRpc daemon $ do
+    Right inserted <- insertDerivation declaredStoreOps (compilerDescriptionDerivation builders tools ghc systemDependencies)
+    pure inserted
+  descriptionDerivation <- either (fail . show) pure descriptionDerivationOrError
+  putStrLn =<< buildLinked link (built (opaque descriptionDerivation))
+
+-- | The GHC that the backend builds with, from CABAL_SANDSTONE_GHC.
+backendGhc :: IO SingleDerivedPath
+backendGhc =
+  lookupEnv "CABAL_SANDSTONE_GHC" >>= \case
+    Just derivingPath | not (null derivingPath) -> either fail pure (parseDerivingPath (T.pack derivingPath))
+    _ -> fail "the build backend needs CABAL_SANDSTONE_GHC, the deriving path of the GHC that it builds with"
+
+-- | The deriving paths in CABAL_SANDSTONE_SYSTEM_DEPENDENCIES.
+backendSystemDependencies :: IO [SingleDerivedPath]
+backendSystemDependencies =
+  traverse (either fail pure . parseDerivingPath . T.pack) . words . maybe "" id
+    =<< lookupEnv "CABAL_SANDSTONE_SYSTEM_DEPENDENCIES"
+
 -- | The library-name map that CABAL_SANDSTONE_LIBRARY_MAP names, built.
 builtLibraryMap :: IO (Maybe LibraryMap)
 builtLibraryMap = do
@@ -164,9 +194,8 @@ buildUnitsCommand planFile unitsFile = do
   builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
   daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
   storeArguments <- maybe [] (\store -> ["--store", store]) <$> lookupEnv "CABAL_SANDSTONE_STORE"
-  systemDependencies <-
-    traverse (either fail pure . parseDerivingPath . T.pack) . words . maybe "" id
-      =<< lookupEnv "CABAL_SANDSTONE_SYSTEM_DEPENDENCIES"
+  backendGhcDerivingPath <- backendGhc
+  systemDependencies <- backendSystemDependencies
   pkgConfigMap <-
     traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
       =<< lookupEnv "CABAL_SANDSTONE_PKG_CONFIG_MAP"
@@ -174,8 +203,8 @@ buildUnitsCommand planFile unitsFile = do
     traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
       =<< lookupEnv "CABAL_SANDSTONE_LIBRARY_MAP"
 
-  -- The derivations run the compiler that cabal planned with, so it has
-  -- to be in the store.
+  -- The derivations run the compiler from the backend's compiler
+  -- description, which cabal planned with.
   compilerPath <- case lookupProgram ghcProgram (pkgConfigCompilerProgs sharedConfig) of
     Just configured -> canonicalizePath (programPath configured)
     Nothing -> fail "cabal's plan doesn't name ghc"
@@ -234,11 +263,8 @@ buildUnitsCommand planFile unitsFile = do
         (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
       let sources = directorySources <> tarballSources
 
-      compilerDescription <- insertBuilder $
-        builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
-          [ ("ghc", rendered ghc)
-          , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          ]
+      -- The same derivation as cabal planned with.
+      compilerDescription <- insertBuilder $ compilerDescriptionDerivation builders tools backendGhcDerivingPath systemDependencies
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
       insertBuilder $

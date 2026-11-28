@@ -42,6 +42,7 @@ import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
+import CabalSandstone.CompilerDescription (compilerDescriptionDerivation)
 import CabalSandstone.Derivations
 import CabalSandstone.LockFile
 import CabalSandstone.Project (packageSourceLines)
@@ -272,11 +273,7 @@ buildCommand arguments = do
       sources <- forM sourceCopies $ \(directory, copy) ->
         (,) directory <$> insert copy (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
 
-      compilerDescription <- insertBuilder $
-        builderDerivation builders tools "compiler-description" ValueOutput CompilerDescriptionBuilder
-          [ ("ghc", rendered ghc)
-          , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          ]
+      compilerDescription <- insertBuilder $ compilerDescriptionDerivation builders tools ghc systemDependencies
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
       packageIndex <- for allCabalHashes $ \archive ->

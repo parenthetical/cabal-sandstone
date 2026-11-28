@@ -14,7 +14,6 @@ trap 'rm -rf "$scratch"' EXIT
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
 older_ghc_derivation=$(nix-instantiate "$repository" -A pkgs.haskell.compiler.ghc9103)
-older_ghc=$(nix-build "$repository" -A pkgs.haskell.compiler.ghc9103.out --no-out-link)
 expected_error="cabal-sandstone needs GHC 9.14 or later, not ghc-9.10.3"
 
 cp -r "$repository/test/fixtures/two-packages" "$scratch/project"
@@ -31,7 +30,8 @@ expect_rejected() {
 
 if (cd "$scratch/project" &&
       CABAL_DIR=$scratch/cabal CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend \
-      "$cabal" build all -w "$older_ghc/bin/ghc") > "$scratch/backend.log" 2>&1; then
+      CABAL_SANDSTONE_GHC="$older_ghc_derivation^out" \
+      "$cabal" build all) > "$scratch/backend.log" 2>&1; then
   echo "FAIL: the build backend built with GHC 9.10.3" >&2
   exit 1
 fi

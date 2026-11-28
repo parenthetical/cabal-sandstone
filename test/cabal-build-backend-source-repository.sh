@@ -15,7 +15,6 @@ source "$repository/test/lib.sh"
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
-ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 
 export CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend
 export CABAL_DIR=$scratch/cabal
@@ -76,7 +75,7 @@ main = putStrLn (greet "world")
 -- $scratch
 EOF
 
-(cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/first.log" 2>&1 || { cat "$scratch/first.log"; exit 1; }
+(cd "$scratch/project" && "$cabal" build all) > "$scratch/first.log" 2>&1 || { cat "$scratch/first.log"; exit 1; }
 expect_compiled "$scratch/first.log" "Greeting Main "
 greeting_unit=$(cd "$scratch/project/dist-newstyle/build-backend/store/ghc-"* && ls -d greeting-0.1-*)
 echo "ok: the backend linked $greeting_unit in the project's store"
@@ -85,12 +84,12 @@ if ! grep -rq "$greeting_unit" "$scratch/project/dist-newstyle/build-backend/sto
   exit 1
 fi
 echo "ok: cabal registered $greeting_unit in the project's store"
-expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0 -w "$ghc/bin/ghc")" "hello, world"
+expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0)" "hello, world"
 
 # The repository's package is installed, so the next build doesn't ask the
 # backend for it.
 echo "-- an edit" >> "$scratch/project/app/Main.hs"
-(cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/edited.log" 2>&1 || { cat "$scratch/edited.log"; exit 1; }
+(cd "$scratch/project" && "$cabal" build all) > "$scratch/edited.log" 2>&1 || { cat "$scratch/edited.log"; exit 1; }
 requested=$(cut -f 1 "$scratch/project/dist-newstyle/tmp/build-backend-units")
 if [ "$requested" != "hello-0.1-inplace-hello" ]; then
   echo "FAIL: cabal asked the backend for '$requested'" >&2

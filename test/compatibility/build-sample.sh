@@ -170,7 +170,7 @@ run_logged() {
 backend_build() {
   local project=$1 log=$2
   (cd "$project" && CABAL_BUILD_BACKEND=$results/programs/tool/bin/cabal-sandstone-build-backend \
-     run_logged "$log" "$cabal" build all -w "$ghc")
+     run_logged "$log" "$cabal" build all)
 }
 
 killed_derivations() {
@@ -204,7 +204,7 @@ prepare_package() {
         run_logged "$logs/plan-check.log" "$cabal" build all --dry-run --builddir=dist-plan-check -w "$ghc"); then
     (cd "$project" && CABAL_BUILD_BACKEND=$results/programs/tool/bin/cabal-sandstone-build-backend \
        CABAL_SANDSTONE_PROJECT_DERIVATION_FILE=$logs/project-derivation \
-       run_logged "$logs/project-derivation.log" "$cabal" build all -w "$ghc") || true
+       run_logged "$logs/project-derivation.log" "$cabal" build all) || true
   else
     touch "$logs/no-plan"
   fi
