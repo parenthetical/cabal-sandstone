@@ -2342,12 +2342,21 @@ Smaller:
   caches send, and what a sandbox gets when the executable is an input.
   Outside Nix the strings cost nothing. With split sections, GHC puts each
   top-level binding in a section of its own, and the linker's
-  =--gc-sections= drops the unused ones, the strings among them. It
-  matters for executables that users build with the backend and ship;
-  the tool that the backend runs is nixpkgs' build.
-  The costs: larger object files and static libraries, longer links, and
-  outputs that differ from plain cabal's, which leaves it off by default.
-  A policy choice for the user and John. Not tried with the backend.
+  =--gc-sections= drops the unused ones, the strings among them.
+  During development it costs no space, since GHC and the libraries are
+  in the store anyway. An executable that someone builds with the backend
+  and ships is different: substituting it, copying it or putting its
+  closure in a container image brings the library and GHC along, about
+  4 GB that it never reads. That happens to executables that link a
+  library whose =Paths_= strings survive the link, such as Cabal or a
+  package that finds its data files through =Paths_=; the tool that the
+  backend runs is nixpkgs' build. Checked on the self-built tool only; a
+  fixture with =data-files= would show it for a user's project.
+  The costs of split sections: larger object files and static libraries,
+  longer links, and outputs that differ from plain cabal's, which leaves
+  it off by default. Not tried with the backend.
+  *For John, later:* the user wants to discuss this with John before
+  anyone works on it.
 
 * Upstream bugs
 :PROPERTIES:
