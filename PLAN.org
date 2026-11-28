@@ -70,41 +70,48 @@ self-build passed on its second run, after [[#signal-9-kills][a signal 9 kill]] 
 first. The branch is pushed, and the flake's =hnix-store-source= names it
 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::51131b0b0db0be923e264715beec9d128cce84f1][51131b0]]).
 
+- Text with string context ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::63ecf29818e431961101aca3f493d732b0ad7233][63ecf29]]): =System.Nix.StringContext= has
+  =StringContextElem=, which mirrors Nix's =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]])
+  and reads and writes Nix's text form, =ContextText=, and
+  =derivationFromContext=, which takes a derivation's inputs from the
+  context of its builder, args and env. sandstone's =insertDerivation=
+  takes a =ContextDerivation= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::b5a5053f175c1b09a148c59763a1584285aecf5c][b5a5053]]), so =withMentionedInputs= and its
+  scan of the text are gone, and the tool's =rendered= and
+  =renderStorePath= return =ContextText= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29a18a195b15aefdbdd92bd2653d4e24abbf936c][29a18a1]]). The scan found plain
+  store paths only, so an output missing from a derivation's input list
+  went unnoticed until its builder ran. Two inputs that no text named
+  got variables of their own: the project derivations' source
+  repositories and planned programs. Text from Cabal still gets its
+  store paths by a scan, =textWithStorePathsAsContext=
+  ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::160][Derivations.hs:160]]), until [[#next-ghc-call-record][Cabal's GHC call as a record]].
+Two upstream bugs were fixed on the way ([[#upstream-bugs][upstream bugs]]). After the
+string context, the 33 tests and the NixOS module's evaluation passed,
+and the self-build passed on its third run, after two [[#signal-9-kills][signal 9 kills]].
+
+The forks and the main repository are pushed. The flake builds the
+tool again ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3d43802d55fce5358246de3fe7bc15d15d1ab377][3d43802]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::7e522e687520c04c3e10b15ba201d4cffdb95c1a][7e522e6]]): its lock had older commits of
+sandstone, cabal and haskell.nix. sandstone builds on its own with the
+fork's hnix-store, and its demo with =^= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::cb7f42d0575e7264260da3b8cf66fa032b8216b1][cb7f42d]], b5a5053). A checkout
+without =--recursive= stops with a message that names the git command
+([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::5011dbd9682a708efbff06a02eb84f932320bf98][5011dbd]]). The NixOS module's evaluation needs =--read-write-mode=
+after a flake input changes ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::3cf019c7f966d6dace5dcc8c88f3c686b083a708][3cf019c]]).
+
 Left:
-- The flake doesn't build: [[file:flake.lock][flake.lock]] locks sandstone at ffe90f3,
-  which lacks this session's sandstone commits, and cabal and haskell.nix
-  at older commits too. It builds once sandstone's =cabal-sandstone= and
-  cabal's =cabal-build-backend= are pushed and their inputs updated.
-- A checkout needs =git submodule update --init --recursive=: hnix-store's
-  overlay reads test data from its own submodule, the Nix repository.
-- The hnix-store commit that sandstone builds with on its own
-  (=sandstone/dep/hnix-store=, =sandstone/cabal.project=) predates these
-  functions, so sandstone doesn't build on its own. Its demo
-  ([[file:sandstone/default.nix][sandstone/default.nix]]) passes deriving paths with =!=, which needs =^=
-  once that commit moves.
-- To discuss upstream first: a string type with store path context, so
-  that =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) doesn't scan derivation
-  text for store paths. The scan finds plain store paths only, not the
-  placeholders of other derivations' outputs, so an output missing from
-  a derivation's input list goes unnoticed until its builder runs. What
-  exists (2026-11-28):
-  - Nix's =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]]) is =Opaque= or =Built=,
-    the two cases of =SingleDerivedPath= (with outputs of dynamic
-    derivations), or =DrvDeep=, a =.drv= with its whole build closure.
-    =derivationStrict= turns =Opaque= and =Built= into inputs as
-    hnix-store's =derivationInputsFromSingleDerivedPath= does; =DrvDeep=
-    needs the store, to compute the closure and read each derivation.
-  - hnix's =NixString= ([[https://github.com/haskell-nix/hnix/blob/b2ac3b41a3600cb0a2d8e9d6e9b04268ea0b7bdb/src/Nix/String.hs][String.hs]]) has a set of =StringContext=, a path as
-    text with a flavor: =DirectPath=, =AllOutputs= or =DerivationOutput=.
-    It has one level of outputs, and =AllOutputs= fails with "Not
-    implemented" when it becomes inputs. hnix has its own text-only
-    =Derivation= and ATerm code instead of hnix-store's, and its bounds
-    (=hnix-store-core < 0.9=) exclude hnix-store's current version.
-  A type in hnix-store-core that mirrors Nix's, a =SingleDerivedPath= or
-  a =DrvDeep= store path, would serve both: our derivations get their
-  inputs from their text, and hnix could build hnix-store's =Derivation=
-  and drop its own types, ATerm code and fixed-output path code, with
-  [[#upstream-bugs][its bugs]].
+- sandstone on its own builds with its nixpkgs' default GHC, 9.10. The
+  overrides that GHC 9.14 needs for sandstone's dependencies are in the
+  main repository's [[file:default.nix][default.nix]] only; moving them into sandstone's
+  would let sandstone build with 9.14 on its own too.
+- A string context of a derivation with its whole closure
+  (=StringContextElem_DrvDeep=) needs a store to list the closure;
+  sandstone fails on one, and no derivation here has one.
+- hnix's =NixString= ([[https://github.com/haskell-nix/hnix/blob/b2ac3b41a3600cb0a2d8e9d6e9b04268ea0b7bdb/src/Nix/String.hs][String.hs]]) is hnix's own string context type: a path as
+  text with a flavor, =DirectPath=, =AllOutputs= or =DerivationOutput=,
+  with one level of outputs, and =AllOutputs= fails with "Not
+  implemented" when it becomes inputs. hnix has its own text-only
+  =Derivation= and ATerm code too, and its bounds (=hnix-store-core <
+  0.9=) exclude hnix-store's current version. With =StringContextElem=,
+  hnix could build hnix-store's =Derivation= and drop its own types,
+  ATerm code and fixed-output path code, with [[#upstream-bugs][its bugs]].
 
 ** Cabal's GHC call as a record
 :PROPERTIES:
@@ -123,7 +130,8 @@ parses the strings again ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]] 
   fields (=ghcOptNumJobs=, =ghcOptMode=, =ghcOptObjDir= and the like)
   instead of strings, and render with =renderGhcOptions=. That removes
   =dropParallelFlags=, =outputDirectoryOf= and the parsing of =-X= and
-  =-I=.
+  =-I=. The record's paths are typed, so the flags get their string
+  context from them, and =textWithStorePathsAsContext= goes.
 - Handle every call: each way that Cabal can't merge into one call with
   =-dynamic-too= is a call of its own, such as profiling. Today a profiled
   library gets no =.p_o= and =.p_hi= files ([[#known-gaps][the known gaps]]).
@@ -1958,7 +1966,11 @@ Reruns pass.
   once more on their own, natskell passed.
 - On 2026-11-28 at about 01:15, [[file:test/self-build.sh][test/self-build.sh]] lost
   =compile-Data.Vector.Arbitrary= (hnix-store-tests), right after the
-  whole suite had run; the rerun passed.
+  whole suite had run; the rerun passed. Later that day it lost
+  =compile-Distribution.Types.PkgconfigVersion= right after the suite,
+  then =compile-Distribution.Types.Flag= 11 seconds into its rerun, with
+  nothing else running, both of Cabal-syntax and with empty build logs;
+  the third run passed.
 
 ** Ideas
 :PROPERTIES:
@@ -2193,11 +2205,12 @@ cabal-install's planning and fetching:
 
 hnix-store, where an upstream fix removes our copy. The copies of
 ATerm writing, deriving paths, store path names, store path splitting,
-the connection, garbage collector roots and =NIX_REMOTE= are gone since
-the [[#next-hnix-store][hnix-store fixes]]. Left:
-- =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) scans a derivation's text for
-  store paths to declare as inputs, which is Nix's string context done
-  again; an upstream idea is a string type with context in hnix-store.
+the connection, garbage collector roots, =NIX_REMOTE= and the scan of
+derivations' text for their inputs are gone since the [[#next-hnix-store][hnix-store fixes]].
+Left:
+- =textWithStorePathsAsContext= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::160][Derivations.hs:160]]) scans text from
+  Cabal, such as =ghc='s flags, for the store paths it names, since
+  Cabal hands over its calls as strings ([[#next-ghc-call-record][Cabal's GHC call as a record]]).
 
 Nix's derivation features:
 - Lists and records go into environment variables as lines and tabs
@@ -2410,8 +2423,8 @@ derivation's inputs are the outputs of every module it reads.
 :END:
 
 - Nix doesn't find a built output when a derivation mentions a store path
-  that it doesn't declare as an input. Sandstone declares every mentioned
-  path.
+  that it doesn't declare as an input. Sandstone's derivations take their
+  inputs from the context of their text.
 - Nix 2.36 rejects a derivation whose inputs aren't in the order of their
   store paths as text; fixed upstream in hnix-store
   ([[https://github.com/haskell-nix/hnix-store/pull/329][hnix-store#329]]), whose order sandstone's derivations follow.
