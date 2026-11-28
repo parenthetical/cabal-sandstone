@@ -1,0 +1,63 @@
+#!/usr/bin/env bpftrace
+// Logs each SIGKILL of a live process with its sender's kernel stack, and
+// for the Nix daemon's workers (named "exe", since the daemon starts them
+// through /proc/self/exe) the reads and Nix functions that lead to a kill.
+// Run as root. Result 1 means the kernel ignored the signal, so those are
+// left out. The uprobe paths are for Nix 2.36.0; for another Nix,
+// `ldd $(readlink -f $(command -v nix-daemon))` prints them.
+
+tracepoint:signal:signal_generate
+/args.sig == 9 && args.result != 1/
+{
+  time("%H:%M:%S ");
+  printf("%llu SIGKILL from pid %d tid %d uid %d (%s) to pid %d (%s) result %d%s\n",
+         nsecs, pid, tid, uid, comm, args.pid, args.comm, args.result, kstack(12));
+}
+
+tracepoint:syscalls:sys_enter_kill
+/uid == 0 && comm == "exe" && args.sig == 9/
+{
+  printf("%llu worker %d kill(%d, SIGKILL)\n", nsecs, pid, args.pid);
+}
+
+tracepoint:syscalls:sys_enter_read
+/uid == 0 && comm == "exe"/
+{
+  @readDescriptor[tid] = args.fd;
+}
+
+tracepoint:syscalls:sys_exit_read
+/uid == 0 && comm == "exe" && args.ret <= 0/
+{
+  printf("%llu worker %d read(%d) returned %d\n", nsecs, pid, @readDescriptor[tid], args.ret);
+}
+
+tracepoint:syscalls:sys_exit_read
+/uid == 0 && comm == "exe"/
+{
+  delete(@readDescriptor, tid);
+}
+
+uprobe:/nix/store/bz2liswggq7ad7gm2m64w0j942l76j3z-nix-store-2.36.0/lib/libnixstore.so.2.36.0:_ZN3nix25UnixDerivationBuilderImpl14unprepareBuildEv
+/comm == "exe"/
+{
+  printf("%llu worker %d unprepareBuild builder %p\n", nsecs, pid, arg0);
+}
+
+uprobe:/nix/store/bz2liswggq7ad7gm2m64w0j942l76j3z-nix-store-2.36.0/lib/libnixstore.so.2.36.0:_ZN3nix25UnixDerivationBuilderImpl9killChildEv
+/comm == "exe"/
+{
+  printf("%llu worker %d killChild builder %p\n", nsecs, pid, arg0);
+}
+
+uprobe:/nix/store/a27523rsd16byjzy2n2gj3shnx4iz74d-nix-util-2.36.0/lib/libnixutil.so.2.36.0:_ZN3nix3Pid4killEb
+/comm == "exe"/
+{
+  printf("%llu worker %d Pid::kill pid %d\n", nsecs, pid, *(int32 *) arg0);
+}
+
+uprobe:/nix/store/a27523rsd16byjzy2n2gj3shnx4iz74d-nix-util-2.36.0/lib/libnixutil.so.2.36.0:_ZN3nix8killUserEj
+/comm == "exe"/
+{
+  printf("%llu worker %d killUser(%d)\n", nsecs, pid, arg0);
+}
