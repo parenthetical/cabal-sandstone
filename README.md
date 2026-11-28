@@ -148,6 +148,15 @@ The links in `dist-newstyle/build-backend` are garbage collector roots, so
 Once you delete `dist-newstyle`, the next garbage collection can remove
 them, unless another project's links still point at them.
 
+## Building from a checkout
+
+Clone with `git clone --recurse-submodules`, or run `git submodule update
+--init --recursive` in a checkout: the forks are submodules, and hnix-store
+has a submodule of its own, the Nix repository, whose test data its Nix
+expressions read. `nix-build -A cabal-sandstone` then builds the tool from
+the checkout, and `nix build .#cabal-sandstone` from the branches that
+[flake.lock](flake.lock) names.
+
 ## Limits
 
 - It runs on x86_64-linux only, because the backend writes all its

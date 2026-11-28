@@ -5,9 +5,11 @@
   cabalSource ? ./cabal,
   haskellNixSource ? ./haskell.nix,
   # hnix-store's overlay reads test data from its own submodule, the Nix
-  # repository, so the checkout needs `git submodule update --init
-  # --recursive`.
-  hnixStoreSource ? ./hnix-store,
+  # repository, which a checkout only has with --recursive.
+  hnixStoreSource ?
+    if builtins.pathExists ./hnix-store/upstream-nix/src
+    then ./hnix-store
+    else throw "hnix-store/upstream-nix is empty: run git submodule update --init --recursive",
   pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
 }:
