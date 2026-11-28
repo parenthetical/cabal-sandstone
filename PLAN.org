@@ -2885,6 +2885,15 @@ become calls to the active backend. With [[#build-graph-feedback][Cabal issues a
 is the refactor that a pluggable backend needs. [[#next-backend-toolchain][The toolchain from the
 backend]] is its first piece.
 
+Done on 2026-11-28: the host is one of the fork's build backends. The
+host's compiler and pkg-config code moved into
+=Distribution.Client.BuildBackend.Host= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8fe7833891cb783c34e0d7d144b701ebdae727d3][8fe7833]]), and a =BuildBackend= type with
+=HostBuildBackend= and =ProgramBuildBackend= cases replaced the checks for
+=CABAL_BUILD_BACKEND= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9b75fb125e95c0ad17a5a06d9ac0910ab6b5f9ff][9b75fb1]]): what each backend does is in
+=Distribution.Client.BuildBackend=, and the config and the plan keep the
+value. The backend tests, [[file:test/two-packages.sh][test/two-packages.sh]] and a plain cabal build
+passed. [[#backend-follow-ups][The follow-up refactorings]] go on from there.
+
 *For John:* how a user configures a backend. cabal has its user config,
 =cabal.project= and =cabal.project.local=, =package= stanzas and command
 line flags. Each could get a per-backend counterpart, designed so that it

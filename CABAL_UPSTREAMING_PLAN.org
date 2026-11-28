@@ -11,7 +11,7 @@ towards.
 :END:
 
 The cabal fork is the submodule [[file:cabal/][cabal]], branch
-[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 29 commits on cabal's 9937ef4 on 2026-11-28. They
+[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 31 commits on cabal's 9937ef4 on 2026-11-28. They
 come in five groups:
 - Planning without a store, so that a caller can make an elaborated plan
   from values only, without a store and without the user's global config
@@ -44,6 +44,11 @@ come in five groups:
   the toolchain: cabal plans with the backend's compiler description and
   stops on the options that choose a program ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]]), and units get
   the backend's include and lib directories ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d070e10c4d6e18b6ac721874f34b058fbf77329f][d070e10]]).
+  The host is a build backend too: a =BuildBackend= value says which one
+  builds the units, and =Distribution.Client.BuildBackend= has what each
+  one does ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8fe7833891cb783c34e0d7d144b701ebdae727d3][8fe7833]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9b75fb125e95c0ad17a5a06d9ac0910ab6b5f9ff][9b75fb1]]). This is the first step of the direction that we
+  explain upstream: a build always goes through a backend, and
+  cabal-install's own phases are one of them.
 
 Each commit's message says what it does. The superproject's [[file:PLAN.org::#pull-request-branches][pull
 request branches]] has what to do before sending the branch upstream.
