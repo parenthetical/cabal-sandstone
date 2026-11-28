@@ -415,7 +415,7 @@ Later: cabal doesn't give haddock targets to the backend; a record of
 Cabal's haddock call would build them per unit. Further out, Cabal
 describes its own steps as rules ([[#hooks-rules-as-graph][Cabal's hooks rules as the graph
 format]]), John's direction, which most of the changes above lead
-towards. [[file:CABAL_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
+towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
 derivations.
 
 ** Planned registrations from the configure derivation
@@ -3501,7 +3501,7 @@ nixpkgs and per module.
 
 Later. Every change in the forks is committed on its working branch:
 - cabal: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], one topic per commit. Run cabal's test suite
-  first, and see [[file:CABAL_PLAN.org][CABAL_PLAN.org]] for what the branch does and a shortcut
+  first, and see [[file:CABAL_UPSTREAMING_PLAN.org][CABAL_UPSTREAMING_PLAN.org]] for what the branch does and a shortcut
   in planning without a store that upstream may want done differently.
 - sandstone: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::cbff1bd..cabal-sandstone][cabal-sandstone]]. It adds the =abi= output and drops it again,
   and one commit collects unrelated fixes; put the final tree on a new

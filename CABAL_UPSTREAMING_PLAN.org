@@ -1,4 +1,9 @@
-#+title: The cabal fork: what it changes, and planning without a store
+#+title: The cabal fork: what it changes, and how we explain it upstream
+
+This file logs how the fork changes cabal and the reasons we give
+upstream for each change. [[file:PLAN.org][PLAN.org]] has the plan for the work; its
+[[file:PLAN.org::#every-build-through-backend][every build through a backend]] is the direction that the changes lead
+towards.
 
 * What the branch does
 :PROPERTIES:
@@ -6,8 +11,8 @@
 :END:
 
 The cabal fork is the submodule [[file:cabal/][cabal]], branch
-[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 23 commits on cabal's 9937ef4. They come in four
-groups:
+[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], 29 commits on cabal's 9937ef4 on 2026-11-28. They
+come in five groups:
 - Planning without a store, so that a caller can make an elaborated plan
   from values only, without a store and without the user's global config
   (the rest of this file):
@@ -22,13 +27,23 @@ groups:
   another builder compiled ("Haskell module commands", the
   =--write-haskell-module-commands= and =--write-extra-source-commands=
   build options, =-main-is=).
+- Cabal's GHC calls as records instead of text: =GhcOptions= got =Binary=
+  and =Structured= instances ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::498452b511580ddacb7a52e9d05ca516c143a720][498452b]]), the commands files hold =GhcCall=
+  records ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::59f8d842669bc03148a3e6d6235c479dfd15844e][59f8d84]]), =renderGhcOptionsWith= renders the options as any type of
+  string, so that a caller can give each path its own context
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9769234d9a5e0d4692cf8ddd5808620cd7d149bc][9769234]]), and =--write-haskell-module-splice-commands= writes the calls for
+  modules with splices ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d2b72ddbebf563fb94f16669a3d2cd1d948b7dcc][d2b72dd]]). =libraryInstalledPackageInfo= makes a library's
+  package database entry without a =LocalBuildInfo= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::a35cfb986fa19849040f835ff05fcee330d1716b][a35cfb9]]).
 - Running test suites and benchmarks from another directory
   (=--test-executable-directory=).
 - The build backend: =CABAL_BUILD_BACKEND= names a program that gets the
   elaborated plan and builds its units (a =build-backend= project field
   did too until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::2688cc5a79107bdbf445bd0b8eb44d29809fca96][2688cc5]]); cabal links and registers what it built, plans with its
   pkg-config modules, and configures units on the host in its
-  environment for tests, benchmarks and =repl=.
+  environment for tests, benchmarks and =repl=. The backend also provides
+  the toolchain: cabal plans with the backend's compiler description and
+  stops on the options that choose a program ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]]), and units get
+  the backend's include and lib directories ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d070e10c4d6e18b6ac721874f34b058fbf77329f][d070e10]]).
 
 Each commit's message says what it does. The superproject's [[file:PLAN.org::#pull-request-branches][pull
 request branches]] has what to do before sending the branch upstream.
