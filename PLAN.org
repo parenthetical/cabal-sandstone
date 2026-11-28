@@ -365,9 +365,9 @@ smaller; the rest are mostly about correctness.
   unit one after another. Records of the runs, like =GhcCall=, would
   give each preprocessed module a derivation of its own. Two things in
   Cabal stand in the way: c2hs runs depend on each other through the
-  =.chi= files of the modules they import (=ppC2hs='s =ppOrdering=,
-  [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), and hsc2hs writes =_hsc.c= files that Cabal finds
-  only after preprocessing (=ppHsc2hsExtras=, [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]), which
+  =.chi= files of the modules they import, which Cabal doesn't know
+  (=ppC2hs='s =ppOrdering= is =unsorted=, [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), and hsc2hs
+  writes =_hsc.c= files that Cabal finds only after preprocessing (=ppHsc2hsExtras=, [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]), which
   the extra-source commands need.
 - *Linking without a second configure*. Done on 2026-11-28 (fork
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8c9f9169550fe7e67da9fee0953d5bc2527d5a04][8c9f916]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::bd47d02a4b208b266421720af3fe4781d2ba4938][bd47d02]]). The configure derivation has a
@@ -2474,8 +2474,12 @@ preferred over a workaround (the user, 2026-11-28).
   =runPreProcessor= ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess/Types.hs::67][Types.hs:67]]) is an =IO ()= per file, so Cabal can't
   write a preprocessor run as a record the way it writes =GhcCall=. Two
   built-in preprocessors also have inputs and outputs that Cabal doesn't
-  state: c2hs reads the =.chi= files of the modules a module imports, which
-  =ppC2hs='s =ppOrdering= only orders by ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), and hsc2hs
+  state: c2hs reads the =.chi= files of the modules a module imports
+  with ={#import#}=, and Cabal doesn't order the runs by them: =ppC2hs='s
+  =ppOrdering= is =unsorted= ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::85][PreProcess.hs:85]], [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), so
+  Cabal runs c2hs in the order of the module list, and a package has to
+  list its modules in import order. c2hs also writes =.chs.h= and
+  sometimes =.chs.c= files, which =ppC2hsExtras= finds afterwards. And hsc2hs
   writes =_hsc.c= and =_hsc.h= files that =ppHsc2hsExtras= finds afterwards
   by looking in the build directory ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]). The ideal: each run
   is a record with its program, arguments, input files and output files,
