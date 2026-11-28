@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CabalSandstone.PackageIndex (packageIndexBuilder)
+import CabalSandstone.Derivations (runBuilder)
 
 main :: IO ()
-main = packageIndexBuilder
+main = runBuilder packageIndexBuilder

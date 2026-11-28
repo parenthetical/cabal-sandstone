@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CabalSandstone.Project (projectBuilder)
+import CabalSandstone.Derivations (runBuilder)
 
 main :: IO ()
-main = projectBuilder
+main = runBuilder projectBuilder

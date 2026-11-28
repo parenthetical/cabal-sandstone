@@ -23,6 +23,7 @@ module CabalSandstone.Derivations
   , fromArgumentLines
   , contextLinesEnvironment
   , contextLinesFromEnvironment
+  , runBuilder
   ) where
 
 import Data.Char (toUpper)
@@ -36,6 +37,7 @@ import Data.Text qualified as T
 import Data.Traversable (for)
 import Data.Vector qualified as V
 import System.Environment (getEnv, lookupEnv)
+import System.IO (BufferMode (LineBuffering), hSetBuffering, stdout)
 import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.DerivedPath
@@ -293,3 +295,11 @@ builderDerivation builders tools derivationName outputKind kind environment = Co
   }
   where
     outputVariable outputName = (outputNameToText outputName, textWithoutContext $ renderPlaceholder $ createPlaceholder outputName)
+
+-- | Run a builder with its standard output line-buffered. Nix prints a
+-- builder's lines as they come, and a block-buffered pipe holds them until
+-- the builder exits.
+runBuilder :: IO () -> IO ()
+runBuilder builder = do
+  hSetBuffering stdout LineBuffering
+  builder

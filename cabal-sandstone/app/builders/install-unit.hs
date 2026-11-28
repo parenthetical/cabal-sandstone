@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CabalSandstone.InstallUnit (installUnitBuilder)
+import CabalSandstone.Derivations (runBuilder)
 
 main :: IO ()
-main = installUnitBuilder
+main = runBuilder installUnitBuilder

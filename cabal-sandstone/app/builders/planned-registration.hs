@@ -1,6 +1,7 @@
 module Main (main) where
 
 import CabalSandstone.UnitPlan (plannedRegistrationBuilder)
+import CabalSandstone.Derivations (runBuilder)
 
 main :: IO ()
-main = plannedRegistrationBuilder
+main = runBuilder plannedRegistrationBuilder
