@@ -203,6 +203,47 @@ Left:
   which cabal-install doesn't make for a plan. Units with signatures
   are built whole, so their entries don't come from it.
 
+** Developing the tool with itself, day to day
+:PROPERTIES:
+:CUSTOM_ID: next-dogfooding
+:END:
+
+The user's pick for after [[#next-ghc-call-record][Cabal's GHC call as a record]] (2026-11-28).
+Goal: quicker rebuilds of the tool and the forks by building them per
+module with the tool, as [[file:test/self-build.sh][test/self-build.sh]] does already ([[#dogfooding][developing the
+tool with itself]]). Today [[file:default.nix][default.nix]] builds the fork's packages with
+nixpkgs' =callCabal2nix=, a whole package at a time, so a one-line
+change in cabal-install builds all of cabal-install and the tool again,
+and =nix-shell -A shell= builds the fork's Cabal before ghcid starts.
+That build stays as it is and goes untested: only we use the fork.
+Do:
+- The builder: the user's home-manager configuration installs the
+  fork's =cabal= with =CABAL_BUILD_BACKEND= set by default, from this
+  repository's flake at the commit that the configuration's lock names.
+  That tool builds the tool under change; promoting a new tool is
+  updating that input once the suite passes with it, which pushing does
+  already. Setting =CABAL_BUILD_BACKEND= for one command points it at
+  another backend.
+- The tool under test: the tests take the tool from a variable instead
+  of =nix-build -A cabal-sandstone= ([[file:test/build-fixture.sh][test/build-fixture.sh]], the backend
+  tests and the self-build). The self-built tool becomes a store path:
+  the wrapper that [[file:test/self-build.sh][test/self-build.sh]] writes, as a store object, with a
+  content-addressed output per builder kind as =builderExecutables= in
+  [[file:default.nix][default.nix]] makes them, so a builder whose linked code didn't change
+  keeps its path.
+- The dev shell: GHC 9.14, the builder's =cabal= and ghcid, so that
+  ghcid's =cabal repl= builds the forks' packages through the backend
+  instead of nixpkgs' =shellFor=.
+- [[#signal-9-kills][The signal 9 kills]] hit the self-build's first run in four sessions in
+  a row, and three runs in a row once; as the daily build it needs
+  reruns until they're fixed.
+- A change to what the tool writes, such as a compile script, builds all
+  of it again (about ten minutes); a change in a builder runs every
+  unit's plan derivation again, and content addressing stops there when
+  the plans write the same compile derivations.
+Measure, when the user asks: a one-line change in the fork's Cabal through
+nixpkgs and per module.
+
 ** Package database entries through Cabal's functions
 :PROPERTIES:
 :CUSTOM_ID: next-package-db-entries
