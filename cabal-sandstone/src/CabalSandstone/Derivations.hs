@@ -13,13 +13,13 @@ module CabalSandstone.Derivations
   , builtOutput
   , modulesOutput
   , rendered
-  , textWithStorePathsAsContext
-  , appendPathContext
   , parseDerivingPath
   , renderDerivingPath
   , derivingPathText
   , argumentLines
   , fromArgumentLines
+  , contextLinesEnvironment
+  , contextLinesFromEnvironment
   ) where
 
 import Data.Char (toUpper)
@@ -30,10 +30,9 @@ import Data.Set qualified as Set
 import Data.Some (Some (..))
 import Data.Text (Text)
 import Data.Text qualified as T
-import Data.Text.Encoding qualified as T
 import Data.Traversable (for)
 import Data.Vector qualified as V
-import System.Environment (lookupEnv)
+import System.Environment (getEnv, lookupEnv)
 import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.DerivedPath
@@ -154,24 +153,6 @@ built derivation = SingleDerivedPath_Built derivation out
 rendered :: SingleDerivedPath -> ContextText
 rendered = derivedPathText storeDir
 
--- | Text from Cabal, such as configure arguments or a package database
--- entry, with the store paths it names as context. Not needed once those
--- come as records too, as @ghc@'s calls do.
-textWithStorePathsAsContext :: Text -> ContextText
-textWithStorePathsAsContext text =
-  ContextText text $ Set.fromList
-    [ StringContextElem_Path (SingleDerivedPath_Opaque path)
-    | afterStoreDirectory <- drop 1 (T.splitOn storePrefix text)
-    , Right path <- [parsePathFromText storeDir (storePrefix <> T.takeWhile validStorePathNameChar afterStoreDirectory)]
-    ]
-  where
-    storePrefix = T.decodeUtf8 (unStoreDir storeDir) <> "/"
-
--- | Like Nix's @appendContext@, for text from Cabal that names an
--- output's placeholder, which 'textWithStorePathsAsContext' doesn't find.
-appendPathContext :: [SingleDerivedPath] -> ContextText -> ContextText
-appendPathContext paths text = text <> ContextText "" (foldMap (textContext . rendered) paths)
-
 -- | A deriving path as the Nix command line writes it, with @^@
 -- between a derivation and its output.
 parseDerivingPath :: Text -> Either String SingleDerivedPath
@@ -200,6 +181,32 @@ argumentLines = intercalateContext "\n"
 
 fromArgumentLines :: Text -> [Text]
 fromArgumentLines = filter (not . T.null) . T.lines
+
+-- | The texts as lines in @NAME@, and in @NAMEContext@ a line per text with
+-- its context's paths, since a builder's environment loses the context.
+-- Nix replaces the outputs' placeholders with their paths before the
+-- builder runs.
+contextLinesEnvironment :: Text -> [ContextText] -> [(Text, ContextText)]
+contextLinesEnvironment name texts =
+  [ (name, argumentLines texts)
+  , (name <> "Context", intercalateContext "\n" (map contextPaths texts))
+  ]
+  where
+    contextPaths text = intercalateContext " " (map contextPath (Set.toList (textContext text)))
+    contextPath = \case
+      StringContextElem_Path path -> rendered path
+      StringContextElem_DrvDeep drvPath ->
+        error $ "a builder can't get the closure of a derivation as context: " <> T.unpack (storePathToText storeDir drvPath)
+
+-- | The texts that 'contextLinesEnvironment' gave the builder, with their
+-- context.
+contextLinesFromEnvironment :: Text -> IO [ContextText]
+contextLinesFromEnvironment name = do
+  texts <- T.lines . T.pack <$> getEnv (T.unpack name)
+  contextLines <- T.lines . T.pack <$> getEnv (T.unpack (name <> "Context"))
+  let contextOf line = Set.fromList . map (StringContextElem_Path . SingleDerivedPath_Opaque) <$> traverse parseStorePath (T.words line)
+  -- T.lines drops a last line that is empty: a text without context.
+  either fail pure $ for (zip texts (contextLines <> repeat "")) $ \(text, line) -> ContextText text <$> contextOf line
 
 contentAddressed :: ContentAddressMethod -> ContentAddressedDerivationOutput
 contentAddressed method = ContentAddressedDerivationOutput

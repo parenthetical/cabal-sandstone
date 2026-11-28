@@ -119,7 +119,6 @@ unitPlanEnvironment inputs =
   , ("source", unitSource inputs)
   , ("skeleton", unitSkeleton inputs)
   , ("configured", unitConfigured inputs)
-  , ("configureArguments", argumentLines (unitConfigureArguments inputs))
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
@@ -128,6 +127,7 @@ unitPlanEnvironment inputs =
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   , ("buildType", textWithoutContext (T.pack (prettyShow (unitBuildType inputs))))
   ]
+    <> contextLinesEnvironment "configureArguments" (unitConfigureArguments inputs)
 
 renderDependencyUnit :: DependencyUnit -> ContextText
 renderDependencyUnit dependency = intercalateContext "\t" $
@@ -313,7 +313,7 @@ unitPlanBuilder = do
     Nothing -> fail $ "the name of a unit plan derivation must end in .drv, because its output is a derivation: " <> show planName
     Just name -> pure name
   buildTop <- getEnv "NIX_BUILD_TOP"
-  planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
+  planConfigureArguments <- contextLinesFromEnvironment "configureArguments"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
   isLibrary <- not . null <$> getEnv "isLibrary"
   buildType <- parseBuildType =<< getEnv "buildType"
@@ -579,7 +579,7 @@ unitPlanBuilder = do
             -- edit that leaves the objects alone doesn't link again.
             , installSource = skeletonDirectoryText
             , installConfigureArguments =
-                configureArgumentsFor installName ghcText (map textWithStorePathsAsContext planConfigureArguments)
+                configureArgumentsFor installName ghcText planConfigureArguments
                   [rendered installed <> "/package.conf.d" | installed <- installedUnits]
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
             , installCompiledSources = rendered <$> sourceObjectTree

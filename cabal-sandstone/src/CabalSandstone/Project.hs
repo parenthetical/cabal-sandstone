@@ -1,3 +1,4 @@
+{-# LANGUAGE PatternSynonyms #-}
 -- | The builder of the project derivation. It reads cabal's plan and
 -- writes a derivation per unit, and a derivation that links the
 -- installed units of the project's packages into one directory. That
@@ -37,9 +38,10 @@ import Distribution.Client.Setup (filterConfigureFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
-  ( BuildInfo (extraLibs, includeDirs, installIncludes, otherModules)
+  ( BuildInfo (extraLibs, installIncludes)
   , BuildType (Configure, Simple)
-  , Library (exposedModules, libBuildInfo)
+  , Library (libBuildInfo)
+  , PackageDescription
   , enabledBuildInfos
   , enabledComponents
   , lookupComponent
@@ -49,19 +51,29 @@ import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaL
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
 import Distribution.Types.MungedPackageName (MungedPackageName (..))
-import Distribution.Client.Types.ConfiguredId (ConfiguredId (confInstId))
-import Distribution.Pretty (prettyShow, showTokenStr)
+import Distribution.Client.Types.ConfiguredId (ConfiguredId (confCompName, confInstId, confSrcId))
+import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Command (commandShowOptions)
 import Distribution.Simple.PackageIndex (lookupPackageName)
 import Distribution.Simple.Program.Db (defaultProgramDb)
+import Distribution.InstalledPackageInfo (showInstalledPackageInfo)
+import Distribution.InstalledPackageInfo qualified as IPI
+import Distribution.Simple.Compiler (Compiler)
+import Distribution.Simple.Configure (addExtraIncludeLibDirsFromConfigFlags, computeCompatPackageKey)
+import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
+import Distribution.Simple.Register (libraryInstalledPackageInfo)
+import Distribution.Types.AbiHash (mkAbiHash)
+import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (..))
+import Distribution.Types.MungedPackageId (computeCompatPackageId)
 import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), configureCommand)
+import Distribution.Utils.NubList (fromNubList, toNubList)
 import Distribution.Backpack (OpenModule (..), abstractUnitId)
 import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
 import Distribution.Types.UnitId (UnitId, mkUnitId, newSimpleUnitId)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Version (Version)
 import System.Environment (getEnv, lookupEnv)
-import System.FilePath (dropTrailingPathSeparator, isAbsolute, makeRelative, normalise, (</>))
+import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
 import System.Nix.StringContext
@@ -370,8 +382,8 @@ projectBuilder = do
                 isLibrary = elabRequiresRegistration unit
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 installedSetupPackages = map installedUnit setupDerivations
-                planArguments compatibility = map (textWithStorePathsAsContext . T.pack) $
-                  configureArguments compatibility installPlan sharedConfig (withLibraryDirectories unitLibraryOutputs unit)
+                planArguments compatibility =
+                  configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit
             derivation <- case perModuleBuildType unit of
                 Nothing -> do
                   let installedDependencies = map installedUnit dependencyDerivations
@@ -411,14 +423,12 @@ projectBuilder = do
                   plannedRegistration <-
                     if isLibrary
                       then do
+                        entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs unit)
                         Right registration <- lift $ insertDerivation remoteStoreOps $
                           builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
                             [ ("ghc", ghcText)
                             , ("unitName", textWithoutContext unitName)
-                            , ( "entry"
-                              , appendPathContext (includeOutputs unitLibraryOutputs)
-                                  (textWithStorePathsAsContext (plannedRegistrationEntry unitLibraryOutputs unit))
-                              )
+                            , ("entry", entry)
                             ]
                         pure (Just registration)
                       else pure Nothing
@@ -532,16 +542,24 @@ setupCabalVersionOf compilerCabalVersion unit = case elabSetupScriptStyle unit o
   _ -> compilerCabalVersion
 
 -- | The arguments of the configure command for a unit, from cabal's
--- plan. The package databases, the install directories and the build
--- directory are left out: the unit's derivations choose them.
-configureArguments :: ConfigureArgumentCompatibility -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> ElaboratedConfiguredPackage -> [String]
-configureArguments compatibility plan shared unit =
-  commandShowOptions (configureCommand defaultProgramDb) compatibleFlags
-    <> setupHsConfigureArgs unit
+-- plan, each with the context of the paths it names. The package
+-- databases, the install directories and the build directory are left
+-- out: the unit's derivations choose them. The library outputs' include
+-- and lib directories come last, as in haskell.nix, so Cabal passes them
+-- to ghc and records them in the registration that dependents link from.
+configureArguments :: ConfigureArgumentCompatibility -> ElaboratedInstallPlan -> ElaboratedSharedConfig -> LibraryOutputs -> ElaboratedConfiguredPackage -> [ContextText]
+configureArguments compatibility plan shared outputs unit =
+  map (textWithoutContext . T.pack) (render flagsWithoutPaths)
+    <> concat
+      [ [ContextText (T.pack argument) (textContext path) | argument <- render flagsWithPath]
+      | (path, flagsWithPath) <- [(pathWithStoreContext (T.pack path), flagsWithPath) | (path, flagsWithPath) <- planPaths] <> outputDirectories
+      ]
+    <> map (textWithoutContext . T.pack) (setupHsConfigureArgs unit)
   where
-    compatibleFlags = case compatibility of
-      UnderstoodByThisProgram -> withoutPaths
-      UnderstoodByCabalVersion version -> filterConfigureFlags withoutPaths version
+    render = commandShowOptions (configureCommand defaultProgramDb) . compatible
+    compatible flags = case compatibility of
+      UnderstoodByThisProgram -> flags
+      UnderstoodByCabalVersion version -> filterConfigureFlags flags version
     planFlags = runIdentity $
       setupHsConfigureFlags
         (pure . makeSymbolicPath)
@@ -549,7 +567,7 @@ configureArguments compatibility plan shared unit =
         (ReadyPackage unit)
         shared
         (setupHsCommonFlags builderVerbosity Nothing (makeSymbolicPath "dist") [] False)
-    withoutPaths = planFlags
+    (flagsWithoutPaths, planPaths) = separatePaths planFlags
       { configPackageDBs = []
       , configInstallDirs = mempty
       , configCommonFlags = (configCommonFlags planFlags)
@@ -557,6 +575,42 @@ configureArguments compatibility plan shared unit =
           , setupVerbosity = mempty
           }
       }
+    (outputIncludeDirectories, outputLibDirectories) = libraryOutputDirectories outputs
+    outputDirectories =
+      [ (directory, mempty {configExtraIncludeDirs = [makeSymbolicPath (T.unpack (contextText directory))]})
+      | directory <- outputIncludeDirectories
+      ]
+        <> [ (directory, mempty {configExtraLibDirs = [makeSymbolicPath (T.unpack (contextText directory))]})
+           | directory <- outputLibDirectories
+           ]
+
+-- | The flags without their paths, and each path with flags that set only
+-- that path, so that the argument that names it can get its context.
+separatePaths :: ConfigFlags -> (ConfigFlags, [(FilePath, ConfigFlags)])
+separatePaths flags =
+  ( flags
+      { configProgramPaths = []
+      , configProgramPathExtra = mempty
+      , configHcPath = NoFlag
+      , configHcPkg = NoFlag
+      , configScratchDir = NoFlag
+      , configExtraLibDirs = []
+      , configExtraLibDirsStatic = []
+      , configExtraFrameworkDirs = []
+      , configExtraIncludeDirs = []
+      }
+  , concat
+      [ [(path, mempty {configProgramPaths = [(program, path)]}) | (program, path) <- configProgramPaths flags]
+      , [(path, mempty {configProgramPathExtra = toNubList [path]}) | path <- fromNubList (configProgramPathExtra flags)]
+      , [(path, mempty {configHcPath = Flag path}) | Flag path <- [configHcPath flags]]
+      , [(path, mempty {configHcPkg = Flag path}) | Flag path <- [configHcPkg flags]]
+      , [(path, mempty {configScratchDir = Flag path}) | Flag path <- [configScratchDir flags]]
+      , [(getSymbolicPath path, mempty {configExtraLibDirs = [path]}) | path <- configExtraLibDirs flags]
+      , [(getSymbolicPath path, mempty {configExtraLibDirsStatic = [path]}) | path <- configExtraLibDirsStatic flags]
+      , [(getSymbolicPath path, mempty {configExtraFrameworkDirs = [path]}) | path <- configExtraFrameworkDirs flags]
+      , [(getSymbolicPath path, mempty {configExtraIncludeDirs = [path]}) | path <- configExtraIncludeDirs flags]
+      ]
+  )
 
 -- | The outputs of the C libraries that the unit's components get from
 -- their @extra-libraries@ and from per-package rules.
@@ -580,24 +634,12 @@ componentNamesOf unit = case elabPkgOrComp unit of
   ElabComponent component -> maybe [] pure (compComponentName component)
   ElabPackage _ -> map componentName (enabledComponents (elabPkgDescription unit) (elabEnabledSpec unit))
 
--- | Like haskell.nix's builder, so Cabal passes the directories to the
--- compiler and records them in the library's registration, from which
--- dependents link.
-withLibraryDirectories :: LibraryOutputs -> ElaboratedConfiguredPackage -> ElaboratedConfiguredPackage
-withLibraryDirectories outputs unit = unit
-  { elabExtraIncludeDirs = elabExtraIncludeDirs unit <> [T.unpack (contextText (rendered output)) <> "/include" | output <- includeOutputs outputs]
-  , elabExtraLibDirs = elabExtraLibDirs unit <> [T.unpack (contextText (rendered output)) <> "/lib" | output <- libraryOutputs outputs]
-  }
-
--- | The modules that a library provides from other modules, under the
--- same name or another one, as ghc-pkg writes them.
-reexportedModules :: ElaboratedConfiguredPackage -> [Text]
-reexportedModules unit =
-  [ T.pack (prettyShow name) <> " from " <> T.pack (prettyShow providingUnitId) <> ":" <> T.pack (prettyShow originalName)
-  | (name, OpenModule providingUnit originalName) <- Map.toList (modShapeProvides (elabModuleShape unit))
-  , let providingUnitId = abstractUnitId providingUnit
-  , providingUnitId /= elabUnitId unit || originalName /= name
-  ]
+-- | The include and lib directories of the unit's library outputs.
+libraryOutputDirectories :: LibraryOutputs -> ([ContextText], [ContextText])
+libraryOutputDirectories outputs =
+  ( [rendered output <> "/include" | output <- includeOutputs outputs]
+  , [rendered output <> "/lib" | output <- libraryOutputs outputs]
+  )
 
 unitText :: UnitId -> Text
 unitText = storeNameify . T.pack . prettyShow
@@ -612,57 +654,96 @@ getsIncludeDirectoriesWhenInstalled unit =
     || not (null (elabPkgConfigDependencies unit))
     || inLibraryBuildTypeOf unit == Just Configure
 
--- | A library's package database entry before it is built. Its
--- interfaces are next to the database, in @interfaces@, where a compile
--- derivation links the ones it reads. It has the include directories
--- that the plan knows, so that dependents of a library with only those
--- don't wait for its install.
-plannedRegistrationEntry :: LibraryOutputs -> ElaboratedConfiguredPackage -> Text
-plannedRegistrationEntry outputs unit = registrationFields unit <> T.unlines
-  ( [ "exposed: True"
-    , "exposed-modules: " <> T.intercalate ", " (map (T.pack . prettyShow) exposed <> reexportedModules unit)
-    , "hidden-modules: " <> T.unwords (map (T.pack . prettyShow) hidden)
-    , "import-dirs: ${pkgroot}/interfaces"
-    ]
-      <> [ "include-dirs: " <> T.unwords (map (T.pack . showTokenStr) includeDirectories)
-         | not (null includeDirectories)
-         ]
-  )
+-- | A library's package database entry before it's built, from
+-- 'libraryInstalledPackageInfo' with an empty ABI hash and its interfaces
+-- in @${pkgroot}/interfaces@. It has the plan's include directories, so
+-- dependents that need only those don't wait for the install.
+plannedRegistrationEntry :: ElaboratedSharedConfig -> LibraryOutputs -> ElaboratedConfiguredPackage -> Either String ContextText
+plannedRegistrationEntry shared outputs unit = do
+  library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
+    libraryIn packageWithIncludeDirectories (libraryNameOf unit)
+  let entry =
+        ( libraryInstalledPackageInfo
+            (const [])
+            packageWithIncludeDirectories
+            (mkAbiHash "")
+            library
+            compiler
+            (pkgConfigPlatform shared)
+            False
+            (plannedLibraryComponent compiler unit)
+            mempty
+        )
+          { IPI.importDirs = ["${pkgroot}/interfaces"]
+          , IPI.libraryDirs = []
+          , IPI.libraryDirsStatic = []
+          , IPI.libraryDynDirs = []
+          , IPI.libraryBytecodeDirs = []
+          , IPI.hsLibraries = []
+          , IPI.haddockInterfaces = []
+          , IPI.haddockHTMLs = []
+          }
+  pure $ ContextText (T.pack (showInstalledPackageInfo entry)) (foldMap (textContext . includeDirectoryText) (IPI.includeDirs entry))
   where
-    (exposed, hidden) = case libraryOf unit of
-      Just library -> (exposedModules library, otherModules (libBuildInfo library))
-      Nothing -> ([], [])
+    compiler = pkgConfigCompiler shared
+    extraIncludeDirectories =
+      map (pathWithStoreContext . T.pack) (elabExtraIncludeDirs unit) <> fst (libraryOutputDirectories outputs)
     -- Relative include-dirs don't reach the installed registration.
-    includeDirectories =
-      filter isAbsolute (map getSymbolicPath (includeDirs (libraryBuildInfoOf unit)))
-        <> elabExtraIncludeDirs (withLibraryDirectories outputs unit)
+    packageWithIncludeDirectories =
+      addExtraIncludeLibDirsFromConfigFlags (elabPkgDescription unit)
+        mempty {configExtraIncludeDirs = map (makeSymbolicPath . T.unpack . contextText) extraIncludeDirectories}
+    extraIncludeDirectoriesByPath = Map.fromList [(T.unpack (contextText directory), directory) | directory <- extraIncludeDirectories]
+    includeDirectoryText directory =
+      Map.findWithDefault (pathWithStoreContext (T.pack directory)) directory extraIncludeDirectoriesByPath
+
+-- | The library's 'ComponentLocalBuildInfo' from the plan, with the fields
+-- that 'libraryInstalledPackageInfo' reads, as Backpack's
+-- @mkLinkedComponentsLocalBuildInfo@ makes them when Cabal configures it.
+plannedLibraryComponent :: Compiler -> ElaboratedConfiguredPackage -> ComponentLocalBuildInfo
+plannedLibraryComponent compiler unit =
+  LibComponentLocalBuildInfo
+    { componentLocalName = CLibName (libraryNameOf unit)
+    , componentComponentId = elabComponentId unit
+    , componentUnitId = elabUnitId unit
+    , componentIsIndefinite_ = any isRequirement (elabLinkedInstantiatedWith unit)
+    , componentInstantiatedWith = Map.toList (elabLinkedInstantiatedWith unit)
+    , componentPackageDeps =
+        [ (newSimpleUnitId (confInstId dependency), computeCompatPackageId (confSrcId dependency) (dependencyLibraryName dependency))
+        | (dependency, _) <- elabLibDependencies unit
+        ]
+    , componentIncludes = []
+    , componentExeDeps = []
+    , componentInternalDeps = []
+    , componentCompatPackageKey = computeCompatPackageKey compiler compatPackageName (packageVersion unit) (elabUnitId unit)
+    , componentCompatPackageName = compatPackageName
+    , componentExposedModules =
+        [ if abstractUnitId providingUnit == elabUnitId unit && originalName == name
+            then IPI.ExposedModule name Nothing
+            else IPI.ExposedModule name (Just providedModule)
+        | (name, providedModule@(OpenModule providingUnit originalName)) <- Map.toList (modShapeProvides (elabModuleShape unit))
+        ]
+    , componentIsPublic = libraryNameOf unit == LMainLibName
+    }
+  where
+    compatPackageName = MungedPackageName (packageName unit) (libraryNameOf unit)
+    isRequirement = \case
+      OpenModuleVar _ -> True
+      OpenModule _ _ -> False
+    dependencyLibraryName dependency = case confCompName dependency of
+      Just (CLibName name) -> name
+      _ -> LMainLibName
 
 libraryBuildInfoOf :: ElaboratedConfiguredPackage -> BuildInfo
 libraryBuildInfoOf = maybe mempty libBuildInfo . libraryOf
 
 -- | The library that a library unit builds.
 libraryOf :: ElaboratedConfiguredPackage -> Maybe Library
-libraryOf unit = case lookupComponent (elabPkgDescription unit) (CLibName (libraryNameOf unit)) of
+libraryOf unit = libraryIn (elabPkgDescription unit) (libraryNameOf unit)
+
+libraryIn :: PackageDescription -> LibraryName -> Maybe Library
+libraryIn description name = case lookupComponent description (CLibName name) of
   Just (CLib library) -> Just library
   _ -> Nothing
-
--- | The fields of a library unit's package database entry that the
--- plan states, apart from its modules.
-registrationFields :: ElaboratedConfiguredPackage -> Text
-registrationFields unit = T.unlines $
-  [ "name: " <> T.pack (prettyShow (MungedPackageName (packageName unit) (libraryNameOf unit)))
-  , "version: " <> T.pack (prettyShow (packageVersion unit))
-  , "visibility: public"
-  , "id: " <> T.pack (prettyShow (elabUnitId unit))
-  , "key: " <> T.pack (prettyShow (elabUnitId unit))
-  , "depends: " <> T.unwords [T.pack (prettyShow (confInstId dependency)) | (dependency, _) <- elabLibDependencies unit]
-  ]
-    <> case libraryNameOf unit of
-      LMainLibName -> []
-      LSubLibName name ->
-        [ "package-name: " <> T.pack (prettyShow (packageName unit))
-        , "lib-name: " <> T.pack (prettyShow name)
-        ]
 
 libraryNameOf :: ElaboratedConfiguredPackage -> LibraryName
 libraryNameOf unit = case elabPkgOrComp unit of
