@@ -16,7 +16,7 @@ module CabalSandstone.UnitPlan
   , DependencyDatabase (..)
   , DependencyUnit (..)
   , DependencyAvailability (..)
-  , asPlannedEntry
+  , plannedInterfaceDirectory
   ) where
 
 import Control.Monad (forM_, unless, when)
@@ -35,14 +35,13 @@ import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Validation (Validation (..))
-import Distribution.InstalledPackageInfo (InstalledPackageInfo, showInstalledPackageInfo)
-import Distribution.InstalledPackageInfo qualified as IPI
+import Distribution.InstalledPackageInfo (showInstalledPackageInfo)
 import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
 import Distribution.Simple.Configure (getPersistBuildConfig)
 import Distribution.Simple.Install (installIncludeFiles)
-import Distribution.Simple.InstallDirs (CopyDest (NoCopyDest), InstallDirs (dynlibdir, libdir))
+import Distribution.Simple.InstallDirs (CopyDest (NoCopyDest))
 import Distribution.Simple.LocalBuildInfo (absoluteComponentInstallDirs)
-import Distribution.Simple.Register (generalInstalledPackageInfo)
+import Distribution.Simple.Register (generalInstalledPackageInfo, plannedInstalledPackageInfo)
 import Distribution.Types.AbiHash (mkAbiHash)
 import Distribution.Types.Component (Component (CLib))
 import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (componentUnitId))
@@ -311,34 +310,15 @@ writeConfiguredRegistration ghc unitName registrationPath headersPath = do
           configuration
           component
           installDirectories
-      -- A dependent's hsc2hs links with the library's extra-libraries, so
-      -- the entry keeps their directories.
-      withoutOwnLibraryDirectories = filter (`notElem` [libdir installDirectories, dynlibdir installDirectories])
-      plannedEntry =
-        (asPlannedEntry entry)
-          { IPI.libraryDirs = withoutOwnLibraryDirectories (IPI.libraryDirs entry)
-          , IPI.libraryDirsStatic = withoutOwnLibraryDirectories (IPI.libraryDirsStatic entry)
-          , IPI.libraryDynDirs = withoutOwnLibraryDirectories (IPI.libraryDynDirs entry)
-          }
+      plannedEntry = plannedInstalledPackageInfo plannedInterfaceDirectory installDirectories entry
   createDirectoryIfMissing True registrationPath
   writeFile (registrationPath </> unitName <> ".conf") (showInstalledPackageInfo plannedEntry)
   callProcess (ghc </> "bin/ghc-pkg") ["recache", "--package-db=" <> registrationPath]
 
--- | A library's package database entry for dependents that are built before
--- the library: its interfaces are in @${pkgroot}/interfaces@, and it doesn't
--- name libraries or documentation.
-asPlannedEntry :: InstalledPackageInfo -> InstalledPackageInfo
-asPlannedEntry entry =
-  entry
-    { IPI.importDirs = ["${pkgroot}/interfaces"]
-    , IPI.libraryDirs = []
-    , IPI.libraryDirsStatic = []
-    , IPI.libraryDynDirs = []
-    , IPI.libraryBytecodeDirs = []
-    , IPI.hsLibraries = []
-    , IPI.haddockInterfaces = []
-    , IPI.haddockHTMLs = []
-    }
+-- | Where a dependent finds a planned library's interfaces: next to its
+-- package database entry.
+plannedInterfaceDirectory :: FilePath
+plannedInterfaceDirectory = "${pkgroot}/interfaces"
 
 -- | Cabal's calls for the unit's modules when they have splices, which
 -- also build objects in the compiler's own way for the splices to load.

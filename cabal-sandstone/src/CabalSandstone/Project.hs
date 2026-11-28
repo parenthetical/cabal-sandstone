@@ -61,7 +61,7 @@ import Distribution.InstalledPackageInfo qualified as IPI
 import Distribution.Simple.Compiler (Compiler)
 import Distribution.Simple.Configure (addExtraIncludeLibDirsFromConfigFlags, computeCompatPackageKey)
 import Distribution.Simple.Flag (pattern Flag, pattern NoFlag)
-import Distribution.Simple.Register (libraryInstalledPackageInfo)
+import Distribution.Simple.Register (libraryInstalledPackageInfo, plannedInstalledPackageInfo)
 import Distribution.Types.AbiHash (mkAbiHash)
 import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (..))
 import Distribution.Types.MungedPackageId (computeCompatPackageId)
@@ -99,8 +99,8 @@ import CabalSandstone.UnitPlan
   , DependencyDatabase (..)
   , DependencyUnit (..)
   , UnitPlanInputs (..)
-  , asPlannedEntry
   , configureUnitEnvironment
+  , plannedInterfaceDirectory
   , unitPlanEnvironment
   )
 
@@ -669,7 +669,7 @@ plannedRegistrationEntry shared outputs unit = do
   library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
     libraryIn packageWithIncludeDirectories (libraryNameOf unit)
   let entry =
-        asPlannedEntry $
+        plannedInstalledPackageInfo plannedInterfaceDirectory mempty $
           libraryInstalledPackageInfo
             (const [])
             packageWithIncludeDirectories
