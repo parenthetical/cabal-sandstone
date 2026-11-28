@@ -2884,6 +2884,15 @@ become calls to the active backend. With [[#build-graph-feedback][Cabal issues a
 is the refactor that a pluggable backend needs. [[#next-backend-toolchain][The toolchain from the
 backend]] is its first piece.
 
+*For John:* how a user configures a backend. cabal has its user config,
+=cabal.project= and =cabal.project.local=, =package= stanzas and command
+line flags. Each could get a per-backend counterpart, designed so that it
+reads well: for example the compiler and the programs for our backend
+given in its own terms, such as an installable, where the host backend
+takes =with-compiler= and =program-locations=. Or cabal gets one way to
+pass a configuration to each backend, which the backend reads itself.
+The user wants to decide this with John.
+
 ** System dependencies as a map
 :PROPERTIES:
 :CUSTOM_ID: system-dependency-map
