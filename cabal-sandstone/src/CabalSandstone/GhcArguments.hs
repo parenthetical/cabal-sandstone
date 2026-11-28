@@ -4,7 +4,6 @@
 module CabalSandstone.GhcArguments
   ( dependencyCall
   , moduleCall
-  , withDynamicObjects
   , callEnablesSplices
   , outputDirectoryOf
   , packageIncludeDirectories
@@ -55,18 +54,6 @@ moduleCall = overOptions (\options -> options
   -- edit of its source, and importers don't read it.
   , ghcOptExtra = ghcOptExtra options <> ["-fno-write-if-self-recomp"]
   }) . dependencyCall
-
--- | Also write dynamic objects and interfaces, which a dynamically linked
--- @ghc@ loads for splices, as Cabal's @ghc --make@ call does by itself.
-withDynamicObjects :: GhcCall -> GhcCall
-withDynamicObjects = overOptions $ \options -> case ghcOptDynLinkMode options of
-  Flag GhcStaticAndDynamic -> options
-  Flag GhcDynamicOnly -> options
-  _ -> options
-    { ghcOptDynLinkMode = Flag GhcStaticAndDynamic
-    , ghcOptDynObjSuffix = Flag "dyn_o"
-    , ghcOptDynHiSuffix = Flag "dyn_hi"
-    }
 
 overOptions :: (GhcOptions -> GhcOptions) -> GhcCall -> GhcCall
 overOptions change call = call {ghcCallOptions = change (ghcCallOptions call)}

@@ -215,6 +215,7 @@ configureUnitBuilder = do
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
+      spliceCommandsFile = buildTop </> spliceCommandsName
       extraSourceCommandsFile = buildTop </> extraSourceCommandsName
       packageDbOf name = dependencyDirectory name <> "/package.conf.d"
   useProgramsAndSystemDependencies
@@ -235,6 +236,7 @@ configureUnitBuilder = do
     runCabalWithHooks buildType
       [ "build"
       , "--write-haskell-module-commands=" <> T.pack commandsFile
+      , "--write-haskell-module-splice-commands=" <> T.pack spliceCommandsFile
       , "--write-extra-source-commands=" <> T.pack extraSourceCommandsFile
       ]
   createDirectoryIfMissing True outputPath
@@ -247,13 +249,19 @@ configureUnitBuilder = do
   -- it differs on every run; ghc reads neither it nor config.status.
   removePathForcibly (outputPath </> "dist" </> "build" </> "config.log")
   removePathForcibly (outputPath </> "dist" </> "build" </> "config.status")
-  hasCommands <- doesFileExist commandsFile
-  if hasCommands
-    then copyFile commandsFile (outputPath </> "haskell-module-commands")
-    else writeFile (outputPath </> "haskell-module-commands") ""
+  forM_ [("haskell-module-commands", commandsFile), (spliceCommandsName, spliceCommandsFile)] $ \(name, file) -> do
+    hasCommands <- doesFileExist file
+    if hasCommands
+      then copyFile file (outputPath </> name)
+      else writeFile (outputPath </> name) ""
   hasExtraSourceCommands <- doesFileExist extraSourceCommandsFile
   when hasExtraSourceCommands $
     copyFile extraSourceCommandsFile (outputPath </> extraSourceCommandsName)
+
+-- | Cabal's calls for the unit's modules when they have splices, which
+-- also build objects in the compiler's own way for the splices to load.
+spliceCommandsName :: FilePath
+spliceCommandsName = "haskell-module-splice-commands"
 
 -- | The file of the configure derivation's output with the compiler calls
 -- of the unit's C, C++, assembly and C-- sources. Cabal writes it only for
@@ -453,12 +461,13 @@ unitPlanBuilder = do
     moduleSource <- T.decodeUtf8Lenient <$> BS.readFile (work </> sourcePathOf module')
     pure [module' | unitHasSplices || sourceEnablesSplices moduleSource]
 
-  -- A dynamically linked ghc loads dynamic objects for splices, and
-  -- Cabal doesn't build them for executables.
-  let moduleCalls = case map moduleCall recordedCalls of
-        firstCall : laterCalls
-          | not (Set.null modulesWithSplices) -> withDynamicObjects firstCall : laterCalls
-        calls -> calls
+  -- Cabal builds objects in the compiler's own way for splices only when
+  -- the component's extensions turn on Template Haskell, so the
+  -- configure derivation asks for those calls separately.
+  moduleCalls <- map moduleCall <$>
+    if Set.null modulesWithSplices
+      then pure recordedCalls
+      else either fail pure =<< readCommandsFile (configuredDirectory </> spliceCommandsName)
 
   connection <- builderStoreConnection
   installDerivationOrError <- runBuilderRpc connection $ do
