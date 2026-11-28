@@ -3,10 +3,10 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795641195,
-        "narHash": "sha256-4kWekzJs26T+o2kMxWv32h5nkTsfn2mhoz3QUTCnNBg=",
+        "lastModified": 1795818530,
+        "narHash": "sha256-5TsG39Ht8AaDFfH8EVoQhfMYlcirRCaO96mqOIPxUeM=",
         "ref": "cabal-build-backend",
-        "rev": "abcc84437e988101845eda7998b81a43ab16b23c",
+        "rev": "2688cc5a79107bdbf445bd0b8eb44d29809fca96",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/cabal.git"
@@ -21,10 +21,10 @@
     "haskell-nix-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795782433,
-        "narHash": "sha256-WMaq/QKRxuLgM4qq5B7qabcSzcqqxLH1IxcQcgkyiQM=",
+        "lastModified": 1795812018,
+        "narHash": "sha256-oCt53UWf5q1o7AS1Qfqru46ICSB9HIchi/1wNwqeq78=",
         "ref": "cabal-sandstone",
-        "rev": "5ad02e5b794fa1f2785eb2854f58a54cfcf78efc",
+        "rev": "a4e202f5b2826c4d9352a079feaf916ed0a813d1",
         "shallow": true,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/haskell.nix.git"
@@ -67,11 +67,11 @@
     "sandstone-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795635219,
-        "narHash": "sha256-0kiNY49ZrPpkbxGBkUqZOGEdS4u7+HZWQn9HO39BbHg=",
+        "lastModified": 1795823675,
+        "narHash": "sha256-1sOEaM0QHJX6zltBkNGgw62uDMOztkqZC+EpXpcKDBE=",
         "ref": "cabal-sandstone",
-        "rev": "ffe90f312e92da5b59d69845c1ee457f1f8f3659",
-        "revCount": 83,
+        "rev": "e4ff5f25e53772b63b77f2275b4e37354a2aba6a",
+        "revCount": 94,
         "type": "git",
         "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
       },
