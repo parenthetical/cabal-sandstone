@@ -249,6 +249,103 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
   (=dist/build/NAME/NAME=).
 - The rest of [[#compatibility-next-steps][the harness's next steps]].
 
+** Cabal changes that would help the backend
+:PROPERTIES:
+:CUSTOM_ID: next-fork-changes
+:END:
+
+From reading the fork's backend protocol and the configure, unit plan
+and install builders on 2026-11-28. The first two make rebuilds
+smaller; the rest are mostly about correctness.
+- *Preprocessor runs as records* ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][PackageSkeleton.hs:55]],
+  [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::544][UnitPlan.hs:544-546]]). The skeleton empties only =.hs=, =.lhs= and
+  =.hsig= files, so editing an =.hsc=, =.x=, =.y= or =.chs= file runs the
+  unit's configure derivation again, which runs every preprocessor of
+  the unit. Every compile derivation takes the configure derivation's
+  whole =dist=, so all modules of the unit compile again. The fork could
+  write each preprocessor run as a record, like =GhcCall=, and name the
+  generated files that each module's call reads. Each preprocessed
+  module then gets a derivation of its own, and a compile derivation
+  takes only the autogen files and its own generated source.
+- *Linking without a second configure* ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::236][InstallUnit.hs:236]]). The install
+  derivation runs =Setup configure= again, against the installed
+  dependencies. A unit with =build-type: Configure= runs its
+  =./configure= script twice, and nothing checks that the two
+  configurations agree. The fork could let =Setup build= take the
+  configure derivation's =LocalBuildInfo= with other package databases
+  (the shorter reruns in [[#ideas][the ideas]]), or write the link and archive calls
+  as records too, so that the install derivation runs those and copies.
+- *Programs from the backend only* ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][BuildUnits.hs:194-202]]). The plan's
+  programs are those that cabal found on the host's =PATH=, and each
+  unit's configure gets them as =--with-PROGRAM=PATH=. A path outside the
+  store reaches a sandbox that doesn't have it, and the derivations
+  depend on the machine's =PATH=, so machines don't share them. With a
+  backend, the fork could search only directories that the backend
+  lists, as it asks the backend for its pkg-config modules. Also in
+  [[#next-backend-features][what the backend doesn't implement yet]].
+- *=Setup.hs='s compile as a =GhcCall=* ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::231][InstallUnit.hs:231-233]],
+  [[file:cabal-sandstone/src/CabalSandstone/Project.hs::539][Project.hs:539-542]]). For a custom =Setup.hs=, the install builder runs
+  =ghc --make= with flags of its own, and a =Setup.hs= without
+  =setup-depends= gets the compiler's Cabal. cabal-install's own compile
+  adds =setup_macros.h=, =-threaded= and the implicit Cabal dependency at
+  the version that the plan chose ([[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::1324][SetupWrapper.hs:1324-1333]]). The fork
+  could export that call as a record.
+- *Registration before the store entry* ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::169][Store.hs:169]]). The backend
+  links a unit into the store before cabal registers it, so an
+  interrupted run leaves a unit that counts as installed and is never
+  registered. =newStoreEntry= fixes it; also in [[#next-backend-features][what the backend doesn't
+  implement yet]].
+- *Each component's files from Cabal* ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][PackageSkeleton.hs:55]],
+  [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::656][UnitPlan.hs:656]], [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::648][UnitPlan.hs:648]]). The skeleton and the unit plan
+  decide by suffix what a Haskell source is, with two different lists,
+  and every compile derivation gets all headers in the package's include
+  directories, because the unit plan can't tell which one a =capi= stub
+  includes. Cabal finds each component's module files when it
+  preprocesses, and the fork could write them with the calls. The =capi=
+  headers need GHC.
+- *One =dist-newstyle= for both modes* ([[#next-backend-mode-switch][switching between the backend and
+  plain cabal]]): with a backend, the fork keeps the inplace package
+  database and the caches under =dist-newstyle/build-backend=. Waits for
+  John.
+- *=cabal install=* ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::292][ProjectOrchestration.hs:292]]). The fork reads
+  =CABAL_BUILD_BACKEND= only when it sets up a project, and the temporary
+  project of =cabal install= uses cabal's store ([[#known-gaps][the known gaps]]).
+- *Library directories for configure scripts* ([[#configure-script-flags][Cabal passes the
+  directories to configure scripts]]): =runConfigureScript= adds
+  =--extra-include-dirs= and =--extra-lib-dirs= to the script's =CPPFLAGS=
+  and =LDFLAGS=, so a unit gets its C libraries as configure flags only.
+  It helps every Cabal user and can go upstream.
+- *A structured backend protocol* ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::104][BuildBackend.hs:104-105]]). The
+  units file and the output of =pkg-config-modules= and
+  =unit-environment= are lines split at tabs or spaces, which a path with
+  a tab breaks. The commands files use the =Structured= encoding already.
+Later: cabal doesn't give haddock targets to the backend; a record of
+Cabal's haddock call would build them per unit. Further out, Cabal
+describes its own steps as rules ([[#hooks-rules-as-graph][Cabal's hooks rules as the graph
+format]]), John's direction, which most of the changes above lead
+towards. [[file:CABAL_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
+derivations.
+
+** Planned registrations from the configure derivation
+:PROPERTIES:
+:CUSTOM_ID: next-registration-from-configure
+:END:
+
+A backend change that doesn't need the fork. A unit waits for the
+install of a library with pkg-config dependencies, =build-type:
+Configure= or =install-includes=, because the planned entry lacks include
+directories that the installed entry gets ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::356][Project.hs:356-365]],
+[[file:cabal-sandstone/src/CabalSandstone/Project.hs::651][Project.hs:651]]). Cabal's configure applies pkg-config's flags
+([[file:cabal/Cabal/src/Distribution/Simple/Configure.hs::1128][Configure.hs:1128]]), and with setup hooks a configure script's
+=.buildinfo= too ([[file:cabal/Cabal/src/Distribution/Simple.hs::1089][Simple.hs:1089-1091]]). So the configure derivation's
+=LocalBuildInfo= has those include directories, and the real
+=ComponentLocalBuildInfo= that =plannedLibraryComponent= builds from the
+plan ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::702][Project.hs:702]]). Taking the planned entry from there ends the wait
+for pkg-config and Configure libraries. =install-includes= still needs
+the install, which alone has those headers. The cost: a library's entry
+waits for its configure derivation, so configures run one after another
+along the dependency chain.
+
 ** Switching between the backend and plain cabal
 :PROPERTIES:
 :CUSTOM_ID: next-backend-mode-switch
