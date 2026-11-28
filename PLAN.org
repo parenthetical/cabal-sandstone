@@ -2269,6 +2269,73 @@ Reruns pass.
 - Developing the tool and the forks with the tool, day to day, for
   quicker rebuilds ([[#next-dogfooding][the plan for it]]).
 
+** Which plans make builds faster or smaller
+:PROPERTIES:
+:CUSTOM_ID: speed-and-space
+:END:
+
+Collected on 2026-11-28 from the plans in this file. These are
+expectations from reading the code; none of it is measured.
+
+Faster:
+- [[#next-fork-changes][Preprocessor runs as records]]: the biggest one for incremental work.
+  Today an edit to one =.hsc=, =.x=, =.y= or =.chs= file runs the unit's
+  configure derivation again, with every preprocessor of the unit, and
+  then every compile derivation of the unit; afterwards one preprocessor
+  derivation runs again, with its module and the modules whose
+  interfaces change. A fresh build runs the preprocessors in parallel,
+  one derivation per module, instead of one after another in the
+  configure derivation.
+- [[#next-fork-changes][Linking without a second configure]]: every unit's install derivation
+  stops running =Setup configure=, and a =build-type: Configure= unit
+  stops running its =./configure= script a second time, which often takes
+  tens of seconds. Fresh builds and every link.
+- [[#next-registration-from-configure][Planned registrations from the configure derivation]]: units that
+  depend on a library with pkg-config dependencies or =build-type:
+  Configure= wait for its configure derivation instead of its install,
+  which gives more parallelism and a shorter critical path, at the cost of
+  configure derivations running one after another along the dependency
+  chain.
+- [[#next-fork-changes][Each component's files from Cabal]]: every compile derivation gets all
+  headers of the package's include directories today, so an edit to any
+  header compiles every module of the unit again; exact lists compile
+  only the modules that include it. Fewer inputs per derivation also mean
+  less sandbox setup, which [[#measurements-kernel-time][the kernel time measurement]] points at.
+- [[#next-backend-toolchain][The toolchain by deriving path]]: a machine whose builds are all cached
+  fetches neither GHC nor binutils, about 4 GB, which matters for CI and
+  new machines.
+- A cost added on 2026-11-28: every cabal command runs the backend's
+  =compiler-description=, a process and a =nix build= of an output that
+  exists. Not measured; [[#backend-follow-ups][the toolchain as one value]] could cache it.
+The other [[#backend-follow-ups][follow-up refactorings]] are about correctness. Store values
+out of the plan would let backends and machines share the plan's cache,
+which saves seconds of planning, and the graph may be the biggest gain in
+the long run, but that's a guess.
+
+Smaller:
+- Stripping, from [[#next-backend-toolchain][the program map]]: the install derivations strip
+  executables and libraries, as plain cabal does by default.
+- [[#next-backend-toolchain][The toolchain by deriving path]]: today every compile derivation has
+  GHC's output in =inputSrcs=, so GHC is in the closure of every unit
+  plan's =.drv=, and copying or substituting the derivations brings GHC
+  along, and the garbage collector keeps it. By deriving path the closure
+  holds =ghc.drv= only.
+- [[#next-fork-changes][Each component's files from Cabal]]: the per-unit =headers= and
+  =splice-inputs= trees in the store shrink a little.
+- [[#ideas][A module tree of symlinks]]: today an object file is stored up to three
+  times, as the compile output, in the module tree and in the install
+  output.
+- Building with =split-sections=, as nixpkgs does by default. An
+  executable that links a =Paths_= module keeps the library's store paths
+  as strings, so the library and GHC are in its closure: 4.2 GB against
+  78 MB for nixpkgs' build of the same builder ([[#next-dogfooding][developing the tool with
+  itself, day to day]]). GHC then puts each top-level binding in a section
+  of its own, and the linker's =--gc-sections= drops the unused ones, the
+  strings among them, so every executable and its closure get smaller.
+  The costs: larger object files and static libraries, longer links, and
+  outputs that differ from plain cabal's, which leaves it off by default.
+  A policy choice for the user and John. Not tried with the backend.
+
 * Upstream bugs
 :PROPERTIES:
 :CUSTOM_ID: upstream-bugs
