@@ -2325,13 +2325,26 @@ Smaller:
 - [[#ideas][A module tree of symlinks]]: today an object file is stored up to three
   times, as the compile output, in the module tree and in the install
   output.
-- Building with =split-sections=, as nixpkgs does by default. An
-  executable that links a =Paths_= module keeps the library's store paths
-  as strings, so the library and GHC are in its closure: 4.2 GB against
-  78 MB for nixpkgs' build of the same builder ([[#next-dogfooding][developing the tool with
-  itself, day to day]]). GHC then puts each top-level binding in a section
-  of its own, and the linker's =--gc-sections= drops the unused ones, the
-  strings among them, so every executable and its closure get smaller.
+- Building with =split-sections=, as nixpkgs does by default. Cabal's
+  generated =Paths_= module holds a package's version and its install
+  directories as constants. Without split sections, GHC puts a module's
+  code in an object file as one block, and the linker takes the whole
+  block when anything in it is used, so an executable that uses only the
+  version also gets the directories, which are store paths. Nix counts
+  each store path that a file names as a dependency. On 2026-11-28 the
+  self-built =cabal-sandstone-unit-plan= was 65 MB but named the Cabal
+  library's store object (52 MB), whose =libHSCabal-….so= has an RPATH
+  that names GHC's =lib= directory, so GHC (2.7 GB, 4 GB with its
+  dependencies) was in its closure: 4.2 GB, against 78 MB for nixpkgs'
+  build of the same builder ([[#next-dogfooding][developing the tool with itself, day to day]]).
+  These aren't extra bytes on disk, since GHC is in the store anyway: the
+  closure is what the garbage collector keeps, what =nix copy= and binary
+  caches send, and what a sandbox gets when the executable is an input.
+  Outside Nix the strings cost nothing. With split sections, GHC puts each
+  top-level binding in a section of its own, and the linker's
+  =--gc-sections= drops the unused ones, the strings among them. It
+  matters for executables that users build with the backend and ship;
+  the tool that the backend runs is nixpkgs' build.
   The costs: larger object files and static libraries, longer links, and
   outputs that differ from plain cabal's, which leaves it off by default.
   A policy choice for the user and John. Not tried with the backend.
