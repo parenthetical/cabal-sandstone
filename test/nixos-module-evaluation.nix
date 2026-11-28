@@ -2,7 +2,10 @@
 # it, and returns the backend that the module sets and the assertions that
 # fail.
 #
-# Usage: nix-instantiate --eval --strict -E 'import ./test/nixos-module-evaluation.nix {}'
+# Usage: nix-instantiate --eval --strict --read-write-mode -E 'import ./test/nixos-module-evaluation.nix {}'
+#
+# --read-write-mode lets Nix build the cabal2nix derivations that the
+# evaluation imports from, which a new flake input needs.
 { extraSettings ? {} }:
 let
   repository = ./..;
