@@ -24,7 +24,6 @@ import Sandstone.RemoteStore (storeDir)
 data Tools = Tools
   { bash :: StorePath
   , coreutils :: StorePath
-  , lndir :: StorePath
   , configureScriptTools :: StorePath
   -- ^ A directory with @sh@, @sed@, @grep@, @awk@ and the other programs
   -- that a package's @./configure@ script runs.
@@ -42,7 +41,7 @@ renderStorePath = storePathText storeDir
 -- which differ between the command line program and a builder.
 toolsFromEnvironment :: (String -> String) -> IO Tools
 toolsFromEnvironment variableName =
-  Tools <$> tool "bash" <*> tool "coreutils" <*> tool "lndir" <*> tool "configureScriptTools"
+  Tools <$> tool "bash" <*> tool "coreutils" <*> tool "configureScriptTools"
   where
     tool name = do
       let variable = variableName name
@@ -55,7 +54,6 @@ toolEnvironment :: Tools -> [(Text, ContextText)]
 toolEnvironment tools =
   [ ("bash", renderStorePath (bash tools))
   , ("coreutils", renderStorePath (coreutils tools))
-  , ("lndir", renderStorePath (lndir tools))
   , ("configureScriptTools", renderStorePath (configureScriptTools tools))
   ]
 

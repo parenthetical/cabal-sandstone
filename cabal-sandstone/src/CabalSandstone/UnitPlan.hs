@@ -605,7 +605,6 @@ unitPlanBuilder = do
           { ghcPath = opaque ghc
           , bashPath = opaque (bash tools)
           , coreutilsPath = opaque (coreutils tools)
-          , lndirPath = opaque (lndir tools)
           , buildPlatform = platform
           , moduleCompileCalls = map moduleCompileCall moduleCalls
           , workingDirectory = T.pack workingDirectoryName
