@@ -12,7 +12,8 @@
   a Cabal feature that the backend doesn't handle. Packages that need a
   patch, a per-package rule or a system library come after them.
 - User-friendliness.
-- Reliability: builds that fail at random, such as [[#signal-9-kills][the signal 9 kills]].
+- Reliability: builds that fail at random, such as [[#signal-9-kills][the signal 9 kills]] (fixed
+  on 2026-11-28).
 - Parity with cabal's commands: repl, haddock, profiling, =-fno-code=,
   coverage, =cabal install=.
 - Sharing builds across machines: remote builders, binary caches, CI.
@@ -306,8 +307,9 @@ when =TEST_DAEMON_SOCKET= is set. The daemon's code is in
 which ghcid's =cabal repl= uses too. Each test appends its scratch
 directory to its fixture's modules, so two tests don't build the same
 module, and no test's expected compiles include a module of a Hackage
-dependency; =expect_compiled= needed no change. More jobs mean more
-builds at once, which makes [[#signal-9-kills][the signal 9 kills]] more likely.
+dependency; =expect_compiled= needed no change. More jobs meant more
+builds at once, which made [[#signal-9-kills][the signal 9 kills]] more likely before their
+fix.
 
 ** Package database entries through Cabal's functions
 :PROPERTIES:
@@ -1994,7 +1996,7 @@ then fixes for packages and system dependencies.
   - gnutls: =build-tool-depends: c2hs:c2hs= in its cabal file.
 - *For John:* the review of 2f01949 ([[#compatibility-tooling][the tooling]]), his answers to the
   library-name map's questions, the "For John to check" paragraphs, and
-  [[#signal-9-kills][the signal 9 kills]].
+  [[#upstream-bugs][the Nix bug]] behind [[#signal-9-kills][the signal 9 kills]], which sandstone works around.
 
 * State
 :PROPERTIES:
@@ -2197,88 +2199,48 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
 :CUSTOM_ID: signal-9-kills
 :END:
 
-To discuss with the user's colleague before working on it. Compile
-derivations get killed with signal 9 under heavy parallel load: five times
-on 2026-11-26, in the machine's store and in the test store, a different
-module each time, each time with another large build or 22 jobs running.
-Reruns pass.
-- Ruled out: memory killers. At least 34 GiB stayed available, the user
-  and system cgroups count no OOM kill in =memory.events=, earlyoom logged
-  no kill, systemd-oomd logged nothing, the kernel log (readable) has no
-  OOM entry, and no cgroup has a memory limit.
-- The builder itself was killed: Nix reports a signal only when the
-  builder process dies of it, not when it exits with 137. The builder is
-  PID 1 of the build's PID namespace, which only a process outside the
-  namespace can kill.
-- Not found in Nix 2.36's source: a builder started from a thread that
-  ends (the death signal follows the thread). The builder-rpc connection
-  threads can't start builds.
-- Not looked into: Nix cancelling builds after another goal fails. The
-  test store's daemon runs as the user, so =strace= on its process tree
-  could catch the sender without root.
-- Two kills in two clients, around 14:44 on 2026-11-26. The harness's
-  build of =lens= lost =compile-Control.Monad.Representable.State=
-  (adjunctions), with about 40 derivations in that build; the retry
-  passed.
-  At about the same time the user's own build of reflex lost
-  =th-abstraction-0.7.2.0-7b317f2b...-modules.drv=, a module tree
-  derivation, which does almost nothing that needs much memory or CPU.
-  The user's output then had "error (ignored): unexpected end-of-file"
-  and "error (ignored): write of 128 bytes: Broken pipe". The two builds
-  didn't share a derivation: their units have different ids. Again
-  =memory.events= counts no OOM kill in =system.slice=,
-  =nix-daemon.service= or =user.slice=, earlyoom and systemd-oomd logged
-  nothing, and the daemon's cgroup has no memory limit (peak 26.5 GB).
-  The daemon's journal only logs the reaping of its per-connection
-  workers, which all succeeded. Builders of two independent builds dying
-  together points at something that signals several builders at once,
-  more than at load on one builder.
-- At about 15:31 on 2026-11-26, the harness's build of =Agda= lost
-  =equivalence-0.4.1.1-...-modules.drv=, again a module tree derivation;
-  =data-hash= was configuring next to it. Two of the four kills of that
-  day hit module tree derivations, which do the least work of all.
-- The batched runs record kills in the results directory's =kills.tsv=. The first: batch
-  =20261126T164447= (8 packages, 7 project derivations) lost
-  =compile-Distribution.FieldGrammar.Class= (Cabal-syntax) at about
-  16:45.
-  The second: batch =20261126T174834= (79 project derivations, 6497
-  derivations built in 36 minutes, load about 11) lost
-  =compile-Futhark.Server= (futhark), one kill in 6497 builds. The two
-  batches of 100 before it, with 43 and 46 project derivations, had
-  none.
-- Batch =20261127T020803= (12 packages, 2026-11-27 at about 02:10) lost
-  141 of =duckdb-haskell='s 1,164 C++ compile derivations, and the two
-  builds after it one each. Each of these runs =g++= on a large DuckDB
-  source, with up to 22 at a time. Again no OOM kill in =memory.events=
-  of =system.slice=, =nix-daemon.service= or =user.slice=; earlyoom
-  reported 37 GB of 54 GB available and 26.7 GB of 64 GB swap free at
-  02:16, and logged no kill. That's the most kills in one build so far,
-  all of them in heavy C++ compiles.
-- On 2026-11-27 in the afternoon, [[file:test/aeson-dependency.sh][aeson-dependency.sh]] in the test store
-  lost =compile-Data.UUID.Types= (uuid-types), with no other build
-  running than the test's own; the test passed when run again.
-- Batch =20261127T181014= (23 packages, after the include directories
-  fix) lost three compile derivations, and haskell-debugger and natskell
-  each lost one in the harness's build and again in its retry. Built
-  once more on their own, natskell passed.
-- On 2026-11-28 at about 01:15, [[file:test/self-build.sh][test/self-build.sh]] lost
-  =compile-Data.Vector.Arbitrary= (hnix-store-tests), right after the
-  whole suite had run; the rerun passed. Later that day it lost
-  =compile-Distribution.Types.PkgconfigVersion= right after the suite,
-  then =compile-Distribution.Types.Flag= 11 seconds into its rerun, with
-  nothing else running, both of Cabal-syntax and with empty build logs;
-  the third run passed. At about 10:30 it lost
-  =compile-Distribution.SPDX.LicenseExceptionId= (Cabal-syntax, empty
-  build log) right after the suite: the third time in a row that a
-  self-build right after the suite was killed. Its rerun lost
-  =compile-Distribution.Types.LibraryName= 13 seconds in, again with
-  nothing else running. The kills in these self-builds come in their
-  first minute or so, when Cabal-syntax's modules are most of what
-  builds. The third run passed. Later that day the self-build after the
-  suite lost =compile-Network.Socket.Posix.HostName= (network) 62 seconds
-  in, and its reruns lost =compile-Control.Concurrent.Counter.Lifted.IO=
-  26 seconds in and =compile-Distribution.Solver.Modular.Index= 36
-  seconds in, with nothing else running; the fourth run passed.
+Found and fixed on 2026-11-28 (sandstone
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::64e6a8f279840345b1cf8e09f2484d5bce899044][64e6a8f]], main repository [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::2a63e9060a10e0f562f1bcfd9ca142fecfce5096][2a63e90]]): a race between Nix and
+the last command of a builder's script. A compile script ends
+with a =cp=, and =bash -c= execs a script's last simple command, so the
+builder process is =cp= by then. Coreutils programs close standard
+input, output and error before they exit (gnulib's =close_stdout=). That
+closes the last copy of the log pty's slave, so the worker's next =read=
+of the master returns =EIO=, which Nix takes as the build's end
+([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libutil/unix/muxable-pipe.cc#L33][muxable-pipe.cc:33]]). =unprepareBuild= then kills the builder's process
+group to be sure it's gone ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/unix/build/unix-derivation-builder.cc#L137-L141][unix-derivation-builder.cc:137-141]]). When =cp=
+hasn't reached =exit_group= yet, that SIGKILL makes a build that
+succeeded fail with signal 9. Under load =cp= is more likely to be
+preempted between the =close= and the exit, which is why the kills came
+with parallel builds. The Nix bug is under [[#upstream-bugs][upstream bugs]].
+- The fix: every =bash -c= builder script ends with the builtin =true=
+  (=bashBuilderScript=, [[file:sandstone/src/Sandstone/WriteDerivation.hs::244][WriteDerivation.hs:244]]), so bash runs the last
+  command as a child and stays the builder. Bash doesn't close its
+  standard output before =exit_group=, so the log's EOF comes while the
+  builder exits, and the kernel ignores a kill of an exiting process. A
+  script that ends with a loop or a pipeline was safe already, since
+  bash execs only a last simple command.
+- How it was found: [[file:test/trace-sigkill.bt][test/trace-sigkill.bt]] (bpftrace, run as root) logs
+  each SIGKILL of a live process with its sender and the sender's kernel
+  stack, and for the daemon's workers the =read= that ends a log,
+  =unprepareBuild=, =killChild=, =Pid::kill= and =killUser=. Two copies of
+  reflex built at once, each with =ghc-options= under =package *= set to
+  a new =-optc-D= flag per run so that every run builds all of
+  reflex's dependencies again, got two kills in four runs; two runs
+  alone got none. For
+  the kill of =compile-Data.Aeson.Types.FromJSON=, the worker read =EIO=
+  from the log, called =unprepareBuild= 0.8 ms later, then
+  =kill(-575266, SIGKILL)=, and the kernel queued the signal for pid
+  575266, a live process named =cp=. The other kills in that second came
+  after =killChild=, the cancellation of the build's other goals.
+- Before the fix the kills hit compile derivations, module tree
+  derivations (whose script ended with =cp -r= until sandstone's
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::b903568ab45b7776fbc7a9a3eaab26345309e999][b903568]] made it a loop) and 141 of duckdb-haskell's 1,164 C++ compile
+  derivations in one build, in the machine's store and in the test
+  store, most often in the self-build's first minute. Kills in two
+  clients at once were two races in two workers. The earlier version of
+  this section in PLAN.org's history lists each kill and the causes it
+  ruled out.
 
 ** Ideas
 :PROPERTIES:
@@ -2455,6 +2417,20 @@ preferred over a workaround (the user, 2026-11-28).
   one level deep. Nix could catch =InvalidPath= there too, or check the
   output path that it takes from the trace. Not fixed: there is no Nix
   fork here.
+
+- *Nix: a builder that closes its output before it exits can fail with
+  signal 9.* Once a builder's log reaches EOF, =unprepareBuild= kills
+  the builder's process group to be sure it's gone
+  ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libstore/unix/build/unix-derivation-builder.cc#L137-L141][unix-derivation-builder.cc:137-141]]), and EOF is a =read= of 0 or
+  =EIO= on the log pty's master ([[https://github.com/NixOS/nix/blob/88907193c54fcd5184cf59d14b693188e2875168/src/libutil/unix/muxable-pipe.cc#L33][muxable-pipe.cc:33]]). A builder whose
+  last process closes standard output and error before it exits, such
+  as a coreutils program that =bash -c= execs as the script's last
+  command, can get that SIGKILL between the =close= and =exit_group=,
+  and Nix reports the build, which succeeded, as "builder failed due to
+  signal 9". Nix could give the builder a moment to exit before it kills
+  it. Found on 2026-11-28 with [[file:test/trace-sigkill.bt][test/trace-sigkill.bt]] ([[#signal-9-kills][signal 9 kills]]).
+  Worked around in sandstone ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::64e6a8f279840345b1cf8e09f2484d5bce899044][64e6a8f]]), since there is no
+  Nix fork here. Not reported upstream yet.
 
 - *Cabal and GHC: a profiled component whose splices are turned on by
   pragmas only doesn't build.* Cabal adds a call in the compiler's own
@@ -3345,6 +3321,36 @@ graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are t
   and a program returns what it built and what it leaves, which the
   orchestration hands to the host backend. The per-unit =Maybe= and the
   separate registration path go. Medium to large.
+- *The environment of what cabal runs on the host.* Cabal derives the
+  =PATH= of the programs it runs from the program search path, the value
+  that also says where cabal looks for programs
+  (=programSearchPathAsPATHVar=, [[file:cabal/Cabal/src/Distribution/Simple/Program/Find.hs::181][Find.hs:181]] as of 8932ebb, used by
+  =updatePathProgDb=, [[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::709][SetupWrapper.hs:709]]). The backend's program database has an empty search
+  path so that cabal doesn't look for programs on the host
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]]), and with it the programs that cabal ran for =repl=, tests
+  and benchmarks got an empty =PATH=: haskell-language-server's repl
+  wrapper, which starts with =#!/usr/bin/env bash=, failed with exit code
+  127. The fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]] appends the inherited =PATH= to a search path
+  without =ProgramSearchPathDefault=, so those programs get the backend's
+  directories (the unit environment's =path= lines) and then the user's
+  =PATH=, as plain cabal gives them; [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks it
+  with such a wrapper. Doing it properly:
+  - Cabal keeps the two apart: the search path only says where cabal
+    looks for programs, and a program invocation gets its =PATH= from a
+    value of its own instead of a rule inside =programSearchPathAsPATHVar=.
+    Can go upstream: a search path with the default works as before.
+  - The backend gives the whole environment, as [[#every-build-through-backend][every build through a
+    backend]] says. The unit environment's =path= lines name pkg-config and
+    the library map's programs; they would also name the toolchain and
+    the unit's =build-tool-depends=, so that Template Haskell that runs
+    =ghc=, =pkg-config= or a build tool finds the backend's program
+    before the host's.
+  - Whether tests and benchmarks get the user's =PATH= at all, or only the
+    backend's directories so that they're repeatable, goes with running
+    them through the backend ([[#next-backend-toolchain][the toolchain from the backend]]). =repl= keeps
+    the user's =PATH=: it's interactive, and editors' wrappers expect it.
+  Small for the Cabal part; the toolchain directories go with the program
+  map.
 - *Store values out of the plan.* [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]]: the readers take
   the store's layout as an argument instead of =ElaboratedSharedConfig=
   carrying the store's database and directory. The store is a backend
@@ -3982,8 +3988,7 @@ Do:
   ghcid's =cabal repl= builds the forks' packages through the backend
   instead of nixpkgs' =shellFor=.
 - [[#signal-9-kills][The signal 9 kills]] hit the self-build's first run in four sessions in
-  a row, and three runs in a row once; as the daily build it needs
-  reruns until they're fixed.
+  a row, and three runs in a row once, until their fix on 2026-11-28.
 - A change to what the tool writes, such as a compile script, builds all
   of it again (about ten minutes); a change in a builder runs every
   unit's plan derivation again, and content addressing stops there when
