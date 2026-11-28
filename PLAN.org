@@ -355,7 +355,7 @@ From reading the fork's backend protocol and the configure, unit plan
 and install builders on 2026-11-28. The first two make rebuilds
 smaller; the rest are mostly about correctness.
 - *Preprocessor runs as records* ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::55][PackageSkeleton.hs:55]]). Half done
-  on 2026-11-28 without the fork ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::47d39c3b07aa35baab6bc1b5d4287ed819f0c053][47d39c3]]): the compile derivations
+  on 2026-11-28 without the fork ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4944d288fd53b07034428da2982d9457082f783a][4944d28]]): the compile derivations
   take a copy of the configure derivation's =dist= without the modules'
   sources that =ghc -M= finds there, so an edit of an =.hsc=, =.x=, =.y=
   or =.chs= file compiles only its module and the modules whose imports
@@ -370,7 +370,7 @@ smaller; the rest are mostly about correctness.
   only after preprocessing (=ppHsc2hsExtras=, [[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]), which
   the extra-source commands need.
 - *Linking without a second configure*. Done on 2026-11-28 (fork
-  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8c9f9169550fe7e67da9fee0953d5bc2527d5a04][8c9f916]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0b89a60d3f78f4afd650f24ad252c450f6b8a341][0b89a60]]). The configure derivation has a
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8c9f9169550fe7e67da9fee0953d5bc2527d5a04][8c9f916]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::bd47d02a4b208b266421720af3fe4781d2ba4938][bd47d02]]). The configure derivation has a
   =configuration= output with Cabal's =setup-config=, which the compile
   derivations don't take. The install derivation takes it and the
   configured =dist=, and points the configuration at the installed
@@ -423,7 +423,8 @@ smaller; the rest are mostly about correctness.
   =unit-environment= are lines split at tabs or spaces, which a path with
   a tab breaks. The commands files use the =Structured= encoding already.
 Later: cabal doesn't give haddock targets to the backend; a record of
-Cabal's haddock call would build them per unit. Further out, Cabal
+Cabal's haddock call would build them per unit. How cabal gets the docs
+back from the backend needs a design; left for later on 2026-11-28. Further out, Cabal
 describes its own steps as rules ([[#hooks-rules-as-graph][Cabal's hooks rules as the graph
 format]]), John's direction, which most of the changes above lead
 towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
@@ -434,9 +435,24 @@ derivations.
 :CUSTOM_ID: next-registration-from-configure
 :END:
 
-A backend change that doesn't need the fork. A unit waits for the
+Done on 2026-11-28 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::a4e57b13bb0ca13209a625a9692bd503ee95aa8e][a4e57b1]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::5b4add60951ce4d194a36001f367482b9e047fae][5b4add6]]), for all three cases:
+a library's configure derivation writes its entry from Cabal's
+configuration (=writeConfiguredRegistration= in
+[[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs][UnitPlan.hs]]) to a =registration= output, and copies its =install-includes=
+with Cabal's =installIncludeFiles=, which the fork exports, to a
+=headers= output that the entry names. A library whose installed entry
+can have include directories that the plan doesn't know
+(=getsIncludeDirectoriesWhenInstalled=) gives its dependents that entry,
+so they wait for its configure derivation instead of its install, and
+dependents of such a local library get early cutoff back.
+[[file:test/dependency-headers.sh][test/dependency-headers.sh]] checks that an edit of those libraries
+compiles only the edited modules. The entry keeps the library's
+=extra-lib-dirs=: postgresql-libpq's hsc2hs links with =-lpq= from its
+dependency's =.buildinfo= ([[#upstream-bugs][a Cabal deficiency]]).
+
+What it was: a unit waited for the
 install of a library with pkg-config dependencies, =build-type:
-Configure= or =install-includes=, because the planned entry lacks include
+Configure= or =install-includes=, because the planned entry lacked include
 directories that the installed entry gets ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::356][Project.hs:356-365]],
 [[file:cabal-sandstone/src/CabalSandstone/Project.hs::651][Project.hs:651]]). Cabal's configure applies pkg-config's flags
 ([[file:cabal/Cabal/src/Distribution/Simple/Configure.hs::1128][Configure.hs:1128]]), and with setup hooks a configure script's
@@ -1196,8 +1212,11 @@ so those don't make dependents wait. The harness's results are in
   dependency that doesn't compile the executable again.
 
 *For John to check.* The user picked the first mitigation and the rule
-for which libraries make dependents wait. Decisions in the fix that John
-may want to change:
+for which libraries make dependents wait. Since 5b4add6 such a library's
+dependents wait for its configure derivation instead of its install
+([[#next-registration-from-configure][planned registrations from the configure derivation]]), so the first
+two decisions below changed. Decisions in the fix that John may want to
+change:
 - Waiting for the install, not a headers derivation per library: a unit
   waits for the whole build of =network= or =vector=, not only for
   their headers. And the dependents of a local package with
@@ -1224,14 +1243,11 @@ may want to change:
 :CUSTOM_ID: planned-headers-later
 :END:
 
-- A headers derivation per library with =install-includes=, the second
-  mitigation above. Dependents then wait for the library's configure
-  derivation only.
-- For =build-type: Configure=, a planned registration written from the
-  configure derivation's =.buildinfo=, the third mitigation above.
-- pkg-config's include directories in the planned registration: its
-  derivation would run pkg-config with the unit's resolved directory
-  lists. zlib's dependents then don't wait.
+- Done on 2026-11-28 for the first three ideas, a headers output per
+  library with =install-includes= and the entry of a library with
+  pkg-config modules or =build-type: Configure= from its configure
+  derivation ([[#next-registration-from-configure][planned registrations from the configure derivation]]).
+  Dependents wait for the library's configure derivation only.
 - Give dependents an installed library's module map, which a library
   built per module has, so that the library's own dependencies can stay
   planned.
@@ -2073,9 +2089,7 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   dependencies are only in the backend's store ([[#next-backend-mode-switch][switching between the
   backend and plain cabal]]).
 - A unit built whole gives its dependents no cutoff: they take its whole
-  install output. The same goes for a library whose installed
-  registration can have include directories ([[#problem-planned-headers][include directories of
-  dependencies]]).
+  install output.
 - A module with splices waits for the objects of every module it imports
   and for every installed dependency ([[#import-splice][Import splice]]).
 - *Tests of a unit with a custom =Setup.hs=.* =cabal test= runs the
@@ -2285,23 +2299,23 @@ Collected on 2026-11-28 from the plans in this file. These are
 expectations from reading the code; none of it is measured.
 
 Faster:
-- [[#next-fork-changes][Preprocessor runs as records]]: since 47d39c3, an edit to one =.hsc=,
+- [[#next-fork-changes][Preprocessor runs as records]]: since 4944d28, an edit to one =.hsc=,
   =.x=, =.y= or =.chs= file compiles only its module and the modules
   whose interfaces change, but it still runs the unit's configure
   derivation, with every preprocessor of the unit. Records would run one
   preprocessor derivation, and a fresh build would run the
   preprocessors in parallel instead of one after another in the
   configure derivation.
-- [[#next-fork-changes][Linking without a second configure]]: done in 0b89a60. Every unit's
+- [[#next-fork-changes][Linking without a second configure]]: done in bd47d02. Every unit's
   install derivation stopped running =Setup configure=, and a
   =build-type: Configure= unit stopped running its =./configure= script
   a second time. Not measured.
-- [[#next-registration-from-configure][Planned registrations from the configure derivation]]: units that
-  depend on a library with pkg-config dependencies or =build-type:
-  Configure= wait for its configure derivation instead of its install,
-  which gives more parallelism and a shorter critical path, at the cost of
-  configure derivations running one after another along the dependency
-  chain.
+- [[#next-registration-from-configure][Planned registrations from the configure derivation]]: done in
+  5b4add6. Units that depend on a library with pkg-config dependencies,
+  =build-type: Configure= or =install-includes= wait for its configure
+  derivation instead of its install, which gives more parallelism and a
+  shorter critical path, at the cost of configure derivations running one
+  after another along the dependency chain. Not measured.
 - [[#next-fork-changes][Each component's files from Cabal]]: every compile derivation gets all
   headers of the package's include directories today, so an edit to any
   header compiles every module of the unit again; exact lists compile
@@ -2374,7 +2388,10 @@ Smaller:
 Bugs found in upstream code while working on something else. A bug in
 one of the forks here gets fixed there, and the entry names the commit.
 The missing features of hnix-store that the tool works around are in
-[[#reimplemented-nix][the list for Nix]].
+[[#reimplemented-nix][the list for Nix]]. Also deficiencies: upstream code that keeps the tool
+from the ideal design, with the ideal design and the upstream change
+that would allow it. Changing upstream, in a fork or a vendored copy, is
+preferred over a workaround (the user, 2026-11-28).
 - *hnix-store-aterm: fixed output hashes in the wrong encoding.* Nix
   writes a fixed output's hash in base 16, in the ATerm and in the daemon
   protocol, and reads base 16, its base 32 or base 64. hnix-store-aterm
@@ -2449,6 +2466,59 @@ The missing features of hnix-store that the tool works around are in
   of the extensions alone. The tool builds such components with the
   fork's splice calls ([[#next-ghc-call-record][Cabal's GHC call as a record]]); plain cabal with the
   fork still fails.
+
+- *Cabal: a preprocessor is an opaque action.* =PreProcessor='s
+  =runPreProcessor= ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess/Types.hs::67][Types.hs:67]]) is an =IO ()= per file, so Cabal can't
+  write a preprocessor run as a record the way it writes =GhcCall=. Two
+  built-in preprocessors also have inputs and outputs that Cabal doesn't
+  state: c2hs reads the =.chi= files of the modules a module imports, which
+  =ppC2hs='s =ppOrdering= only orders by ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::650][PreProcess.hs:650]]), and hsc2hs
+  writes =_hsc.c= and =_hsc.h= files that =ppHsc2hsExtras= finds afterwards
+  by looking in the build directory ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::644][PreProcess.hs:644]]). The ideal: each run
+  is a record with its program, arguments, input files and output files,
+  the =.chi= and =_hsc= files included, and a c2hs run depends on the runs
+  of the modules it imports. Then each preprocessed module gets a
+  derivation of its own, and the configure derivation doesn't preprocess.
+  The tool does part of it without the fork (4944d28): compile derivations
+  take =dist= without the generated sources, but an edit of an =.hsc=
+  file still runs every preprocessor of the unit ([[#next-fork-changes][preprocessor runs as
+  records]]). The change goes in the fork: a record form of the built-in
+  preprocessors and a =--write-preprocessor-commands= build option.
+- *Cabal: the link calls come from the installed dependencies, inside
+  =Setup build=.* =linkOrLoadComponent= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs::70][Link.hs:70]]) computes the link
+  and archive calls and runs them, and their runtime paths come from the
+  installed dependencies' library directories (=getRPaths=, [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs::588][Link.hs:588]]).
+  The ideal: a link step whose calls Cabal computes, as records, from the
+  configuration and the installed dependencies' entries, and that a
+  backend runs as a rule with those inputs. The tool's install derivation
+  runs =Setup build --haskell-modules-are-built= after switching the
+  configuration to the installed databases with the fork's
+  =replacePackageDatabases= (fork 8c9f916, main bd47d02), so =Setup= stays
+  the unit of work. The change goes in the fork: split computing the
+  calls from running them, and a =--write-link-commands= option next to
+  the module commands.
+- *Cabal: a library's entry describes it installed.* Cabal's registration
+  functions (=libraryInstalledPackageInfo=, [[file:cabal/Cabal/src/Distribution/Simple/Register.hs::497][Register.hs:497]]) put the
+  library's own install directories in =library-dirs= next to its
+  =extra-lib-dirs=, its own libraries in =hs-libraries=, and its
+  interfaces at the install location. A build system that builds the
+  dependents first needs the entry of a library that isn't built yet. The
+  tool makes it by clearing and filtering fields (=asPlannedEntry=,
+  [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::330][UnitPlan.hs:330]], and =writeConfiguredRegistration=). Clearing all of
+  =library-dirs= first dropped the =extra-lib-dirs= that hsc2hs in a
+  dependent links with, and postgresql-libpq failed with "cannot find
+  -lpq". The ideal is a Cabal function for that entry.
+- *Cabal: a program's location is its identity.* A =ConfiguredProgram=
+  names its program by path (=programLocation=,
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Types.hs::134][Types.hs:134]]), and planning reads the =ProgramDb=. So the backend's
+  compiler description names GHC's output path, realising the
+  description realises GHC, and a machine whose builds are all cached
+  still fetches GHC, about 4 GB, to plan. cabal also runs =ghc-pkg
+  recache= on the host when it registers the backend's units. The ideal:
+  planning identifies programs by name, version and ABI, and where a
+  program is stays the backend's business, so planning doesn't need the
+  toolchain on the host. Left for later on 2026-11-28, with
+  [[#next-backend-toolchain][the toolchain by deriving path]].
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -3076,7 +3146,8 @@ graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are t
   carrying the store's database and directory. The store is a backend
   property already (=buildBackendStoreDirectory=), so the plan stops
   depending on it, and backends and machines can share the plan's cache.
-  Medium; can go upstream.
+  Medium; can go upstream. Left for later on 2026-11-28: nothing shares
+  the plan's cache yet, so the refactor saves no time by itself.
 - *Program options as backend configuration.* =-w=, =with-hc-pkg=,
   =--with-PROGRAM=, =program-locations= and =extra-prog-path= are in the
   general project config; the host backend uses them and a program
