@@ -16,9 +16,10 @@ module CabalSandstone.UnitPlan
   , DependencyDatabase (..)
   , DependencyUnit (..)
   , DependencyAvailability (..)
+  , asPlannedEntry
   ) where
 
-import Control.Monad (forM_, when)
+import Control.Monad (forM_, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
 import Data.Char (isSpace)
@@ -34,7 +35,19 @@ import Data.Text.Encoding qualified as T
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Validation (Validation (..))
-import Distribution.PackageDescription (PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
+import Distribution.InstalledPackageInfo (InstalledPackageInfo, showInstalledPackageInfo)
+import Distribution.InstalledPackageInfo qualified as IPI
+import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
+import Distribution.Simple.Configure (getPersistBuildConfig)
+import Distribution.Simple.Install (installIncludeFiles)
+import Distribution.Simple.InstallDirs (CopyDest (NoCopyDest), InstallDirs (dynlibdir, libdir))
+import Distribution.Simple.LocalBuildInfo (absoluteComponentInstallDirs)
+import Distribution.Simple.Register (generalInstalledPackageInfo)
+import Distribution.Types.AbiHash (mkAbiHash)
+import Distribution.Types.Component (Component (CLib))
+import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (componentUnitId))
+import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
+import Distribution.Types.TargetInfo (TargetInfo (targetCLBI, targetComponent))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program.GHC (GhcCall, ghcCallArguments)
 import Distribution.Simple.Setup (ExtraSourceCommand (..), readCommandsFile)
@@ -57,6 +70,7 @@ import Sandstone.GhcMakefile.Parse
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, out)
 
+import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations
 import CabalSandstone.GhcArguments
 import CabalSandstone.InstallUnit
@@ -167,6 +181,9 @@ data ConfigureUnitInputs = ConfigureUnitInputs
   , configureSystemDependencies :: [ContextText]
   , configureBuildType :: BuildType
   -- ^ The build type whose hooks configure runs.
+  , configureRegistrationUnitName :: Maybe Text
+  -- ^ For a library: the name of its package database entry, which the
+  -- derivation writes to its @registration@ output.
   }
 
 -- | The variables of a configure derivation. They name the dependencies'
@@ -191,13 +208,16 @@ configureUnitEnvironment inputs =
   , ("pkgConfigDirectoryLists", argumentLines (configurePkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (configureSystemDependencies inputs))
   , ("buildType", textWithoutContext (T.pack (prettyShow (configureBuildType inputs))))
+  , ("registrationUnitName", maybe "" textWithoutContext (configureRegistrationUnitName inputs))
   ]
 
 -- | Configure a unit on its package's skeleton and write its compiler
 -- calls. The output has the configured build directory, without the
 -- configuration itself, the file of compiler calls for the Haskell
 -- modules, and for a unit with extra sources, the file of their compiler
--- calls. The @configuration@ output has the configuration.
+-- calls. The @configuration@ output has the configuration. A library's
+-- @registration@ output has its package database entry, and its
+-- @headers@ output its @install-includes@.
 configureUnitBuilder :: IO ()
 configureUnitBuilder = do
   ghc <- T.pack <$> getEnv "ghc"
@@ -213,6 +233,7 @@ configureUnitBuilder = do
   buildType <- parseBuildType =<< getEnv "buildType"
   outputPath <- getEnv "out"
   configurationPath <- getEnv "configuration"
+  registrationUnitName <- getEnv "registrationUnitName"
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
@@ -260,6 +281,64 @@ configureUnitBuilder = do
   hasExtraSourceCommands <- doesFileExist extraSourceCommandsFile
   when hasExtraSourceCommands $
     copyFile extraSourceCommandsFile (outputPath </> extraSourceCommandsName)
+  unless (null registrationUnitName) $ do
+    registrationPath <- getEnv "registration"
+    headersPath <- getEnv "headers"
+    withCurrentDirectory work $
+      writeConfiguredRegistration (T.unpack ghc) registrationUnitName registrationPath headersPath
+
+-- | Write a library's package database entry from its configuration, before
+-- it's built, and copy its @install-includes@ to the headers output. The
+-- entry has the include directories that the installed entry gets: those
+-- of pkg-config, of a configure script's @.buildinfo@ and of the headers.
+writeConfiguredRegistration :: FilePath -> String -> FilePath -> FilePath -> IO ()
+writeConfiguredRegistration ghc unitName registrationPath headersPath = do
+  configuration <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
+  let package = localPkgDescr configuration
+  (library, component) <- case [(library, targetCLBI target) | target <- allTargetsInBuildOrder' package configuration, CLib library <- [targetComponent target]] of
+    [libraryAndComponent] -> pure libraryAndComponent
+    _ -> fail $ "the configuration of " <> unitName <> " doesn't have one library"
+  let buildInfo = libBuildInfo library
+  createDirectoryIfMissing True headersPath
+  installIncludeFiles builderVerbosity buildInfo configuration component headersPath
+  let installDirectories = absoluteComponentInstallDirs package configuration (componentUnitId component) NoCopyDest
+      entry =
+        generalInstalledPackageInfo
+          (const [headersPath | not (null (installIncludes buildInfo))])
+          package
+          (mkAbiHash "")
+          library
+          configuration
+          component
+          installDirectories
+      -- A dependent's hsc2hs links with the library's extra-libraries, so
+      -- the entry keeps their directories.
+      withoutOwnLibraryDirectories = filter (`notElem` [libdir installDirectories, dynlibdir installDirectories])
+      plannedEntry =
+        (asPlannedEntry entry)
+          { IPI.libraryDirs = withoutOwnLibraryDirectories (IPI.libraryDirs entry)
+          , IPI.libraryDirsStatic = withoutOwnLibraryDirectories (IPI.libraryDirsStatic entry)
+          , IPI.libraryDynDirs = withoutOwnLibraryDirectories (IPI.libraryDynDirs entry)
+          }
+  createDirectoryIfMissing True registrationPath
+  writeFile (registrationPath </> unitName <> ".conf") (showInstalledPackageInfo plannedEntry)
+  callProcess (ghc </> "bin/ghc-pkg") ["recache", "--package-db=" <> registrationPath]
+
+-- | A library's package database entry for dependents that are built before
+-- the library: its interfaces are in @${pkgroot}/interfaces@, and it doesn't
+-- name libraries or documentation.
+asPlannedEntry :: InstalledPackageInfo -> InstalledPackageInfo
+asPlannedEntry entry =
+  entry
+    { IPI.importDirs = ["${pkgroot}/interfaces"]
+    , IPI.libraryDirs = []
+    , IPI.libraryDirsStatic = []
+    , IPI.libraryDynDirs = []
+    , IPI.libraryBytecodeDirs = []
+    , IPI.hsLibraries = []
+    , IPI.haddockInterfaces = []
+    , IPI.haddockHTMLs = []
+    }
 
 -- | Cabal's calls for the unit's modules when they have splices, which
 -- also build objects in the compiler's own way for the splices to load.

@@ -13,6 +13,8 @@ module CabalSandstone.Derivations
   , builtOutput
   , modulesOutput
   , configurationOutput
+  , registrationOutput
+  , headersOutput
   , rendered
   , parseDerivingPath
   , renderDerivingPath
@@ -228,6 +230,17 @@ modulesOutput = OutputName $ bad "modules"
 -- that it was configured against. Compile derivations take @out@ only.
 configurationOutput :: OutputName
 configurationOutput = OutputName $ bad "configuration"
+
+-- | The output of a library's configure derivation with its package
+-- database entry from before it's built, for a library whose installed
+-- entry has include directories that the plan doesn't know.
+registrationOutput :: OutputName
+registrationOutput = OutputName $ bad "registration"
+
+-- | The output of a library's configure derivation with the headers of
+-- its @install-includes@, which its configured entry names.
+headersOutput :: OutputName
+headersOutput = OutputName $ bad "headers"
 
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
 builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName

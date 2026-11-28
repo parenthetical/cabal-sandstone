@@ -2,7 +2,9 @@
 # Builds .hsc and CPP modules that include headers of their
 # dependencies, from install-includes and from a configure script's
 # .buildinfo, which only the installed registrations name. The
-# executable gets one of them through its library only.
+# executable gets one of them through its library only. Edits of the
+# libraries with those headers compile only the edited modules: their
+# dependents don't wait for them to be installed.
 #
 # Usage: test/test-store.sh test/dependency-headers.sh
 set -euo pipefail
@@ -24,3 +26,8 @@ expect_only_linking "$scratch/build.log"
 
 project=$(tail -1 "$scratch/build.log")
 expect_output "$(run_built "$project" consumer-0.1-inplace-consumer/bin/consumer)" "(42,42,7,42)"
+
+echo "-- an edit" >> "$scratch/project/provider/src/Provider.hs"
+echo "-- an edit" >> "$scratch/project/configured-provider/src/ConfiguredProvider.hs"
+build_logged "$scratch/project" "$scratch/edit.log"
+expect_compiled "$scratch/edit.log" "ConfiguredProvider Provider "

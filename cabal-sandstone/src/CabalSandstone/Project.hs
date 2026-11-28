@@ -99,6 +99,7 @@ import CabalSandstone.UnitPlan
   , DependencyDatabase (..)
   , DependencyUnit (..)
   , UnitPlanInputs (..)
+  , asPlannedEntry
   , configureUnitEnvironment
   , unitPlanEnvironment
   )
@@ -121,9 +122,9 @@ parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLine
 
 data UnitDerivation
   = -- | A unit plan derivation, whose output is the unit's install
-    -- derivation, and for a library the derivation of its planned
-    -- package database entry.
-    UnitPlanDerivation StorePath (Maybe StorePath)
+    -- derivation, and for a library its package database entry from
+    -- before it's built.
+    UnitPlanDerivation StorePath (Maybe SingleDerivedPath)
   | InstallDerivation StorePath
 
 installedUnit :: UnitDerivation -> SingleDerivedPath
@@ -354,15 +355,14 @@ projectBuilder = do
                 ghcText = renderStorePath ghc
                 planOutput outputName plan = builtOutput outputName (opaque plan)
                 -- Wait for a library to be installed when it's built whole,
-                -- so it has no module map, or when its installed
-                -- registration can have include directories. Also wait for
-                -- its own dependencies, since the unit can't tell which of
-                -- their interfaces an installed library's interfaces name.
+                -- so it has no module map. Also wait for its own
+                -- dependencies, since the unit can't tell which of their
+                -- interfaces an installed library's interfaces name.
                 librariesToWaitFor = List.nub
                   [ needed
                   | awaited <- libraryDependencies
                   , Just awaitedUnit <- [Map.lookup awaited configuredUnits]
-                  , isBuiltWhole awaitedUnit || getsIncludeDirectoriesWhenInstalled awaitedUnit
+                  , isBuiltWhole awaitedUnit
                   , needed <- awaited : dependencyClosure awaited
                   ]
                 dependencies =
@@ -373,7 +373,7 @@ projectBuilder = do
                           UnitPlanDerivation plan (Just registration)
                             | dependency `notElem` librariesToWaitFor ->
                                 PlannedModules
-                                  (rendered (built (opaque registration)))
+                                  (rendered registration)
                                   (rendered (planOutput modulesOutput plan))
                           _ -> InstalledUnit (rendered (installedUnit derivation))
                       }
@@ -414,48 +414,52 @@ projectBuilder = do
                       )
                   pure (InstallDerivation install)
                 Just buildType -> do
-                  -- Written from the plan, so dependents configure
-                  -- without waiting for this unit's plan. Its inputs
-                  -- don't change with the sources, so an edit finds it
-                  -- built. It takes the library map's include outputs that
-                  -- the entry names, so they're among the entry's references
-                  -- and reach dependents' sandboxes.
-                  plannedRegistration <-
-                    if isLibrary
-                      then do
-                        entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs unit)
-                        Right registration <- lift $ insertDerivation remoteStoreOps $
-                          builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
-                            [ ("ghc", ghcText)
-                            , ("unitName", textWithoutContext unitName)
-                            , ("entry", entry)
-                            ]
-                        pure (Just registration)
-                      else pure Nothing
                   let dependencyDatabases =
                         [ ( unitText dependency
                           , case dependencyDerivation of
                               UnitPlanDerivation _ (Just registration)
                                 | dependency `notElem` librariesToWaitFor ->
-                                    (built (opaque registration), PlannedRegistration (rendered (built (opaque registration))))
-                              _ -> (installedUnit dependencyDerivation, InstalledDatabase (rendered (installedUnit dependencyDerivation)))
+                                    PlannedRegistration (rendered registration)
+                              _ -> InstalledDatabase (rendered (installedUnit dependencyDerivation))
                           )
                         | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
                         ]
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
-                    builderDerivation builders tools (unitName <> "-configured") (ValueOutputs [configurationOutput]) ConfigureUnitBuilder
+                    builderDerivation builders tools (unitName <> "-configured")
+                      (ValueOutputs (configurationOutput : if isLibrary then [registrationOutput, headersOutput] else []))
+                      ConfigureUnitBuilder
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
                           , configureSkeleton = rendered skeleton
                           , configureInstallName = unitName
                           , configurePlanArguments = planArguments UnderstoodByThisProgram
-                          , configureDependencyDatabases = [(name, database) | (name, (_, database)) <- dependencyDatabases]
+                          , configureDependencyDatabases = dependencyDatabases
                           , configureBuildTools = map rendered buildTools
                           , configurePkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , configureSystemDependencies = searchPathDependencies
                           , configureBuildType = buildType
+                          , configureRegistrationUnitName = if isLibrary then Just unitName else Nothing
                           }
                       )
+                  -- Written from the plan when the plan knows its include
+                  -- directories, so dependents configure without waiting for
+                  -- this unit's configure derivation, and an edit finds it
+                  -- built. It takes the include outputs that the entry names,
+                  -- so they reach dependents' sandboxes.
+                  plannedRegistration <-
+                    if not isLibrary
+                      then pure Nothing
+                      else if getsIncludeDirectoriesWhenInstalled unit
+                        then pure (Just (builtOutput registrationOutput (opaque configureDerivation)))
+                        else do
+                          entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs unit)
+                          Right registration <- lift $ insertDerivation remoteStoreOps $
+                            builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
+                              [ ("ghc", ghcText)
+                              , ("unitName", textWithoutContext unitName)
+                              , ("entry", entry)
+                              ]
+                          pure (Just (built (opaque registration)))
                   let configured = built (opaque configureDerivation)
                   Right plan <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> ".drv")
@@ -647,7 +651,9 @@ unitText = storeNameify . T.pack . prettyShow
 -- | Whether a library's installed registration can have include
 -- directories that 'plannedRegistrationEntry' doesn't write, counting
 -- those that a configure script's @.buildinfo@ can add. A unit's hsc2hs,
--- CPP and C compiler see those of all its dependencies, direct or not.
+-- CPP and C compiler see those of all its dependencies, direct or not, so
+-- such a library's entry for its dependents comes from its configure
+-- derivation.
 getsIncludeDirectoriesWhenInstalled :: ElaboratedConfiguredPackage -> Bool
 getsIncludeDirectoriesWhenInstalled unit =
   not (null (installIncludes (libraryBuildInfoOf unit)))
@@ -663,7 +669,8 @@ plannedRegistrationEntry shared outputs unit = do
   library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
     libraryIn packageWithIncludeDirectories (libraryNameOf unit)
   let entry =
-        ( libraryInstalledPackageInfo
+        asPlannedEntry $
+          libraryInstalledPackageInfo
             (const [])
             packageWithIncludeDirectories
             (mkAbiHash "")
@@ -673,16 +680,6 @@ plannedRegistrationEntry shared outputs unit = do
             False
             (plannedLibraryComponent compiler unit)
             mempty
-        )
-          { IPI.importDirs = ["${pkgroot}/interfaces"]
-          , IPI.libraryDirs = []
-          , IPI.libraryDirsStatic = []
-          , IPI.libraryDynDirs = []
-          , IPI.libraryBytecodeDirs = []
-          , IPI.hsLibraries = []
-          , IPI.haddockInterfaces = []
-          , IPI.haddockHTMLs = []
-          }
   pure $ ContextText (T.pack (showInstalledPackageInfo entry)) (foldMap (textContext . includeDirectoryText) (IPI.includeDirs entry))
   where
     compiler = pkgConfigCompiler shared
