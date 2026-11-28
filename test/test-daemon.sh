@@ -31,7 +31,11 @@ start_test_daemon() {
   printf 'max-jobs = 16\nrequire-sigs = false\nextra-experimental-features = %s\n' "$test_daemon_features" \
     > "$test_store_root/etc/nix.conf"
   rm -f "$test_daemon_socket"
-  in_test_store nix daemon \
+  # Not in_test_store: bash runs a function in the background in a
+  # subshell, so $! would be the subshell's process, and killing it would
+  # leave the daemon running. env execs nix.
+  env PATH="$test_nix_package/bin:$PATH" NIX_CONF_DIR="$test_store_root/etc" NIX_USER_CONF_FILES= \
+    nix daemon \
     --store "$test_store_root" \
     --extra-experimental-features "$test_daemon_features" \
     --extra-system-features builder-rpc-v0 \

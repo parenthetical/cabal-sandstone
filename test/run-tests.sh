@@ -43,7 +43,7 @@ echo "logs: $logs"
 for name in "${tests[@]}"; do
   if uses_test_store "$name"; then
     source "$repository/test/test-daemon.sh"
-    start_test_daemon
+    start_test_daemon > "$logs/test-daemon.log" 2>&1
     trap stop_test_daemon EXIT
     break
   fi
