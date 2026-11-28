@@ -249,18 +249,29 @@ fetches it. Where the tool isn't lazy:
   configuring tests and benchmarks on the host.
 
 Steps:
-- The compiler from the backend. With a backend, cabal runs =PROGRAM
-  compiler-description LINK= and reads the compiler description that it
-  prints, the one that the =cabal sandstone= command plans from already
-  ([[file:cabal-sandstone/src/CabalSandstone/CompilerDescription.hs::57][CompilerDescription.hs:57-76]]), instead of finding and running =ghc= on
-  the host. It stops on the options that choose a program: =-w= and
-  =with-compiler=, =with-hc-pkg=, =--with-PROGRAM= and =program-locations=.
-  Later the backend could get their values and interpret them, for
-  example =-w= as an installable. =extra-prog-path= doesn't stop it: cabal
-  also finds the programs that it runs on the host itself with it, such
-  as =curl= for downloads ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::280][ProjectOrchestration.hs:280-284]]), and with a
-  backend it doesn't reach the toolchain or the units. The tests stop
-  passing =-w=.
+- Done on 2026-11-28: the compiler from the backend (fork
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::310bb1007cb18597bd8d52113163a98a2170929f][310bb10]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a1d9f28d462fa4d803c72c02e7d2ac78e6d02921][a1d9f28]]). With =CABAL_BUILD_BACKEND= set, cabal runs
+  =PROGRAM compiler-description LINK= once per command, before it reads
+  the project's config ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::282][ProjectOrchestration.hs:282]]), and keeps the
+  description's path in the shared config. =configureCompiler= takes the
+  compiler, the platform and the programs from the description instead
+  of finding and running =ghc= on the host ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::550][ProjectPlanning.hs:550]]). The
+  description's program database has an empty search path
+  (=readCompilerDescription=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::178][BuildBackend.hs:178]]), so cabal doesn't look
+  on the host for a program. cabal stops with error 7171 on the options
+  that choose a program: =-w= and =with-compiler=, =with-hc-pkg=,
+  =--with-PROGRAM= and =program-locations= (=buildBackendProgramChoices=,
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::186][BuildBackend.hs:186]]). Later the backend could get their values and
+  interpret them, for example =-w= as an installable. =extra-prog-path=
+  doesn't stop it, since cabal also finds the programs that it runs
+  itself with it, such as =curl= for downloads, but it no longer reaches
+  the units. The backend's command builds the same derivation as
+  =build-units= and the =cabal sandstone= command
+  (=compilerDescriptionDerivation=, [[file:cabal-sandstone/src/CabalSandstone/CompilerDescription.hs::56][CompilerDescription.hs:56]]), and the
+  description's format is the fork's. The tests stop passing =-w=;
+  [[file:test/older-compiler.sh][test/older-compiler.sh]] sets =CABAL_SANDSTONE_GHC=, and
+  [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]] checks that cabal runs neither a
+  =ghc= nor an =ld= on =PATH=.
 - A program map from program name to nixpkgs package, hard-coded in
   [[file:default.nix][default.nix]] for now, like the pkg-config and library maps. First
   =ld= and =strip= from =binutils=, the binutils-wrapper that GHC's
@@ -279,6 +290,24 @@ Steps:
 Open: the compiler description names GHC's paths, so realising it
 realises GHC. Planning without GHC on the host needs a description that
 names GHC by deriving path.
+
+** Tests in parallel
+:PROPERTIES:
+:CUSTOM_ID: next-parallel-tests
+:END:
+
+The user's wish (2026-11-28): tests run in parallel where that's
+logically possible. Today [[file:test/test-store.sh][test/test-store.sh]] starts a daemon and copies
+the tool into the test store for each test, all on one socket, so the
+test-store tests run one at a time. What stands in the way:
+- One test daemon for the whole run, the tool copied into the test store
+  once, and a runner with a job count.
+- =expect_compiled= ([[file:test/lib.sh][test/lib.sh]]) compares every compile derivation in a
+  test's log. When two tests need the same Hackage dependency, the one
+  that doesn't build it doesn't log it, so the check fails. It should
+  look at the test's own units only.
+- [[file:test/self-build.sh][test/self-build.sh]] builds in the repository's =dist-newstyle=, which
+  ghcid's =cabal repl= uses too; it needs a =--builddir= of its own.
 
 ** Package database entries through Cabal's functions
 :PROPERTIES:
@@ -2096,7 +2125,15 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   user's cabal directory, which has to reach the index-state of
   [[file:cabal.project][cabal.project]].
 - The whole suite takes about 25 minutes; [[file:test/self-build.sh][test/self-build.sh]] takes about
-  10 more after a change to the forks.
+  10 more after a change to the forks. The user's rule (2026-11-28): run
+  the tests that cover what a change touches and name them, such as the
+  backend tests (=test/cabal-build-backend*.sh=, [[file:test/older-compiler.sh][test/older-compiler.sh]])
+  for the =CABAL_BUILD_BACKEND= path and [[file:test/two-packages.sh][test/two-packages.sh]] for the
+  =cabal sandstone= command. Run the whole suite and the self-build at
+  the end of a session, before fork commits go into [[file:flake.lock][flake.lock]], and
+  after a change to what every test shares, such as the compile
+  derivations' script. [[#next-parallel-tests][Tests in parallel]] would make the whole suite
+  quicker.
 - Typecheck the tool: ghcid in =nix-shell -A shell=, which sets
   =CABAL_BUILD_BACKEND=, with a target such as
   =--target=lib:cabal-sandstone=, since the root project has all the forks'
