@@ -2,9 +2,9 @@
 for the whole machine, for the Nix daemon's cgroup (the daemon and every
 build), and by process name, from /proc and the cgroup's cpu.stat.
 Processes are sampled every INTERVAL seconds (default 0.5), so short-lived
-ones are undercounted.
+ones are undercounted. It stops early when STOP_FILE exists.
 
-Usage: python3 -I test/measure-cpu-split.py SECONDS [INTERVAL]
+Usage: python3 -I test/measure-cpu-split.py SECONDS [INTERVAL] [STOP_FILE]
 """
 import collections, os, re, sys, time
 
@@ -46,8 +46,10 @@ first, last = {}, {}
 for pid, value in processes().items():
     first[pid] = value
     last[pid] = value
-end = time.time() + duration
-while time.time() < end:
+stop_file = sys.argv[3] if len(sys.argv) > 3 else None
+started = time.time()
+end = started + duration
+while time.time() < end and not (stop_file and os.path.exists(stop_file)):
     time.sleep(float(sys.argv[2]) if len(sys.argv) > 2 else 0.5)
     for pid, value in processes().items():
         if pid in last and last[pid][3] != value[3]:
@@ -57,6 +59,7 @@ while time.time() < end:
             first[pid] = (value[0], 0, 0, value[3]) if value[3] >= start_ticks else value
         last[pid] = value
 machine_after, cgroup_after = machine(), cgroup_stat()
+duration = time.time() - started
 
 delta = {key: machine_after[key] - machine_before[key] for key in machine_before}
 total = sum(delta.values())
@@ -66,7 +69,9 @@ busy = total - delta["idle"] - delta["iowait"]
 print(f"  busy {busy / ticks / duration:.1f} cores, of which system+irq+softirq {100 * (delta['system'] + delta['irq'] + delta['softirq']) / busy:.1f}%")
 user_usec = cgroup_after["user_usec"] - cgroup_before["user_usec"]
 system_usec = cgroup_after["system_usec"] - cgroup_before["system_usec"]
-print(f"nix-daemon.service (daemon and all builds, exited ones included): {(user_usec + system_usec) / 1e6 / duration:.1f} cores, system {100 * system_usec / (user_usec + system_usec):.1f}%")
+daemon_usec = user_usec + system_usec
+if daemon_usec:
+    print(f"nix-daemon.service (daemon and all builds, exited ones included): {daemon_usec / 1e6 / duration:.1f} cores, {daemon_usec / 1e6:.0f} CPU seconds, system {100 * system_usec / daemon_usec:.1f}%")
 
 by_group = collections.defaultdict(lambda: [0, 0, 0])
 for pid, (comm, utime, stime, _) in last.items():
@@ -77,8 +82,8 @@ for pid, (comm, utime, stime, _) in last.items():
     entry[2] += 1
 sampled = sum(u + s for u, s, _ in by_group.values())
 print(f"sampled processes: {sampled / ticks / duration:.1f} cores (short-lived ones are undercounted)")
-print("by process name, sorted by system time (cores, system share of the name's time, processes):")
-for name, (u, s, n) in sorted(by_group.items(), key=lambda item: -item[1][1])[:14]:
+print("by process name, sorted by CPU time (CPU seconds, system share of the name's time, processes):")
+for name, (u, s, n) in sorted(by_group.items(), key=lambda item: -(item[1][0] + item[1][1]))[:16]:
     if u + s == 0:
         continue
-    print(f"  {name:28s} user {u / ticks / duration:5.2f}  system {s / ticks / duration:5.2f}  ({100 * s / (u + s):4.1f}% system)  {n}")
+    print(f"  {name:28s} user {u / ticks:7.1f}  system {s / ticks:7.1f}  ({100 * s / (u + s):4.1f}% system)  {n}")
