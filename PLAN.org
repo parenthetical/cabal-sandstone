@@ -2960,6 +2960,50 @@ that asked for links]] has the change. What's left at =-O0=: ghc's start
 and its loading of the imports' interfaces in each compile, and the
 sandbox, about 0.05 s per derivation on an idle machine.
 
+** The critical path at -O0
+:PROPERTIES:
+:CUSTOM_ID: measurements-critical-path
+:END:
+
+2026-11-28, the same clean =-O0= build of the Cabal repository as in [[#measurements-time-split][the
+time split]], with linked compile inputs, one run: 134 s, 740 derivations
+built. [[file:test/measure-critical-path.py][measure-critical-path.py]] takes each build's start and end
+from the birth and modification times of its log in
+=/nix/var/log/nix/drvs=, and walks back from the build that ended last to
+the build that ended last before each one started, preferring one that
+the derivation names when it ended within half a second of that. A
+derivation that Nix didn't build, such as a module tree whose inputs came
+out the same, leaves no log, so a few steps can name a build that only
+happened to end then.
+
+The path, 85 builds:
+- 2.7 s before the first build: cabal's planning and the backend's start.
+- The project derivation, 8.4 s: it writes every unit's derivations
+  before any configure derivation can start.
+- The first configure derivations and unit plans, about 5 s.
+- Cabal-syntax's modules, its install, Cabal's modules, the installs of
+  Cabal and cabal-install-solver, cabal-install's modules and its
+  install: 73 compiles take 82 s, with 15.5 s of gaps before them.
+- The test suite's install and the project derivation's links, 3.6 s.
+
+The units are one chain because of Template Haskell. Cabal's
+=Distribution.Simple.Utils= and cabal-install's =Distribution.Client.Version=
+turn it on, and a module with splices waits for every installed
+dependency and for the objects of its imports ([[#known-gaps][the known gaps]]). So all of
+Cabal-syntax compiles, links and installs before that Cabal module
+starts, and nearly every Cabal module imports it. A module needs code at
+compile time only for what its splices run; [[#next-ghc-objects-needed][which modules need their
+imports' objects]] and [[#import-splice][Import splice]] are the ways to know that from GHC.
+GHC's own =--make= compiles every module that a Template Haskell module
+imports to objects too, but plain cabal builds whole packages one after
+another anyway.
+
+A compile derivation starts 0.24 s (median; mean 0.56 s, 90th percentile
+1.1 s) after the last built input that it names ends: Nix registering the
+output, resolving the dependent derivation and setting up its sandbox.
+The compiles on the path took 1.1 s on average, against 0.81 s for all
+641; =Distribution.Types.BuildInfo= alone took 8.8 s.
+
 * Things to know
 :PROPERTIES:
 :CUSTOM_ID: things-to-know
