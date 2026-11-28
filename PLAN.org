@@ -33,42 +33,78 @@ to change. Commit each step once its tests pass, one topic per commit.
 :CUSTOM_ID: next-hnix-store
 :END:
 
-Fix every hnix-store item of [[#reimplemented-nix][the list for Nix]] in hnix-store, then delete
-our copy. Setup:
-- Add hnix-store as the submodule =hnix-store=, from
-  =git@github.com:parenthetical/hnix-store.git=. That fork's =master= is
-  upstream's bf2be1f, the commit that [[file:flake.lock][flake.lock]] and [[file:cabal.project][cabal.project]] pin.
-  Work on a new branch =cabal-sandstone-to-upstream= and push it there;
-  its commits go to haskell-nix/hnix-store as pull requests, one topic
-  each. hnix-store has a submodule of its own, the Nix repository, whose
-  test data its overlay reads.
-- Build from the submodule, as for sandstone and cabal: =hnixStoreSource=
-  in [[file:default.nix][default.nix]] (a =fetchGit= of flake.lock's commit now), the
-  =source-repository-package= in [[file:cabal.project][cabal.project]] (local packages instead) and
-  the flake input =hnix-store-source= in [[file:flake.nix][flake.nix]] (the fork's branch).
-The fixes, with the copy each removes:
-- hnix-store-aterm writes dynamic derivation inputs and the =xp-dyn-drv=
-  header; its =inputsToTraditional= rejects them now. Removes
-  =derivationATerm= ([[file:sandstone/src/Sandstone/RemoteStore.hs::214][RemoteStore.hs:214]]).
-- Deriving paths with =^=, as Nix writes them now. Removes the swap of
-  =^= and =!= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::153][Derivations.hs:153]]).
-- An exported check of store path name characters, and a function that
-  makes a valid name, length cap included. Removes the copy in
-  =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]).
-- A function that splits a path into a store path and a sub-path, like
-  Nix's =toStorePath=, with the store directory as an argument. Replaces
-  =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]), which hard-codes =/nix/store=.
-- =runStoreSocket= takes the protocol version to offer. Removes
-  =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]).
-- =addIndirectRoot= takes the link's path, as Nix does. Then garbage
-  collector roots go over the open socket instead of a =nix-store
-  --realise --add-root= per unit ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::296][BuildUnits.hs:296]]).
-- hnix-store-remote reads the daemon socket's default and =NIX_REMOTE=,
-  which Build.hs, BuildUnits.hs and RemoteStore.hs each parse now.
-- Larger, to discuss upstream first: a string type with store path
-  context, so that =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) doesn't
-  scan derivation text for store paths.
-After the switch, run the whole test suite and the self-build.
+Mostly done on 2026-11-28. hnix-store is the submodule =hnix-store=, our
+fork =git@github.com:parenthetical/hnix-store.git=, whose =master= is
+upstream's bf2be1f. The fixes are on its branch
+[[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::bf2be1f..cabal-sandstone-to-upstream][cabal-sandstone-to-upstream]], one commit per topic, so
+that each can become a pull request to haskell-nix/hnix-store.
+[[file:default.nix][default.nix]] and [[file:cabal.project][cabal.project]] build hnix-store from the submodule
+([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::451615e19dc0b8c81d6757fc270dafce6c7c3318][451615e]]). Each fix, and the copy of ours that it removed:
+- ATerm derivations with dynamic inputs and the =xp-dyn-drv= header
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::e1da2e346ed4e3b0ae474cf179270f483a9d2254][e1da2e3]]): sandstone's =derivationATerm= writes with =buildDerivation=
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::a204de30e6e2b68d26ae15293a6d1dafa4343d33][a204de3]]). It writes the same bytes as before for every derivation in
+  the test store.
+- Deriving paths with =^= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::c26a9dbc8a35cb2bbe87a4da48d5545f71d9c1af][c26a9db]]): the swap of =^= and =!= in
+  =parseDerivingPath= is gone ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29490a6ca275dec9f367233643b442ee5ee15e1a][29490a6]]). =parseSingleDerivedPath= and
+  the other three keep their names and now mean =^=; upstream may want
+  new names instead, since code that used them for the daemon protocol
+  still compiles.
+- =sanitizeStorePathName= and an exported =validStorePathNameChar=
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::2fd25f230e8f6b4150f55472f0192c066e2ad24e][2fd25f2]]): =storeNameify= calls it, and compile derivations' names
+  leave room for =-interface= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::6a74d727a55c55e8cc8d1dfeab5244a4e1dcc019][6a74d72]]).
+- =parsePathAndSubpathFromText= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::cb7397b6e851787f9ef613e171b3292ba1ed59db][cb7397b]]): =storeObjectOf= calls it
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::d8c228ee4f9b25ef829b74a29daf5c5ad6c1a2c7][d8c228e]]).
+- =runStoreConnectionWithVersion= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::4f00258a89a402a648d656d33b82ce93efd0998a][4f00258]]): =runRpcWith= is gone
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::a4948b292a90f412405df1ab12f1f75fa51a218c][a4948b2]]).
+- =addIndirectRoot= with the link's path, and =addPermRoot= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::85316be8c8486ecb929054b601c7aa353ca7d02f][85316be]]):
+  units' roots go over the open socket instead of a =nix-store --realise
+  --add-root= per unit ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::e1d10bc0f1ff683a4738bfde76ee8683788c8bf9][e1d10bc]]), and [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]]
+  checks the roots.
+- =storeConnectionFromEnvironment= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::028376e4d77adcb5b410f51cc5a7ff9ed7716815][028376e]]): builders read =NIX_REMOTE=
+  with it ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::e4ff5f25e53772b63b77f2275b4e37354a2aba6a][e4ff5f2]]), and without =--daemon-socket= or
+  =CABAL_SANDSTONE_DAEMON_SOCKET= the tool connects to the daemon that
+  =NIX_REMOTE= names, the store that its =nix= commands use ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::48e41d9ee20dfbf0edeff7cd4f487c9996c8c612][48e41d9]]).
+Two upstream bugs were fixed on the way ([[#upstream-bugs][upstream bugs]]). After the last
+fix, the 33 tests and the NixOS module's evaluation passed, and the
+self-build passed on its second run, after [[#signal-9-kills][a signal 9 kill]] in the
+first. The branch is pushed, and the flake's =hnix-store-source= names it
+([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::51131b0b0db0be923e264715beec9d128cce84f1][51131b0]]).
+
+Left:
+- The flake doesn't build: [[file:flake.lock][flake.lock]] locks sandstone at ffe90f3,
+  which lacks this session's sandstone commits, and cabal and haskell.nix
+  at older commits too. It builds once sandstone's =cabal-sandstone= and
+  cabal's =cabal-build-backend= are pushed and their inputs updated.
+- A checkout needs =git submodule update --init --recursive=: hnix-store's
+  overlay reads test data from its own submodule, the Nix repository.
+- The hnix-store commit that sandstone builds with on its own
+  (=sandstone/dep/hnix-store=, =sandstone/cabal.project=) predates these
+  functions, so sandstone doesn't build on its own. Its demo
+  ([[file:sandstone/default.nix][sandstone/default.nix]]) passes deriving paths with =!=, which needs =^=
+  once that commit moves.
+- To discuss upstream first: a string type with store path context, so
+  that =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) doesn't scan derivation
+  text for store paths. The scan finds plain store paths only, not the
+  placeholders of other derivations' outputs, so an output missing from
+  a derivation's input list goes unnoticed until its builder runs. What
+  exists (2026-11-28):
+  - Nix's =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]]) is =Opaque= or =Built=,
+    the two cases of =SingleDerivedPath= (with outputs of dynamic
+    derivations), or =DrvDeep=, a =.drv= with its whole build closure.
+    =derivationStrict= turns =Opaque= and =Built= into inputs as
+    hnix-store's =derivationInputsFromSingleDerivedPath= does; =DrvDeep=
+    needs the store, to compute the closure and read each derivation.
+  - hnix's =NixString= ([[https://github.com/haskell-nix/hnix/blob/b2ac3b41a3600cb0a2d8e9d6e9b04268ea0b7bdb/src/Nix/String.hs][String.hs]]) has a set of =StringContext=, a path as
+    text with a flavor: =DirectPath=, =AllOutputs= or =DerivationOutput=.
+    It has one level of outputs, and =AllOutputs= fails with "Not
+    implemented" when it becomes inputs. hnix has its own text-only
+    =Derivation= and ATerm code instead of hnix-store's, and its bounds
+    (=hnix-store-core < 0.9=) exclude hnix-store's current version.
+  A type in hnix-store-core that mirrors Nix's, a =SingleDerivedPath= or
+  a =DrvDeep= store path, would serve both: our derivations get their
+  inputs from their text, and hnix could build hnix-store's =Derivation=
+  and drop its own types, ATerm code and fixed-output path code, with
+  [[#upstream-bugs][its bugs]].
 
 ** Cabal's GHC call as a record
 :PROPERTIES:
@@ -1920,6 +1956,9 @@ Reruns pass.
   fix) lost three compile derivations, and haskell-debugger and natskell
   each lost one in the harness's build and again in its retry. Built
   once more on their own, natskell passed.
+- On 2026-11-28 at about 01:15, [[file:test/self-build.sh][test/self-build.sh]] lost
+  =compile-Data.Vector.Arbitrary= (hnix-store-tests), right after the
+  whole suite had run; the rerun passed.
 
 ** Ideas
 :PROPERTIES:
@@ -1973,6 +2012,17 @@ The missing features of hnix-store that the tool works around are in
   commit of hnix-store's submodule. The tool doesn't hit it: its build
   requests have one level, and hnix-store writes =!= at every level, which
   Nix reads. Not fixed: there is no Nix fork here.
+- *hnix: fixed-output derivations get other paths than Nix gives them.*
+  hnix's =makeFixedOutputPath= ([[https://github.com/haskell-nix/hnix/blob/b2ac3b41a3600cb0a2d8e9d6e9b04268ea0b7bdb/src/Nix/Effects/Derivation.hs][Derivation.hs]] at b2ac3b4, 2026-03-16)
+  hashes =fixed:out:ALGO:HASH:/nix/store:NAME= once, with the hash in Nix's
+  base 32. Nix hashes =fixed:out:ALGO:HEX:= first and makes the path from
+  =output:out:sha256:DIGEST=, or a =source= path for a recursive sha256
+  hash. For the flat sha256 derivation in
+  [[file:hnix-store/hnix-store-aterm/tests/example2.drv][example2.drv]], Nix's formula gives =zk8hh60…=, the path that Nix wrote,
+  and hnix's gives =kc9hchp…= (computed with both formulas, not by running
+  hnix). hnix's ATerm writer also writes a fixed output's hash in base 32,
+  as hnix-store-aterm did. hnix-store-core's =makeFixedOutputPath= does it
+  right. Not fixed: there is no hnix fork here.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -2141,31 +2191,13 @@ cabal-install's planning and fetching:
 :CUSTOM_ID: reimplemented-nix
 :END:
 
-hnix-store, where an upstream fix removes our copy:
-- =derivationATerm= ([[file:sandstone/src/Sandstone/RemoteStore.hs::214][RemoteStore.hs:214]]) writes dynamic derivation inputs
-  and the =xp-dyn-drv= header by hand, since hnix-store-aterm's
-  =inputsToTraditional= rejects dynamic inputs. Builders only have the
-  daemon socket, so =nix derivation add= isn't an option there.
-- =parseDerivingPath= and =renderDerivingPath= ([[file:cabal-sandstone/src/CabalSandstone/Derivations.hs::153][Derivations.hs:153]]) swap
-  =^= and =!=, since hnix-store still uses =!=.
-- =storeNameify= ([[file:sandstone/src/Sandstone/CompileModules.hs::463][CompileModules.hs:463]]) kept letters outside ASCII,
-  while store path names are ASCII ([[#code-reading-bugs][a bug]]); since sandstone's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::9b4bcc4518a1faecc8d4aea44a2b356824e1a3f0][9b4bcc4]]
-  it keeps ASCII letters only. It still repeats hnix-store's
-  =validStorePathNameChar=, which isn't exported, and doesn't cap the
-  length.
-- =storeObjectOf= ([[file:cabal-sandstone/src/CabalSandstone/Tools.hs::68][Tools.hs:68]]) splits a sub-path off a store path with
-  =/nix/store= hard-coded; Nix has =toStorePath=.
-- =runRpcWith= ([[file:sandstone/src/Sandstone/RemoteStore.hs::100][RemoteStore.hs:100]]) copies hnix-store-remote's
-  =runStoreSocket= only to set the protocol version before the
-  handshake.
+hnix-store, where an upstream fix removes our copy. The copies of
+ATerm writing, deriving paths, store path names, store path splitting,
+the connection, garbage collector roots and =NIX_REMOTE= are gone since
+the [[#next-hnix-store][hnix-store fixes]]. Left:
 - =withMentionedInputs= ([[file:sandstone/src/Sandstone/RemoteStore.hs::162][RemoteStore.hs:162]]) scans a derivation's text for
   store paths to declare as inputs, which is Nix's string context done
   again; an upstream idea is a string type with context in hnix-store.
-- Garbage collector roots take one =nix-store --realise --add-root= per
-  unit ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::253][BuildUnits.hs:253]]); hnix-store-remote's =addIndirectRoot= on
-  the open socket takes a store path where Nix takes the link's path.
-- The daemon socket's default and =NIX_REMOTE= are parsed in three places
-  (Build.hs, BuildUnits.hs, RemoteStore.hs).
 
 Nix's derivation features:
 - Lists and records go into environment variables as lines and tabs
@@ -2382,7 +2414,7 @@ derivation's inputs are the outputs of every module it reads.
   path.
 - Nix 2.36 rejects a derivation whose inputs aren't in the order of their
   store paths as text; fixed upstream in hnix-store
-  ([[https://github.com/haskell-nix/hnix-store/pull/329][hnix-store#329]]), and sandstone sorts the inputs itself.
+  ([[https://github.com/haskell-nix/hnix-store/pull/329][hnix-store#329]]), whose order sandstone's derivations follow.
 - =builtin:fetchurl= with =unpack= restores a NAR, not a tarball.
 - Before Nix builds a content-addressed derivation, it asks every
   substituter for its realisation. So every derivation that the tool
@@ -3044,7 +3076,10 @@ Later. Every change in the forks is committed on its working branch:
   and one commit collects unrelated fixes; put the final tree on a new
   branch with commits regrouped by topic, and keep the working branch,
   which the main repository's commits point at.
-- hnix-store: merged upstream.
+- hnix-store: [[https://github.com/haskell-nix/hnix-store/pull/329][hnix-store#329]] was merged upstream. The [[#next-hnix-store][hnix-store fixes]] are
+  on our fork's [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::bf2be1f..cabal-sandstone-to-upstream][cabal-sandstone-to-upstream]], one topic per commit,
+  so each commit can be its own pull request; =git@github.com:parenthetical/hnix-store.git=
+  is the fork.
 - The branches are on code.obsidian.systems (=src/cabal.git=,
   =src/sandstone.git=, =src/cabal-build-with-sandstone.git=), mirrors of
   the GitHub upstreams for the forks.
