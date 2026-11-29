@@ -599,6 +599,9 @@ later =cabal build= finds the units built and only links them
 Open questions: whether an error exit is the right way to stop cabal, or
 the fork should have a "plan only" request for the backend instead; and
 the project derivation isn't a garbage collector root until it's built.
+John's review (2026-11-29): fine as a hack for the harness, wrong long
+term. Once cabal's backend support improves, architectural changes will occur that have a pleasant side effect of making a =--dry-run=-like request
+that only makes the build plan a natural fit.
 - [[file:test/compatibility/default.nix][default.nix]] has the tool with the repository's maps, which come from
   haskell.nix, and =plainCabalShell= with the libraries of the pkg-config
   modules that Hackage packages name. Until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][aca623e]] the harness had a map
