@@ -3353,6 +3353,9 @@ Done so far:
   (2026-11-29, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::978d3f945f11c76c018e0cd1abf9826f9d794937][978d3f9]]): =buildBackendInplaceUnitDirectory= and
   =buildBackendBinDirectory=, which =list-bin=, =binDirectories=,
   =binDirectoryFor= and the test and benchmark executable directory ask.
+  Since 2026-11-30 the path goes through the result link
+  (=buildBackendResultUnitDirectory=), and =list-bin= and =run= ask the
+  executable operation ([[#backend-follow-ups][our backend without a cabal store]]).
 - Programs that cabal runs get the inherited =PATH= after the backend's
   directories ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]]), a stopgap until [[#backend-end-design][the end design]]'s environment
   operation.
@@ -3428,9 +3431,9 @@ the host backend and a program each implement:
   benchmark, =exec=), the =ghc= to run, the package database stack, the
   =PATH= and the variables. Replaces =readBuildBackendUnitEnvironment=,
   the registration of a program's units on the host
-  (=registerBuildBackendUnits=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::388][BuildBackend.hs:388]], and
-  =registerBuildBackendLibrary=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::761][UnpackedPackage.hs:761]]) and the
-  configure on the host before a test runs.
+  (=registerBuildBackendUnits= and =registerBuildBackendLibrary=, gone
+  since fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ea70314908781f46ae9cd4dbc133de345047de28][ea70314]]) and the configure on the host before a test
+  runs.
 - *executable*: for a result and a component, the executable's path,
   for =list-bin=, =run=, =test=, =bench= and =install=. Replaces
   =buildBackendBinDirectory=.
@@ -3570,20 +3573,67 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   file stayed the same. Every call still reads and hashes all the
   files. A build with nothing to do is measured after removing the
   store, and John weighs in if it is too slow.
-- *Our backend without a cabal store.* The build operation returns a
-  result, and the environment and executable operations answer from it.
-  Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
-  =buildBackendStoreDirectory=, =distBuildBackendStoreDirectory=,
-  =distBuildBackendInplaceUnitsDirectory=, the store links and the
-  backend's per-unit cache files (=buildBackendCacheFileName=) go, and
-  =rebuildTargets= runs for the host backend only. What kept a per-unit
-  marker in =rebuildTargets= (=backendInstalledFiles=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::642][ProjectBuilding.hs:642]])
-  goes with it, and so do the file monitors that skip the backend. Needs the status operation for the dry run.
-  Medium to large. Decided by the user on 2026-11-29:
-  - Change detection in the backend comes later, if at all. Today our
-    backend's units skip it through cabal's state: a store unit is
-    =Installed= because the program's store lists it, and an inplace
-    unit's file monitors are up to date. Without both, every =cabal
+- *Our backend without a cabal store.* Done on 2026-11-30 (fork
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::948371f4cee010b39f8d58e26a58e11724e33853][948371f]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::447b651eff97cd0e350839e2cfa3875174976688][447b651]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ea70314908781f46ae9cd4dbc133de345047de28][ea70314]]; [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::506a4fd985c96819b07f00c3cd3050d39f893a05][506a4fd]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::043a286ccb09f37d8bd494358615b8fa223cc760][043a286]]).
+  =BuildBackendOperations= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::57][Operations.hs:57]]) has the status, build,
+  environment and executable operations, with =hostBuildBackend= and
+  =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::123][Operations.hs:123]]); the toolchain stays outside
+  it ([[#backend-questions-for-john][the questions for John]]).
+  - Our build operation runs =build-units= on every =cabal build=, with
+    every configured unit of the plan except those with a =repl= or
+    =haddock= target. =nix build --out-link= makes
+    =dist-newstyle/build-backend/result= the build's only root, which has
+    a link to each unit's installed files. A plan for our backend is made
+    without a store, so no unit is =Installed=, and =rebuildTargets=
+    runs for the host backend only.
+  - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::479][ProjectBuilding.hs:479]]) runs the tests,
+    benchmarks, repls and haddocks on the host, one unit after the other:
+    =runBuildBackendUnitTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::786][UnpackedPackage.hs:786]]) configures the
+    unit in its build directory with the environment operation's package
+    database as the inplace database, and reads the installed packages
+    from it with =ghc-pkg dump=. Nothing is built or registered on the
+    host. =unit-environment= builds that database from the dependencies'
+    outputs in the result (=dependencyPackageDatabase=,
+    [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::125][BuildUnits.hs:125]]) and links it in the unit's environment directory.
+  - The executable operation answers with the store path of a unit's
+    executable in the result. =cabal run= uses it, and =list-bin= builds
+    its target first.
+  - Our status operation marks every configured unit
+    =BuildStatusBuildBackend=, which =cabal build= lists as "built by the
+    build backend". The user doesn't care about =--dry-run= for now
+    (2026-11-30). Checked on 2026-11-29 on [[file:test/fixtures/two-packages][two-packages]]: =nix build
+    --dry-run= on the project derivation's =^out^out= prints only
+    "Ignoring dynamic derivation ... while querying missing paths; not
+    yet implemented", whether everything is built or a module was
+    edited. On =project.drv.drv^out= it lists the project derivation and
+    the compiler description as "will be built" even when both are, since
+    it doesn't look up the realisations of floating content-addressed
+    outputs. =nix path-info= on =^out^out= does tell the two apart
+    without building: it prints the output when everything is built and
+    fails with "cannot operate on output 'out' of the unbuilt
+    derivation" otherwise, which says whether anything is left to build
+    but not which units.
+  - Not done yet, or not tested:
+    - =haddock= with our backend configures the unit and runs =Setup
+      haddock= without a build on the host. Before, the host built the
+      unit itself. Not tested.
+    - Every unit's environment directory has links of its own
+      (=pkg-config=, the library outputs, the package database), which are
+      roots next to the result link.
+    - A =cabal build= of some targets replaces the result, so the paths
+      that go through the result link ([[#backend-questions-for-john][the questions for John]]) then miss
+      the other units until the next build that has them.
+    - The tests, benchmarks and repls of a program's units run one after
+      the other, not in parallel as =rebuildTargets= ran them.
+    - A non-local package's targets aren't run on the host:
+      =runBuildBackendTargets= fails for them.
+    - Not measured: a =cabal build= with nothing to do on a large
+      project.
+  Decided by the user on 2026-11-29:
+  - Change detection in the backend comes later, if at all. Our
+    backend's units used to skip it through cabal's state: a store unit
+    was =Installed= because the program's store listed it, and an inplace
+    unit's file monitors were up to date. Without both, every =cabal
     build= calls the backend, which then reads every local package.
   - One root per result: the latest build's result is the only root, and
     the outputs of earlier results can be collected.
@@ -3593,17 +3643,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     the executable would be, but with our backend that store path isn't
     known before the build. The host backend's =list-bin= keeps cabal's
     behavior.
-  - The status operation of our backend writes the project derivation
-    and asks Nix with a dry run (=nix build --dry-run=, or the daemon's
-    =queryMissing=) what it would build, so the backend only translates.
-    Not checked yet: what the dry run reports for our dynamic
-    derivations. The units' derivations are outputs of the project
-    derivation and of the derivations that it writes, so the dry run
-    can't list them before those are built. It also lists every output
-    that isn't valid, including units that early cutoff then doesn't
-    rebuild.
   - Tests and =repl= keep the configure on the host, in the unit's build
-    directory (=configureForBackendUnit=). The environment operation
+    directory (=runBuildBackendUnitTargets=). The environment operation
     gives it the package database of the unit's dependencies, built on
     the host with =packageDatabaseBuilder=
     ([[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]), instead of the store's =package.db= and
@@ -3751,7 +3792,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   with its configure for now ([[#backend-follow-ups][our backend without a cabal store]]).
 - What the status operation answers, so that the dry run and "the
   following will be built" mean the same with every backend. Ours
-  answers with Nix's dry run ([[#backend-follow-ups][our backend without a cabal store]]).
+  marks every unit as one the backend decides on, since Nix's dry run
+  doesn't answer for dynamic derivations ([[#backend-follow-ups][our backend without a cabal
+  store]]).
 - Whose change detection the monitors are: cabal's per-unit monitors
   decide whether to call the backend at all, which only the host
   backend needs, since for ours "unchanged" means "the same store
@@ -3762,6 +3805,27 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
 - Whether [[#package-database-value][the package database as a value]] goes into sandstone, which
   models GHC's compiles already, so that front-ends other than cabal can
   use it.
+- Where the toolchain goes. [[#backend-end-design][The end design]] puts it in the record of
+  operations, but planning can't import the record
+  (=BuildBackendOperations=, [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs][Operations.hs]]): the host's build operation
+  is =rebuildTargets=, which imports planning. So the toolchain stays as
+  functions on the cached =BuildBackend= value
+  ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs][BuildBackend.hs]]), and the record has the status, build,
+  environment and executable operations. A record for planning and one
+  for building would split the backend in two. Planning that takes the
+  toolchain as an argument (as [[#backend-follow-ups][the toolchain as one value]] does) removes
+  the cycle.
+- Paths that planning needs before a build. The plan's
+  =build-tool-depends= paths, =cabal exec='s =PATH= and the directory
+  that =Setup test= runs a test suite from are computed when cabal plans,
+  before the build's result exists. For our backend they go through the
+  result link: =dist-newstyle/build-backend/result/UNIT/bin=
+  (=buildBackendResultUnitDirectory=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs][Types.hs]]). They name the units
+  of whichever build was the latest, not of a result that cabal passed
+  along, and the plan that the backend gets has the link's path in its
+  shared config (=pkgConfigBuildBackendResultLink=). Answering them from
+  the executable operation means the plan's tool paths are filled in
+  after the build, or that Cabal asks for them when it runs a program.
 
 ** System dependencies as a map
 :PROPERTIES:
