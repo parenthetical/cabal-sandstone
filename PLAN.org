@@ -3600,8 +3600,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     that the executable operation answers, as =nix build= prints the
     output path. Plain cabal's =list-bin= doesn't build and prints where
     the executable would be, but with our backend that store path isn't
-    known before the build. Not decided: whether the host backend's
-    =list-bin= builds too, which changes cabal's behavior upstream.
+    known before the build. The host backend's =list-bin= keeps cabal's
+    behavior.
   - The status operation of our backend writes the project derivation
     and asks Nix with a dry run (=nix build --dry-run=, or the daemon's
     =queryMissing=) what it would build, so the backend only translates.
@@ -3694,6 +3694,10 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   build-units= should stop it with its message. A stable, documented plan format was ezyang's
   condition in [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] for a package manager that runs cabal's plan;
   =Structured= gives a version check, not a documented format.
+- *Commands whose behavior the backend defines.* =--dry-run= means
+  what the backend says it means, instead of cabal fixing its output for
+  every backend; other commands may need the same, such as =list-bin=
+  above. Later: the user doesn't use =--dry-run=.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
