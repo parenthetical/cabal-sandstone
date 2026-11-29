@@ -3589,16 +3589,18 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   rejects them ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::186][BuildBackend.hs:186]]). They move into the host backend's
   configuration, and each backend gets one of its own. Design first,
   with John.
-- *A versioned, structured protocol.* The plan is plain =Binary=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::231][BuildBackend.hs:231]], read by [[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs::46][ProjectPlan.hs:46]]), so a fork and a
-  backend from different commits fail to decode it or decode garbage,
-  and the answers of =pkg-config-modules= and =unit-environment= are
-  lines split at spaces, which a path with a space breaks. Cabal's
-  =Structured= encoding checks a hash of the types; the requests and the
-  answers get it too. Small. A stable, documented plan format was
-  ezyang's condition in [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] for a package manager that runs
-  cabal's plan; =Structured= gives a version check, not a documented
-  format.
+- *A versioned, structured protocol.* Done on 2026-11-29 (fork
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4631e6a295c3bbeaac80ca62ae16223d2e1ea053][4631e6a]]). The requests, the compiler description and the answers of
+  =pkg-config-modules= (=BuildBackendPkgConfigModules=) and
+  =unit-environment= (=BuildBackendEnvironment=) have Cabal's =Structured=
+  encoding, which checks a hash of the types, so a fork and a backend
+  from different commits stop with a message instead of decoding
+  garbage. The answers were lines before, which a newline in a path
+  broke. =compiler-description= still prints its path on one line. The
+  plan that the backend keeps in the store for its own builders stays
+  plain =Binary=. A stable, documented plan format was ezyang's
+  condition in [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] for a package manager that runs cabal's plan;
+  =Structured= gives a version check, not a documented format.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
