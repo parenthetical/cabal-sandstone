@@ -3557,15 +3557,19 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
 - *The package database as a value*: [[#package-database-value][its own section]]. Done inside
   the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]); on the
   host with the environment operation below.
-- *The sources to the daemon without copies.* Each build call copies
-  every file of every local package into a temporary directory and adds
-  the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]). The backend streams
-  each package's files to the daemon as a NAR instead, without the
-  copies: what Nix does for =builtins.path= and a =path:= flake, without
-  state of our own. Every call still reads and hashes all the files.
-  The user's pick on 2026-11-29, before removing the store; a build
-  with nothing to do is measured after removing the store, and John
-  weighs in if it is too slow.
+- *The sources to the daemon without copies.* Done on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9ef5c94e589b5b1f33410b977de7ae16a5d1bef2][9ef5c94]],
+  sandstone [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::336757ed71776fa2a8047a0db9c2a18f74dd51a8][336757e]]). =build-units= and =cabal-sandstone build= copied
+  every file of every local package, and the build command also the
+  planning inputs, into a temporary directory and added the copies to
+  the store. Both now stream each directory to the daemon as a NAR with
+  =insertDirectoryWithListedFiles= ([[file:sandstone/src/Sandstone/RemoteStore.hs][RemoteStore.hs]]), whose =NarEffects= list
+  only the given files and the directories on their paths, and follow
+  symlinks as =copyFile= did: what Nix does for =builtins.path= and a
+  =path:= flake, without state of our own. The source store paths of a
+  project with a symlinked file, a symlinked directory and an executable
+  file stayed the same. Every call still reads and hashes all the
+  files. A build with nothing to do is measured after removing the
+  store, and John weighs in if it is too slow.
 - *Our backend without a cabal store.* The build operation returns a
   result, and the environment and executable operations answer from it.
   Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
