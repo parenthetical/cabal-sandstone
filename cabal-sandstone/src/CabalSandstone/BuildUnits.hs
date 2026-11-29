@@ -13,7 +13,7 @@ module CabalSandstone.BuildUnits
 import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, mfilter, unless)
 import Control.Monad.IO.Class (liftIO)
-import Data.Foldable (for_, traverse_)
+import Data.Foldable (for_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Store.Remote (addPermRoot)
@@ -33,7 +33,9 @@ import System.Process (readProcess)
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildUnitsRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildUnitsRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Types.PkgconfigName (mkPkgconfigName)
+import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
@@ -51,14 +53,16 @@ import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPk
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
 import CabalSandstone.Tools
 
--- | Print a line @module NAME@ for each module of the pkg-config map,
--- and a line @file PATH@ with the map's file, which cabal monitors. The
--- map is a deriving path, so this builds the map, but none of the
--- libraries.
+-- | Print the modules of the pkg-config map, and the map's file, which
+-- cabal monitors. The map is a deriving path, so this builds the map, but
+-- none of the libraries.
 pkgConfigModulesCommand :: IO ()
-pkgConfigModulesCommand =
-  builtPkgConfigMap >>= traverse_ (\(mapFile, PkgConfigMap{pkgConfigModules}) ->
-    putStr $ unlines $ ("file " <> mapFile) : ["module " <> T.unpack name | name <- Map.keys pkgConfigModules])
+pkgConfigModulesCommand = do
+  maybePkgConfigMap <- builtPkgConfigMap
+  LBS.putStr $ structuredEncode $ case maybePkgConfigMap of
+    Nothing -> BuildBackendPkgConfigModules [] []
+    Just (mapFile, PkgConfigMap{pkgConfigModules}) ->
+      BuildBackendPkgConfigModules (map (mkPkgconfigName . T.unpack) (Map.keys pkgConfigModules)) [mapFile]
 
 -- | Print the PATH entries for pkg-config and the programs of the unit's
 -- rules, the PKG_CONFIG_PATH and the directories of the unit's
@@ -70,13 +74,13 @@ unitEnvironmentCommand = do
     { unitEnvironmentPlan = installPlan
     , unitEnvironmentUnit = requestedUnit
     , unitEnvironmentLinksDirectory = environmentDirectory
-    } <- Binary.decode <$> LBS.getContents
+    } <- readRequest
   let unitIdText = prettyShow requestedUnit
   unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
     [unit] -> pure unit
     _ -> fail $ "the plan doesn't have the unit " <> unitIdText
   let moduleNames = map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit)
-  unless (null moduleNames) $ do
+  pkgConfigEnvironment <- if null moduleNames then pure mempty else do
     (mapFile, PkgConfigMap{pkgConfigProgram, pkgConfigModules}) <- builtPkgConfigMap >>= \case
       Just built' -> pure built'
       Nothing -> fail $ unitIdText <> " depends on pkg-config modules, and CABAL_SANDSTONE_PKG_CONFIG_MAP isn't set"
@@ -96,22 +100,24 @@ unitEnvironmentCommand = do
       buildLinked (environmentDirectory </> "pkg-config-" <> T.unpack moduleName) (resolvedPkgConfigDirectories resolver)
     pkgConfig <- buildLinked (environmentDirectory </> "pkg-config") pkgConfigProgram
     pkgConfigDirectories <- List.nub . concatMap lines <$> traverse readFile directoryLists
-    putStr $ unlines
-      [ "path " <> pkgConfig </> "bin"
-      , "env PKG_CONFIG_PATH=" <> List.intercalate ":" pkgConfigDirectories
-      ]
+    pure mempty
+      { buildBackendProgramDirectories = [pkgConfig </> "bin"]
+      , buildBackendVariables = [("PKG_CONFIG_PATH", List.intercalate ":" pkgConfigDirectories)]
+      }
 
   maybeLibraryMap <- builtLibraryMap
-  for_ maybeLibraryMap $ \libraryMap -> do
+  libraryEnvironment <- flip foldMap maybeLibraryMap $ \libraryMap -> do
     let LibraryOutputs{includeOutputs, libraryOutputs, programOutputs} = libraryOutputsFor libraryMap unit
         outputs = List.nub (includeOutputs <> libraryOutputs <> programOutputs)
     createDirectoryIfMissing True environmentDirectory
     builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->
       (,) output <$> buildLinked (environmentDirectory </> "library-output-" <> show index) output
-    putStr $ unlines $
-      ["extra-include-dir " <> path </> "include" | (output, path) <- builtOutputs, output `elem` includeOutputs]
-        <> ["extra-lib-dir " <> path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
-        <> ["path " <> path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
+    pure mempty
+      { buildBackendExtraIncludeDirectories = [path </> "include" | (output, path) <- builtOutputs, output `elem` includeOutputs]
+      , buildBackendExtraLibDirectories = [path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
+      , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
+      }
+  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment))
 
 -- | Build the compiler description of the backend's GHC, with the
 -- programs of its system dependencies, make the link point at it, and
@@ -183,7 +189,7 @@ buildUnitsCommand = do
     { buildUnitsPlan = installPlan
     , buildUnitsSharedConfig = sharedConfig
     , buildUnitsInstalledFilesLinks = requests
-    } <- Binary.decode <$> LBS.getContents
+    } <- readRequest
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
   tools <- toolsOfWrapper
   builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
@@ -315,6 +321,13 @@ buildUnitsCommand = do
           _root <- addPermRoot installedFilesPath installedFilesLink
           pure ()
     either (fail . show) pure rootsOrError
+
+-- | The request that cabal writes to the standard input.
+readRequest :: (Binary.Binary request, Structured request) => IO request
+readRequest =
+  LBS.getContents >>= structuredDecodeOrFailIO >>= either
+    (\problem -> fail $ "cannot read cabal's request, which happens when cabal and the backend are built from different versions of cabal's types: " <> problem)
+    pure
 
 -- | The programs that the wrapper names in @CABAL_SANDSTONE_BASH@ and the
 -- like.
