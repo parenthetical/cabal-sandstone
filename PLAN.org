@@ -3622,13 +3622,12 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       the configure derivation made, so that the host reads it instead of
       configuring again. Its paths name the derivation's build
       directory, so it needs relocating.
-- *Change detection in the backend.* Later, and only if the stream of
-  the step before is too slow; John weighs in first. Each
-  build call copies every file of every local package into a temporary
-  directory and adds the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]), so
-  the daemon reads and hashes all of them even when nothing changed.
-  cabal's file monitors hide that cost when nothing changed, since cabal
-  then doesn't call the backend, but every edit and every run without
+- *Change detection in the backend.* Later, and only if a build with
+  nothing to do is too slow once the sources stream to the daemon (the
+  step above about copies); John weighs in first. Every build call
+  reads and hashes every file of every local package, even when nothing
+  changed. cabal's file monitors hide that cost today, since cabal then
+  doesn't call the backend, but every edit and every run without
   =dist-newstyle= pays it for all packages. The store path of a file
   added flat with SHA-256 follows from the hash alone, so with a hash
   per file the backend computes each path, asks the daemon once which
