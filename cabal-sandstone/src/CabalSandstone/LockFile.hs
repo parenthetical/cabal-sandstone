@@ -27,7 +27,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import Data.Dependent.Sum (DSum (..))
 import Data.Vector qualified as V
-import System.Nix.StringContext
+import Sandstone.StringContext
 import System.Environment (lookupEnv)
 import System.Nix.ContentAddress
 import System.Nix.Derivation

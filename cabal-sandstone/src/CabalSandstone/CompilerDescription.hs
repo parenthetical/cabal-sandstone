@@ -27,7 +27,7 @@ import System.Exit (die)
 import System.FilePath ((</>))
 import System.Nix.Derivation (DerivationOutputs)
 import System.Nix.DerivedPath (SingleDerivedPath)
-import System.Nix.StringContext (ContextDerivation)
+import Sandstone.StringContext (ContextDerivation)
 
 import CabalSandstone.Derivations (BuilderKind (CompilerDescriptionBuilder), Builders, OutputKind (ValueOutput), argumentLines, builderDerivation, fromArgumentLines, rendered)
 import CabalSandstone.SystemDependencies

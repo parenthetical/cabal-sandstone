@@ -17,7 +17,7 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Environment (lookupEnv)
 import System.Nix.StorePath
-import System.Nix.StringContext
+import Sandstone.StringContext
 
 import Sandstone.RemoteStore (storeDir)
 

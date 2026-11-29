@@ -23,7 +23,7 @@ import System.Nix.ContentAddress
 import System.Nix.Derivation
 import System.Nix.Hash
 import System.Nix.StorePath (StorePath, storePathToText)
-import System.Nix.StringContext
+import Sandstone.StringContext
 import System.Nix.StorePath.ContentAddressed (makeFixedOutputPath)
 import System.Process (callProcess)
 

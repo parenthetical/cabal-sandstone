@@ -28,7 +28,7 @@ import Distribution.Simple.Program.Types (ConfiguredProgram (..))
 import Distribution.Utils.NubList (fromNubListR)
 import Distribution.Utils.Path (getSymbolicPath)
 import Language.Haskell.Extension (Extension (..), KnownExtension (..))
-import System.Nix.StringContext (ContextText, textWithoutContext)
+import Sandstone.StringContext (ContextText, textWithoutContext)
 
 import Sandstone.CompileModules (ModuleCompileCall (..), OutputSuffixes (..))
 

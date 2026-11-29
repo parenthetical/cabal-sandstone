@@ -17,7 +17,7 @@ import Data.Foldable (for_, traverse_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Store.Remote (addPermRoot)
-import System.Nix.StringContext (contextText, textWithoutContext)
+import Sandstone.StringContext (contextText, textWithoutContext)
 import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T

@@ -45,7 +45,7 @@ import System.Nix.Hash
 import System.Nix.OutputName
 import System.Nix.Placeholder
 import System.Nix.StorePath
-import System.Nix.StringContext
+import Sandstone.StringContext
 
 import Sandstone.RemoteStore (storeDir)
 import Sandstone.WriteDerivation (bad, intercalateContext, out, outputsFromList)

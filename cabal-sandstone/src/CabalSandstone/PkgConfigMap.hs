@@ -37,7 +37,7 @@ import System.Nix.Derivation
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import System.Nix.StorePath (StorePath)
-import System.Nix.StringContext
+import Sandstone.StringContext
 import System.Process (readProcess)
 
 import Sandstone.CompileModules (storeNameify)

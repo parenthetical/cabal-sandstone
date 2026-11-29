@@ -14,7 +14,7 @@ import Control.Monad (filterM, forM, forM_, mfilter, unless, when)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
-import System.Nix.StringContext (contextText)
+import Sandstone.StringContext (contextText)
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import System.Directory

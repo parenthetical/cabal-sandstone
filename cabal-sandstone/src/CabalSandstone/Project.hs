@@ -76,7 +76,7 @@ import System.Environment (getEnv, lookupEnv)
 import System.FilePath (dropTrailingPathSeparator, makeRelative, normalise, (</>))
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.StorePath
-import System.Nix.StringContext
+import Sandstone.StringContext
 
 import Sandstone.CompileModules (shellQuote, storeNameify)
 import Sandstone.RemoteStore

@@ -59,7 +59,7 @@ import System.Directory
 import System.Environment (getEnv)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.Nix.DerivedPath (SingleDerivedPath)
-import System.Nix.StringContext (ContextText, contextText, textWithoutContext)
+import Sandstone.StringContext (ContextText, contextText, textWithoutContext)
 import Sandstone.WriteDerivation (intercalateContext)
 import System.Process hiding (env)
 
