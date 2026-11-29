@@ -344,7 +344,7 @@ package database entry with Cabal's =libraryInstalledPackageInfo= and
 by hand. Its fields are Cabal's, Backpack's instantiations, virtual
 modules and the library's visibility included. Left: the package
 databases that the tool writes and recaches by hand
-([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]) use Cabal's =writeRegistrationFileDirectly= and
+([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::289][InstallUnit.hs:289-305]]) use Cabal's =writeRegistrationFileDirectly= and
 =recache=.
 
 ** What the backend doesn't implement yet
@@ -2707,7 +2707,7 @@ Cabal's package layout, registration and build steps:
   =ComponentLocalBuildInfo= that =plannedLibraryComponent= builds from
   the plan.
 - Package databases are written and recached by hand
-  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::252][InstallUnit.hs:252]]). Cabal has =writeRegistrationFileDirectly= and
+  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::289][InstallUnit.hs:289-305]]). Cabal has =writeRegistrationFileDirectly= and
   =recache=, which the fork's =BuildBackend.hs= uses already.
 - The skeleton ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::52][PackageSkeleton.hs:52]]) and =nonHaskellFilesBelow=
   ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::665][UnitPlan.hs:665]]) decide by extension what a Haskell module is, with two
