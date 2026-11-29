@@ -121,6 +121,11 @@ that.
 :CUSTOM_ID: proper-design
 :END:
 
+The upstream starting point is [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] (a system package manager
+runs cabal's build plan): John asked there for =Setup= flags, pkg-config
+dependencies and Hackage hashes as data in =plan.json=, and ezyang's
+condition was that =plan.json= becomes a stable, documented format.
+
 - Take the four fields out of =ElaboratedSharedConfig= again.
 - Make the readers take the layouts: =elabPackageDBStack= and
   =elabInstallDirs= get a =DistDirLayout= and a =StoreDirLayout= as

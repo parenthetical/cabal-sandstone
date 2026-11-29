@@ -71,9 +71,9 @@ self-build passed on its second run, after [[#signal-9-kills][a signal 9 kill]] 
 first. The branch is pushed, and the flake's =hnix-store-source= names it
 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::51131b0b0db0be923e264715beec9d128cce84f1][51131b0]]).
 
-- Text with string context ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::63ecf29818e431961101aca3f493d732b0ad7233][63ecf29]]): =System.Nix.StringContext= has
-  =StringContextElem=, which mirrors Nix's =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]])
-  and reads and writes Nix's text form, =ContextText=, and
+- Text with string context: =Sandstone.StringContext=
+  ([[file:sandstone/src/Sandstone/StringContext.hs][StringContext.hs]]) has =StringContextElem=, which mirrors Nix's
+  =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]]) and reads and writes Nix's text form, =ContextText=, and
   =derivationFromContext=, which takes a derivation's inputs from the
   context of its builder, args and env. sandstone's =insertDerivation=
   takes a =ContextDerivation= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::b5a5053f175c1b09a148c59763a1584285aecf5c][b5a5053]]), so =withMentionedInputs= and its
@@ -84,7 +84,12 @@ first. The branch is pushed, and the flake's =hnix-store-source= names it
   got variables of their own: the project derivations' source
   repositories and planned programs. Text from Cabal got its store
   paths by a scan, =textWithStorePathsAsContext=, until [[#next-ghc-call-record][Cabal's GHC call
-  as a record]] removed it.
+  as a record]] removed it. The module was hnix-store's
+  =System.Nix.StringContext= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::63ecf29818e431961101aca3f493d732b0ad7233][63ecf29]]) until sandstone took it over
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::a1f10a87977f5125aae65beab2ed70a3e415c5ed][a1f10a8]]), without its tests. John's review (2026-11-29): string
+  context is an evaluator concept and doesn't belong in hnix-store; if
+  another program than hnix wants it, it goes into a library of its own
+  that both share. The module has a TODO that says so.
 Two upstream bugs were fixed on the way ([[#upstream-bugs][upstream bugs]]). After the
 string context, the 33 tests and the NixOS module's evaluation passed,
 and the self-build passed on its third run, after two [[#signal-9-kills][signal 9 kills]].
@@ -112,13 +117,13 @@ Left:
   =Derivation= and ATerm code too, and its bounds (=hnix-store-core <
   0.9=) exclude hnix-store's current version. With =StringContextElem=,
   hnix could build hnix-store's =Derivation= and drop its own types,
-  ATerm code and fixed-output path code, with [[#upstream-bugs][its bugs]].
-
-John says that:
-
-- The hnix-store code generally looks good and should be PR'd uspstream, so we can review it. The exceptoin is that "string context" is an evaluator concept that does not belong in hnix-store. It is possible that another use-case besdies hnix would want it, but in that case it should go in an additional library in some other repo that hnix and that other use-case can share from.
-
-- For now, I would just keep that code inline in this project, maybe with a TODO to consider it upstreaming it somewhere else eventually.
+  ATerm code and fixed-output path code, with [[#upstream-bugs][its bugs]]. That needs
+  =StringContextElem= in a library that hnix and sandstone share.
+- Pull requests to haskell-nix/hnix-store, one per commit of the
+  branch. John's review (2026-11-29): the code looks good and should go
+  upstream. Low priority: the user opens them when there's time.
+- The fork's branch on GitHub still ends in 63ecf29 until a force push
+  removes it, and the flake's lock still names 63ecf29.
 
 ** Cabal's GHC call as a record
 :PROPERTIES:
@@ -254,6 +259,16 @@ fetches it. Where the tool isn't lazy:
 - cabal runs =ghc-pkg recache= when it registers units
   ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::283][BuildBackend.hs:283-285]]), and =ghc= for =cabal repl= and for
   configuring tests and benchmarks on the host.
+
+[[https://github.com/haskell/cabal/pull/12356][cabal#12356]] (cross-compilation, open) adds a build-stage toolchain
+(=--with-build-compiler=) next to the host one, keys the install plan by
+stage, and gives each stage its own package databases and pkg-config
+database. Its review found unit keys that collide across stages and a
+=--with-pkg-config= that never reaches the solver. If it merges, the
+compiler description describes one toolchain per stage, and its
+rewrite of compiler configuration in =ProjectPlanning= conflicts with
+the fork's =configureCompiler= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::536][ProjectPlanning.hs:536]]). Read from the
+pull request's summary and review, not its diff.
 
 Steps:
 - Done on 2026-11-28: the compiler from the backend (fork
@@ -398,7 +413,9 @@ smaller; the rest are mostly about correctness.
   =setup-depends= gets the compiler's Cabal. cabal-install's own compile
   adds =setup_macros.h=, =-threaded= and the implicit Cabal dependency at
   the version that the plan chose ([[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::1324][SetupWrapper.hs:1324-1333]]). The fork
-  could export that call as a record.
+  could export that call as a record. Not done yet. [[https://github.com/haskell/cabal/pull/4055][cabal#4055]] goes
+  further: =Setup= becomes an executable dependency of the package,
+  built by the build toolchain, so its compile is a unit of the plan.
 - *Registration before the store entry*: [[#backend-end-design][the end design]] gives our
   backend no store entries; the host backend already uses =newStoreEntry=
   ([[file:cabal/cabal-install/src/Distribution/Client/Store.hs::169][Store.hs:169]]).
@@ -433,16 +450,34 @@ format]]), John's direction, which most of the changes above lead
 towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
 derivations.
 
-John says review
-- His issues https://github.com/haskell/cabal/issues?q=is%3Aissue+state%3Aopen+author%3AEricson2314
-- His unmerged PRs https://github.com/haskell/cabal/pulls?q=is%3Apr+author%3AEricson2314+is%3Aunmerged
-
-As he has thought a fair amount about stuff related to this in the past.
-
-Also see
-- https://github.com/haskell/cabal/issues/12659
-- https://github.com/haskell/cabal/pull/12356
-- https://github.com/haskell/cabal/issues/4035
+John's open Cabal issues and unmerged pull requests, read on 2026-11-29
+at his suggestion ([[https://github.com/haskell/cabal/issues?q=is%3Aissue+state%3Aopen+author%3AEricson2314][issues]], [[https://github.com/haskell/cabal/pulls?q=is%3Apr+author%3AEricson2314+is%3Aunmerged][pull requests]]), with three more that he
+named. Those that bear on the backend:
+- [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] (a system package manager runs cabal's build plan), from
+  2016: this backend's design, before this project. John's positions
+  there: =Setup= flags as data in the plan, a custom =Setup= as its own
+  plan item, pkg-config dependencies and Hackage hashes in =plan.json=,
+  and planning without built binaries. ezyang's condition: =plan.json=
+  becomes a stable, documented format. Cited in [[#build-graph-feedback][Cabal issues a build
+  graph]] and in [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][the upstreaming plan]].
+- [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax), opened
+  2026-11-25 and assigned to John: =cabal-install-solver= depends on
+  =Cabal= ([[file:cabal/cabal-install-solver/cabal-install-solver.cabal::105][cabal-install-solver.cabal:105]]), and =readPkgConfigDb= runs
+  =pkg-config= from inside the solver package ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]). Moving
+  that IO into the host backend is part of *the toolchain as one value*
+  ([[#backend-follow-ups][the follow-ups]]).
+- [[https://github.com/haskell/cabal/pull/12356][cabal#12356]] (cross-compilation, take two), open: a build-stage
+  toolchain next to the host one. Bears on [[#next-backend-toolchain][the toolchain from the
+  backend]].
+- [[https://github.com/haskell/cabal/pull/4055][cabal#4055]] (external custom setup, closed): =Setup= as an ordinary
+  executable dependency, built by the build toolchain. Bears on
+  *=Setup.hs='s compile as a =GhcCall=* above.
+- [[https://github.com/haskell/cabal/issues/5411][cabal#5411]] (=run-tool-depends=): tools that a component needs to run,
+  apart from those it needs to build. Bears on tests' =PATH= in [[#backend-questions-for-john][the
+  questions for John]].
+- [[https://github.com/haskell/cabal/issues/4035][cabal#4035]] (private dependencies): why it matters here is a question
+  for John ([[#backend-questions-for-john][the questions for John]]).
+The others don't bear on the backend.
 
 ** Planned registrations from the configure derivation
 :PROPERTIES:
@@ -596,12 +631,12 @@ path to that file and exits with an error instead of building it, so
 the caller can build many projects' derivations in one =nix build=; a
 later =cabal build= finds the units built and only links them
 ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs][BuildUnits.hs]], test: [[file:test/cabal-build-backend-project-derivation.sh][cabal-build-backend-project-derivation.sh]]).
-Open questions: whether an error exit is the right way to stop cabal, or
-the fork should have a "plan only" request for the backend instead; and
-the project derivation isn't a garbage collector root until it's built.
 John's review (2026-11-29): fine as a hack for the harness, wrong long
-term. Once cabal's backend support improves, architectural changes will occur that have a pleasant side effect of making a =--dry-run=-like request
-that only makes the build plan a natural fit.
+term. Once cabal's backend support improves, a =--dry-run=-like request
+that only makes the build plan fits naturally. That request is the
+status operation of [[#backend-end-design][the end design]], which answers what building the
+targets would do. Open: the project derivation isn't a garbage collector
+root until it's built.
 - [[file:test/compatibility/default.nix][default.nix]] has the tool with the repository's maps, which come from
   haskell.nix, and =plainCabalShell= with the libraries of the pkg-config
   modules that Hackage packages name. Until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::aca623ecaadc94b9748b7df3f8b6bf44b327ab25][aca623e]] the harness had a map
@@ -909,9 +944,10 @@ comment. After the fix, gtk and cef3-raw fail on =libdeflate= ([[#haskell-nix-ma
 haskell.nix's map]]) and gnutls on =c2hs= ([[#problem-sandbox-programs][programs that the sandbox doesn't
 have]]).
 
-*For John to check.* The user picked pkgconf for both the resolvers and
-configuring, where haskell.nix and nixpkgs configure with freedesktop
-pkg-config. Decisions that John may want to change:
+The user picked pkgconf for both the resolvers and configuring, where
+haskell.nix and nixpkgs configure with freedesktop pkg-config. John's
+review (2026-11-29) doesn't object and gives the choice low priority.
+What the decision weighed:
 - One program for both. The alternative was pkgconf in the resolvers
   only, as a second program in the map, with freedesktop pkg-config for
   configuring as in haskell.nix and nixpkgs. That keeps their flags, but
@@ -945,10 +981,10 @@ pkg-config. Decisions that John may want to change:
   ([[file:haskell.nix/overlays/cabal-pkg-config.nix::280][cabal-pkg-config.nix:280]]). Once Cabal runs the static query only
   for static linking, nixpkgs' pkg-config would configure a dynamic
   build without the private modules, and pkgconf would still need them
-  for =--cflags=. So a fix of 8455 is the point to decide again between
-  pkgconf and nixpkgs' pkg-config for configuring.
-
-John says: I don't care too much for now. We might even consider parsing the Requires field ourselves at some point, by resurrecting https://hackage.haskell.org/package/hs-pkg-config or something. This feels low priority to worry about for me. Again also, once Nixpkgs starts maintaining its own pkg-config paths internally, this problem also goes away.
+  for =--cflags=.
+John names two ways the question goes away: a =Requires= parser of our
+own again, from hs-pkg-config ([[#reimplemented-nix][the list of re-implementations]]), and
+nixpkgs' =.pc= files naming their requirements by store path ([[#system-dependency-map][the map]]).
 
 *** C libraries without a .pc file
 :PROPERTIES:
@@ -1991,14 +2027,13 @@ then fixes for packages and system dependencies.
 - *Upstream:*
   - haskell.nix: [[#haskell-nix-maps][what to send upstream]].
   - Cabal: [[https://github.com/haskell/cabal/issues/8455][cabal issue 8455]], so that configuring a dynamic build doesn't
-    need =Requires.private= modules. Once it's fixed, decide again between
-    pkgconf and nixpkgs' pkg-config ([[#problem-pc-file-parser][the pkgconf decision]]). And the fork's
-    branch ([[#pull-request-branches][pull request branches]]).
+    need =Requires.private= modules. Choosing again between pkgconf and
+    nixpkgs' pkg-config after a fix is low priority ([[#problem-pc-file-parser][the pkgconf
+    decision]]). And the fork's branch ([[#pull-request-branches][pull request branches]]).
   - GHC: the one-shot bug, and a =-dep-json= that says which modules need
     their imports' objects ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]).
   - gnutls: =build-tool-depends: c2hs:c2hs= in its cabal file.
-- *For John:* the review of 2f01949 ([[#compatibility-tooling][the tooling]]), his answers to the
-  library-name map's questions, the "For John to check" paragraphs, and
+- *For John:* his answers to the library-name map's questions, the "For John to check" paragraphs, and
   [[#upstream-bugs][the Nix bug]] behind [[#signal-9-kills][the signal 9 kills]], which sandstone works around.
 
 * State
@@ -2768,7 +2803,12 @@ nixpkgs' conventions:
   pkg-config, which is now pkgconf ([[#problem-pc-file-parser][our .pc parser]]). The
   chain of resolver derivations could also read nixpkgs'
   =nix-support/propagated-build-inputs=, the closure that stdenv uses,
-  which differs from =Requires= for some packages such as glib.
+  which differs from =Requires= for some packages such as glib. Or, as
+  John suggests (2026-11-29), a Haskell parser again, in
+  [[https://hackage.haskell.org/package/hs-pkg-config][hs-pkg-config]]. Its version 0.2.1.0 only writes =.pc= files, so this
+  means writing the parser, which has to expand =${var}= and skip
+  comments, the two things the old parser got wrong. It would replace a
+  pkgconf run per resolver.
 - =searchPathVariables= ([[file:cabal-sandstone/src/CabalSandstone/SystemDependencies.hs::19][SystemDependencies.hs:19]]) sets =PKG_CONFIG_PATH=,
   =C_INCLUDE_PATH= and =LIBRARY_PATH=, which nixpkgs' cc-wrapper and
   setup hooks do (with an rpath); Cabal also has =--extra-include-dirs=,
@@ -3254,7 +3294,11 @@ The precedents are GHC's =--make= (downsweep, then upsweep) and Cabal's
 hooks. Today cabal hands the whole plan over and waits; inside, the
 derivation chain has the higher-order shape, but a unit's steps are
 in the tool and the graph is Nix-specific. A working backend is the case
-for the refactor.
+for the refactor. [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] (2016) asked for the same split: a
+system package manager runs cabal's build plan, with =Setup= flags,
+pkg-config dependencies and Hackage hashes as data in =plan.json=, on
+the condition that =plan.json= becomes a stable, documented format
+([[#next-fork-changes][the Cabal changes]]).
 
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
@@ -3509,7 +3553,11 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   and the pkg-config modules still come from a call of their own. Then
   planning is =solveProjectPlan= and =elaborateProjectPlan= over that
   value, as in the tool's own planner ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to
-  medium, after [[#backend-questions-for-john][the toolchain's order]] is settled.
+  medium, after [[#backend-questions-for-john][the toolchain's order]] is settled. Moving
+  =readPkgConfigDb='s run of =pkg-config= ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]) out of
+  =cabal-install-solver= into the host backend is also a piece of
+  [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax) that can go
+  upstream.
 - *The environment operation.* Today Cabal derives the =PATH= of the
   programs it runs from the program search path, the value that also
   says where cabal looks for programs (=programSearchPathAsPATHVar=,
@@ -3549,7 +3597,10 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   and the answers of =pkg-config-modules= and =unit-environment= are
   lines split at spaces, which a path with a space breaks. Cabal's
   =Structured= encoding checks a hash of the types; the requests and the
-  answers get it too. Small.
+  answers get it too. Small. A stable, documented plan format was
+  ezyang's condition in [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] for a package manager that runs
+  cabal's plan; =Structured= gives a version check, not a documented
+  format.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
@@ -3582,13 +3633,17 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   [[#design-decisions][the design decisions]] say now, or in derivations, which makes their
   results repeatable and cached but fails tests that read the working
   tree or the network. With the host, whether they get the user's =PATH=
-  after the backend's directories.
+  after the backend's directories. [[https://github.com/haskell/cabal/issues/5411][cabal#5411]] (=run-tool-depends=)
+  would say which tools a test needs to run.
 - What the status operation answers, so that the dry run and "the
   following will be built" mean the same with every backend.
 - Whose change detection the monitors are: cabal's per-unit monitors
   decide whether to call the backend at all, which only the host
   backend needs, since for ours "unchanged" means "the same store
   inputs".
+- Why [[https://github.com/haskell/cabal/issues/4035][cabal#4035]] (private dependencies) matters for the backend. It
+  would if a unit's identity in the plan has to cover two versions of
+  one package.
 - Whether [[#package-database-value][the package database as a value]] goes into sandstone, which
   models GHC's compiles already, so that front-ends other than cabal can
   use it.
@@ -3608,7 +3663,9 @@ planner counts the map's names as present, with any version. Not done:
 per-package rules, keyed by Cabal package, for =extra-libraries= without
 a =.pc= file, programs and environment variables, like cargo-dyndrv's
 =extern=. The crawl goes away once nixpkgs' =.pc= files name their
-requirements by store path. [[#haskell-nix-maps][System dependencies from haskell.nix]] replaces
+requirements by store path. John's "once Nixpkgs starts maintaining its
+own pkg-config paths internally" (2026-11-29) is probably this; to be
+confirmed with him. [[#haskell-nix-maps][System dependencies from haskell.nix]] replaces
 the map's sources and supplies the per-package rules.
 
 ** System dependencies from haskell.nix
