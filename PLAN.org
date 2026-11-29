@@ -3500,20 +3500,18 @@ question for John]].
 
 Steps towards [[#backend-end-design][the end design]], in the suggested order, rewritten on
 2026-11-29. The user's next pick is the first.
-- *Requests over a pipe instead of files in =tmp/=.* cabal writes the
-  plan to =dist-newstyle/tmp/build-backend-plan= and the requested units
-  to =build-backend-units= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::133][BuildBackend.hs:133-134]]), and the whole plan
-  again for each unit that it configures on the host
-  (=build-backend-plan-UNIT=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::340][BuildBackend.hs:340]]). Nothing reads them
-  after the call. The request goes on the backend's standard input
-  instead, and the answer on its standard output, with the logs on
-  standard error, as =nix build= does. The backend adds the plan's bytes
-  to the store itself ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::257][BuildUnits.hs:257]] reads them from the file
-  now), so the =cabal-plan= store object stays for debugging. The
-  encoding stays =Binary= for now. The two tests that read the files
-  ([[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] greps the plan,
-  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] reads the units) read the
-  =cabal-plan= store object or the backend's log instead. Small.
+- *Requests over a pipe instead of files in =tmp/=.* Done on 2026-11-29
+  (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::767062340ff88394dbb8498f43bd10900181eac1][7670623]]). cabal runs =PROGRAM build-units= and =PROGRAM
+  unit-environment= and writes a =BuildUnitsRequest= or
+  =UnitEnvironmentRequest= record ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][BuildBackend.hs]]) to the backend's
+  standard input, instead of files in =dist-newstyle/tmp=. The backend
+  writes the plan's bytes to the store itself as =cabal-plan= and logs
+  its path (=cabal's plan is in PATH=) and each requested unit (=building
+  unit UNIT=) on standard error, which
+  [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] and
+  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] read. The build has no answer
+  on standard output yet; the build operation of [[#backend-end-design][the end design]] gives it
+  one.
 - *The package database as a value*: [[#package-database-value][its own section]]. Inside the
   builds first, which saves the install derivation's =ghc-pkg dump=
   processes; on the host with the environment operation below.
