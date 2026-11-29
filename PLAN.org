@@ -342,10 +342,12 @@ Half done on 2026-11-28 with [[#next-ghc-call-record][Cabal's GHC call as a reco
 package database entry with Cabal's =libraryInstalledPackageInfo= and
 =showInstalledPackageInfo=, with an empty ABI hash, instead of writing it
 by hand. Its fields are Cabal's, Backpack's instantiations, virtual
-modules and the library's visibility included. Left: the package
-databases that the tool writes and recaches by hand
-([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::289][InstallUnit.hs:289-305]]) use Cabal's =writeRegistrationFileDirectly= and
-=recache=.
+modules and the library's visibility included. Recaching done on
+2026-11-29 with [[#package-database-value][the package database as a value]]: the package database
+derivations recache with Cabal's =HcPkg.recache=, and nothing else
+recaches. Left: the install derivation copies the entries that =Setup
+register --gen-pkg-config= writes into its =package.conf.d= by hand
+([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::290][InstallUnit.hs:290-300]]), where Cabal has =writeRegistrationFileDirectly=.
 
 ** What the backend doesn't implement yet
 :PROPERTIES:
@@ -1303,7 +1305,7 @@ change:
 
 The backend gives a module installed dependencies, with their objects,
 only when it has =TemplateHaskell= or =QuasiQuotes=
-([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::417][UnitPlan.hs:417]], [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::611][UnitPlan.hs:611]]). Other modules get planned
+(=moduleInputsOf=, [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::537][UnitPlan.hs:537]]). Other modules get planned
 interfaces only. Two more ways to run a dependency's code fail:
 
 - *Annotations.* =streamly= 0.11.1 (52 reverse dependencies) fails in
@@ -1557,7 +1559,7 @@ compile derivation of =GHC.Debugger.Session.Builtin= runs
 another module of the same library, and fails: "openFile: does not
 exist". A module with splices gets the files that the cabal file states
 and the package's files that aren't Haskell sources
-([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::417][UnitPlan.hs:417]], [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::492][UnitPlan.hs:492]]), and the source of its own module.
+([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::425][UnitPlan.hs:425-426]], [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::516][UnitPlan.hs:516]]), and the source of its own module.
 =FFIInspect= is in the library's =other-modules=, not in
 =extra-source-files=. Plain cabal builds it. The package has no reverse
 dependencies.
@@ -2667,7 +2669,7 @@ Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
   build failed. It takes every call.
 - Done: =outputDirectoryOf= looked for =-odir= and defaulted to
   =dist/build=. It takes =ghcOptObjDir=.
-- =includeDirectoryHeaders= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::639][UnitPlan.hs:639]]) guesses which headers a
+- =includeDirectoryHeaders= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::669][UnitPlan.hs:669]]) guesses which headers a
   =foreign import capi= stub needs, from the package's directories in
   =ghcOptCppIncludePath=. Cabal has =includeDirs=, =includes= and
   =installIncludes=. Neither =ghc -M= nor =-dep-json= names a =capi=
@@ -2681,7 +2683,7 @@ Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
   =sandstone-dependencies/UNIT/interfaces=.
 - sandstone's Makefile parser ([[file:sandstone/src/Sandstone/GhcMakefile/Parse.hs::23][Parse.hs:23]]), which doesn't know
   =.hsig= files.
-- Empty interface files for planned dependencies ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::357][UnitPlan.hs:357]]) let
+- Empty interface files for planned dependencies ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::395][UnitPlan.hs:395]]) let
   =ghc -M= find their modules. Plugins break it ([[#problem-annotations][their problem]]). A =ghc -M=
   that resolves imports from the package database alone needs a GHC
   change.
@@ -2706,11 +2708,13 @@ Cabal's package layout, registration and build steps:
   hand. It uses Cabal's =libraryInstalledPackageInfo= now, with a
   =ComponentLocalBuildInfo= that =plannedLibraryComponent= builds from
   the plan.
-- Package databases are written and recached by hand
-  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::289][InstallUnit.hs:289-305]]). Cabal has =writeRegistrationFileDirectly= and
-  =recache=, which the fork's =BuildBackend.hs= uses already.
+- Done: package databases were recached by hand. The package database
+  derivations use Cabal's =HcPkg.recache= ([[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]). The
+  install derivation still copies its entries by hand ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::290][InstallUnit.hs:290-300]]);
+  Cabal has =writeRegistrationFileDirectly=, which the fork's
+  =BuildBackend.hs= uses already.
 - The skeleton ([[file:cabal-sandstone/src/CabalSandstone/PackageSkeleton.hs::52][PackageSkeleton.hs:52]]) and =nonHaskellFilesBelow=
-  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::665][UnitPlan.hs:665]]) decide by extension what a Haskell module is, with two
+  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::674][UnitPlan.hs:674]]) decide by extension what a Haskell module is, with two
   different lists, and the skeleton empties =.hs-boot= files ([[#problem-skeleton-boot-files][their
   problem]]). Cabal has =builtinHaskellSuffixes=,
   =builtinHaskellBootSuffixes= and =knownSuffixHandlers=; better, the fork
@@ -3471,30 +3475,56 @@ What follows:
 
 A package database is a directory of =.conf= files, one per library,
 with a =package.cache= index that =ghc-pkg recache= writes; GHC reads it
-to resolve =-package-id=. Our builds and cabal use databases as places:
+to resolve =-package-id=. Our builds and cabal used databases as places:
 - Inside the builds, each unit's install output has a =package.conf.d=
-  of its own, and a derivation gets one =-package-db= per dependency:
-  the unit plan ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::241][UnitPlan.hs:241]]), the compile derivations
-  ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::588][UnitPlan.hs:588]]) and the install derivation ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::400][Project.hs:400]]). Cabal reads
-  each database with a =ghc-pkg= process of its own, so the install
-  derivation in [[#measurements-rebuild-after-edit][a rebuild after an edit]] ran =ghc-pkg dump= 88 times,
-  2.05 s, before it started preprocessing.
+  of its own, and a derivation got one =-package-db= per dependency.
+  Cabal reads each database with a =ghc-pkg= process of its own, so the
+  install derivation in [[#measurements-rebuild-after-edit][a rebuild after an edit]] ran =ghc-pkg dump= 88
+  times, 2.05 s, before it started preprocessing.
 - On the host, cabal copies the entries of a program's store units into
   =dist-newstyle/build-backend/store/ghc-*/package.db= and recaches it,
   and registers each inplace library into =dist-newstyle/packagedb= with
   a =ghc-pkg register= of its own. Both need GHC realised on the host.
 One derivation replaces both: the package database of a set of units,
-with a link to each unit's =.conf= files and one =package.cache=. Inside
-the builds, a unit gets the database of its dependencies' closure, which
-Cabal reads once; on the host, the environment operation answers with
-the database of the units that a =repl= or a test needs, and its link is
-the only root. The planned entries ([[#next-package-db-entries][package database entries through
-Cabal's functions]], [[#next-registration-from-configure][planned registrations from the configure derivation]])
-go into the same kind of database. To check first: an entry that uses
-=${pkgroot}= resolves it against the database that has the link, not the
-unit's output, so such entries have to be copied, not linked. It goes
-into cabal-sandstone for now; whether it belongs in sandstone is [[#backend-questions-for-john][a
-question for John]].
+with a link to each unit's =.conf= files and one =package.cache=. On the
+host, the environment operation answers with the database of the units
+that a =repl= or a test needs, and its link is the only root. Not done
+yet. It goes into cabal-sandstone for now; whether it belongs in
+sandstone is [[#backend-questions-for-john][a question for John]].
+
+Done inside the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]).
+The package database derivation (=packageDatabaseBuilder=,
+[[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]) links the =.conf= files of a list of directories
+and recaches with Cabal's =HcPkg.recache=. The project builder writes up
+to three per unit ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::345][Project.hs:345]], [[file:cabal-sandstone/src/CabalSandstone/Project.hs::392][Project.hs:392]], [[file:cabal-sandstone/src/CabalSandstone/Project.hs::425][Project.hs:425]]):
+- =UNIT-package-db=, the installed dependencies, for the install
+  derivation, and for the compile derivations of modules with splices
+  and of C sources.
+- =UNIT-planned-package-db=, for a unit built per module: the planned
+  entries ([[#next-package-db-entries][package database entries through Cabal's functions]], [[#next-registration-from-configure][planned
+  registrations from the configure derivation]]) of the dependencies that
+  the unit doesn't wait for, and the installed entries of the others.
+  The configure derivation, the unit plan and the other compile
+  derivations get it. It names the planned entries by output
+  placeholders only, so early cutoff for dependents of planned libraries
+  still works ([[file:test/dependency-headers.sh][test/dependency-headers.sh]] passes).
+- =UNIT-setup-package-db=, the installed =setup-depends= of a custom
+  =Setup.hs=.
+The install derivation no longer recaches its own =package.conf.d=:
+nothing reads it as a database, and cabal on the host reads its =.conf=
+files.
+
+The =${pkgroot}= check: installed entries name absolute paths, so the
+database links them. A planned entry named =${pkgroot}/interfaces=, and
+=ghc= and =ghc-pkg= resolve =${pkgroot}= against the path that they're
+given, a link included, not against the store path behind it. The
+derivations link the database at =sandstone-dependencies/package.conf.d=
+(=dependencyPackageDatabase=, [[file:cabal-sandstone/src/CabalSandstone/ModuleMap.hs::61][ModuleMap.hs:61]]), so every planned entry
+in it has =sandstone-dependencies= as its =${pkgroot}=, and a planned
+entry names =${pkgroot}/UNIT/interfaces= (=plannedInterfaceDirectory=,
+[[file:cabal-sandstone/src/CabalSandstone/ModuleMap.hs::67][ModuleMap.hs:67]]): the directory that the unit plan and the compile
+derivations used before. Not measured yet: the =ghc-pkg dump= count and
+time of [[#measurements-rebuild-after-edit][a rebuild after an edit]] with one database.
 
 *** Follow-up refactorings
 :PROPERTIES:
@@ -3516,9 +3546,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   =project_derivation_variable= ([[file:test/lib.sh][test/lib.sh]]). The build has no answer
   on standard output yet; the build operation of [[#backend-end-design][the end design]] gives it
   one.
-- *The package database as a value*: [[#package-database-value][its own section]]. Inside the
-  builds first, which saves the install derivation's =ghc-pkg dump=
-  processes; on the host with the environment operation below.
+- *The package database as a value*: [[#package-database-value][its own section]]. Done inside
+  the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]); on the
+  host with the environment operation below.
 - *Our backend without a cabal store.* The build operation returns a
   result, and the environment and executable operations answer from it.
   Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
