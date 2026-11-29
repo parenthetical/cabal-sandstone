@@ -107,6 +107,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The configure derivation's output with the configuration, for the
   -- install derivation.
   , unitDependencies :: [DependencyUnit]
+  , unitInstalledPackageDatabase :: SingleDerivedPath
+  -- ^ The package database of the installed dependencies, for the
+  -- install derivation. The plan doesn't wait for it.
   , unitBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
@@ -134,6 +137,7 @@ unitPlanEnvironment inputs =
   , ("configured", unitConfigured inputs)
   , ("configuration", unitConfiguration inputs)
   , ("dependencyUnits", argumentLines (map renderDependencyUnit (unitDependencies inputs)))
+  , ("installedPackageDatabase", derivingPathText (unitInstalledPackageDatabase inputs))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
@@ -385,6 +389,7 @@ unitPlanBuilder = do
     Just name -> pure name
   buildTop <- getEnv "NIX_BUILD_TOP"
   dependencies <- either fail pure . traverse parseDependencyUnit . fromArgumentLines . T.pack =<< getEnv "dependencyUnits"
+  installedPackageDatabase <- either fail pure . parseDerivingPath . T.pack =<< getEnv "installedPackageDatabase"
   isLibrary <- not . null <$> getEnv "isLibrary"
   buildType <- parseBuildType =<< getEnv "buildType"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
@@ -653,8 +658,7 @@ unitPlanBuilder = do
         else Just . builtDerivation <$>
           writeSourceObjectTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-sources") sourceDrvs
 
-    let installedUnits = map dependencyInstalledUnit dependencies
-        compiledModules = builtDerivation moduleTree
+    let compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
       builderDerivation builders tools installName ValueOutput InstallUnitBuilder
         ( installEnvironment InstallInputs
@@ -665,7 +669,7 @@ unitPlanBuilder = do
             , installConfiguration = TakeConfigured ConfiguredUnit
                 { configuredBuildDirectory = renderStorePath configured <> "/dist"
                 , configuredConfiguration = renderStorePath configuration
-                , installedPackageDatabases = [rendered installed <> "/package.conf.d" | installed <- installedUnits]
+                , installedPackageDatabase = rendered installedPackageDatabase
                 }
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
             , installCompiledSources = rendered <$> sourceObjectTree

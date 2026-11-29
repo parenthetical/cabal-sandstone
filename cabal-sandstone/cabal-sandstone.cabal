@@ -25,6 +25,7 @@ library
     CabalSandstone.LibraryMap
     CabalSandstone.LockFile
     CabalSandstone.ModuleMap
+    CabalSandstone.PackageDatabase
     CabalSandstone.PackageIndex
     CabalSandstone.PackageSkeleton
     CabalSandstone.PackageSource
@@ -116,6 +117,10 @@ executable cabal-sandstone-configure-unit
 executable cabal-sandstone-planned-registration
   import:           builder
   main-is:          planned-registration.hs
+
+executable cabal-sandstone-package-database
+  import:           builder
+  main-is:          package-database.hs
 
 executable cabal-sandstone-unit-plan
   import:           builder

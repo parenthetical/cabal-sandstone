@@ -74,6 +74,7 @@ data BuilderKind
   | PackageSkeletonBuilder
   | ConfigureUnitBuilder
   | PlannedRegistrationBuilder
+  | PackageDatabaseBuilder
   | UnitPlanBuilder
   | InstallUnitBuilder
   | PkgConfigModuleBuilder
@@ -93,6 +94,7 @@ builderKindName = \case
   PackageSkeletonBuilder -> "package-skeleton"
   ConfigureUnitBuilder -> "configure-unit"
   PlannedRegistrationBuilder -> "planned-registration"
+  PackageDatabaseBuilder -> "package-database"
   UnitPlanBuilder -> "unit-plan"
   InstallUnitBuilder -> "install-unit"
   PkgConfigModuleBuilder -> "pkg-config-module"
@@ -107,6 +109,7 @@ writtenBuilderKinds = \case
     , PackageSkeletonBuilder
     , ConfigureUnitBuilder
     , PlannedRegistrationBuilder
+    , PackageDatabaseBuilder
     , UnitPlanBuilder
     , InstallUnitBuilder
     , PkgConfigModuleBuilder

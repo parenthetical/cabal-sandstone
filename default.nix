@@ -139,8 +139,8 @@ rec {
   # cabal-sandstone-KIND (CabalSandstone.Derivations.BuilderKind).
   builderKinds = [
     "compiler-description" "package-index" "unpack-source" "project-plan" "project"
-    "package-skeleton" "configure-unit" "planned-registration" "unit-plan" "install-unit"
-    "pkg-config-module"
+    "package-skeleton" "configure-unit" "planned-registration" "package-database" "unit-plan"
+    "install-unit" "pkg-config-module"
   ];
 
   # Content-addressed, so a change to code that an executable doesn't link

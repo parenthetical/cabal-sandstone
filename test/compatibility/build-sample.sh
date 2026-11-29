@@ -134,6 +134,7 @@ backend_failure() {
       compile-*) echo compile ;;
       *-configured) if grep -q 'configure: error' "$log"; then echo configure-script; else echo configure; fi ;;
       *-registration) echo planned-registration ;;
+      *-package-db) echo package-database ;;
       pkg-config-*.drv) echo pkg-config-resolver ;;
       project.drv) echo project ;;
       *.drv) echo unit-plan ;;

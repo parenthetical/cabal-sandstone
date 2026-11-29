@@ -75,8 +75,8 @@ data ConfiguredUnit = ConfiguredUnit
   -- generated files.
   , configuredConfiguration :: ContextText
   -- ^ The directory with Cabal's configuration file.
-  , installedPackageDatabases :: [ContextText]
-  -- ^ The package databases of the installed dependencies, which take
+  , installedPackageDatabase :: ContextText
+  -- ^ The package database of the installed dependencies, which takes
   -- the place of those the unit was configured against.
   }
 
@@ -120,7 +120,7 @@ installEnvironment inputs =
   , ("configureArguments", argumentLines (case installConfiguration inputs of ConfigureWith arguments -> arguments; TakeConfigured _ -> []))
   , ("configuredBuildDirectory", maybe "" configuredBuildDirectory configuredUnit)
   , ("unitConfiguration", maybe "" configuredConfiguration configuredUnit)
-  , ("installedPackageDatabases", argumentLines (maybe [] installedPackageDatabases configuredUnit))
+  , ("installedPackageDatabase", maybe "" installedPackageDatabase configuredUnit)
   , ("compiledModules", maybe "" fst (installCompiledModules inputs))
   , ("outputDirectory", maybe "" (textWithoutContext . snd) (installCompiledModules inputs))
   , ("compiledSources", maybe "" id (installCompiledSources inputs))
@@ -217,7 +217,7 @@ installUnitBuilder = do
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   configuredBuildDirectoryPath <- getEnv "configuredBuildDirectory"
   unitConfigurationPath <- getEnv "unitConfiguration"
-  installedPackageDatabasePaths <- map T.unpack . fromArgumentLines . T.pack <$> getEnv "installedPackageDatabases"
+  installedPackageDatabasePath <- getEnv "installedPackageDatabase"
   compiledModules <- getEnv "compiledModules"
   compiledSources <- getEnv "compiledSources"
   inLibraryBuildType <- traverse parseBuildType . mfilter (not . null) . Just =<< getEnv "inLibraryBuildType"
@@ -269,7 +269,7 @@ installUnitBuilder = do
 
   if null unitConfigurationPath
     then runSetup ("configure" : configureArguments)
-    else takeConfiguredUnit configuredBuildDirectoryPath unitConfigurationPath installedPackageDatabasePaths
+    else takeConfiguredUnit configuredBuildDirectoryPath unitConfigurationPath installedPackageDatabasePath
   when isBuiltPerModule $ do
     createDirectoryIfMissing True outputDirectory
     callProcess "cp" ["-r", "--no-preserve=mode", compiledModules </> ".", outputDirectory </> "."]
@@ -305,16 +305,16 @@ installUnitBuilder = do
     callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> outputPath </> "package.conf.d"]
 
 -- | Put the configure derivation's build directory and configuration in
--- place, with the installed dependencies' package databases instead of
+-- place, with the installed dependencies' package database instead of
 -- the planned entries that the unit was configured against. Cabal checks
--- that those databases have the same units.
-takeConfiguredUnit :: FilePath -> FilePath -> [FilePath] -> IO ()
-takeConfiguredUnit buildDirectory configurationDirectory packageDatabases = do
+-- that the databases have the same units.
+takeConfiguredUnit :: FilePath -> FilePath -> FilePath -> IO ()
+takeConfiguredUnit buildDirectory configurationDirectory packageDatabase = do
   callProcess "cp" ["-rT", "--no-preserve=mode", buildDirectory, "dist"]
   configured <- getPersistBuildConfig Nothing (makeSymbolicPath configurationDirectory)
   withInstalledDependencies <-
     replacePackageDatabases builderVerbosity
-      (GlobalPackageDB : map (SpecificPackageDB . makeSymbolicPath) packageDatabases)
+      [GlobalPackageDB, SpecificPackageDB (makeSymbolicPath packageDatabase)]
       configured
   -- Written after the package's files, so that Cabal doesn't find the
   -- .cabal file newer than the configuration and configure again.

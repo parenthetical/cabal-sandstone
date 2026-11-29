@@ -86,6 +86,7 @@ import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap
+import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
 import CabalSandstone.PackageSkeleton (copySkeleton)
@@ -384,9 +385,14 @@ projectBuilder = do
                 installedSetupPackages = map installedUnit setupDerivations
                 planArguments compatibility =
                   configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit
+            -- The install derivation links against the installed
+            -- dependencies, which the unit plan doesn't wait for.
+            Right installedDatabase <- lift $ insertDerivation remoteStoreOps $
+              builderDerivation builders tools (unitName <> "-package-db") ValueOutput PackageDatabaseBuilder
+                (packageDatabaseEnvironment ghcText
+                  [rendered (installedUnit dependencyDerivation) <> "/package.conf.d" | dependencyDerivation <- dependencyDerivations])
             derivation <- case perModuleBuildType unit of
                 Nothing -> do
-                  let installedDependencies = map installedUnit dependencyDerivations
                   Right install <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools unitName ValueOutput InstallUnitBuilder
                       ( installEnvironment InstallInputs
@@ -397,7 +403,7 @@ projectBuilder = do
                                 (planArguments $ case inLibraryBuildTypeOf unit of
                                   Just _ -> UnderstoodByThisProgram
                                   Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit))
-                                [rendered installed <> "/package.conf.d" | installed <- installedDependencies]
+                                [rendered (built (opaque installedDatabase))]
                           , installCompiledModules = Nothing
                           , installCompiledSources = Nothing
                           , installInLibraryBuildType = inLibraryBuildTypeOf unit
@@ -472,6 +478,7 @@ projectBuilder = do
                           , unitConfigured = rendered configured
                           , unitConfiguration = rendered (builtOutput configurationOutput (opaque configureDerivation))
                           , unitDependencies = dependencies
+                          , unitInstalledPackageDatabase = built (opaque installedDatabase)
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies
