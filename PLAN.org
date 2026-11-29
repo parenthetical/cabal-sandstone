@@ -3596,6 +3596,21 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     build= calls the backend, which then copies every local package.
   - One root per result: the latest build's result is the only root, and
     the outputs of earlier results can be collected.
+  - =list-bin= builds its target as =build= does and prints the path
+    that the executable operation answers, as =nix build= prints the
+    output path. Plain cabal's =list-bin= doesn't build and prints where
+    the executable would be, but with our backend that store path isn't
+    known before the build. Not decided: whether the host backend's
+    =list-bin= builds too, which changes cabal's behavior upstream.
+  - The status operation of our backend writes the project derivation
+    and asks Nix with a dry run (=nix build --dry-run=, or the daemon's
+    =queryMissing=) what it would build, so the backend only translates.
+    Not checked yet: what the dry run reports for our dynamic
+    derivations. The units' derivations are outputs of the project
+    derivation and of the derivations that it writes, so the dry run
+    can't list them before those are built. It also lists every output
+    that isn't valid, including units that early cutoff then doesn't
+    rebuild.
   - Tests and =repl= keep the configure on the host, in the unit's build
     directory (=configureForBackendUnit=). The environment operation
     gives it the package database of the unit's dependencies, built on
@@ -3715,7 +3730,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   would say which tools a test needs to run. The user picked the host
   with its configure for now ([[#backend-follow-ups][our backend without a cabal store]]).
 - What the status operation answers, so that the dry run and "the
-  following will be built" mean the same with every backend.
+  following will be built" mean the same with every backend. Ours
+  answers with Nix's dry run ([[#backend-follow-ups][our backend without a cabal store]]).
 - Whose change detection the monitors are: cabal's per-unit monitors
   decide whether to call the backend at all, which only the host
   backend needs, since for ours "unchanged" means "the same store
