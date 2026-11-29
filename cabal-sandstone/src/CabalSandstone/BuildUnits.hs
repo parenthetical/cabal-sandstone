@@ -30,12 +30,14 @@ import System.IO (stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
 
+import Data.Binary qualified as Binary
+import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildUnitsRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
-import Distribution.Types.UnitId (UnitId, mkUnitId)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -47,22 +49,7 @@ import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
-import CabalSandstone.ProjectPlan
 import CabalSandstone.Tools
-
--- | A unit that cabal asks for, and the path that cabal reads its
--- installed files from.
-data UnitRequest = UnitRequest
-  { requestedUnit :: UnitId
-  , installedFilesLink :: FilePath
-  }
-
-parseUnitRequests :: String -> Either String [UnitRequest]
-parseUnitRequests = traverse parseLine . filter (not . null) . lines
-  where
-    parseLine line = case break (== '\t') line of
-      (unitId, '\t' : link) -> Right (UnitRequest (mkUnitId unitId) link)
-      _ -> Left $ "not a unit and a path: " <> line
 
 -- | Print a line @module NAME@ for each module of the pkg-config map,
 -- and a line @file PATH@ with the map's file, which cabal monitors. The
@@ -76,11 +63,16 @@ pkgConfigModulesCommand =
 -- | Print the PATH entries for pkg-config and the programs of the unit's
 -- rules, the PKG_CONFIG_PATH and the directories of the unit's
 -- extra-libraries with which cabal configures a unit on the host. Links in
--- the given directory keep them alive.
-unitEnvironmentCommand :: FilePath -> String -> FilePath -> IO ()
-unitEnvironmentCommand planFile unitIdText environmentDirectory = do
-  ProjectPlan{installPlan} <- readProjectPlan planFile
-  unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == mkUnitId unitIdText] of
+-- the request's directory keep them alive.
+unitEnvironmentCommand :: IO ()
+unitEnvironmentCommand = do
+  UnitEnvironmentRequest
+    { unitEnvironmentPlan = installPlan
+    , unitEnvironmentUnit = requestedUnit
+    , unitEnvironmentLinksDirectory = environmentDirectory
+    } <- Binary.decode <$> LBS.getContents
+  let unitIdText = prettyShow requestedUnit
+  unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
     [unit] -> pure unit
     _ -> fail $ "the plan doesn't have the unit " <> unitIdText
   let moduleNames = map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit)
@@ -185,11 +177,14 @@ buildPrinted linkArguments derivingPath = do
     [path] -> pure path
     _ -> fail $ "nix build didn't print one path for " <> T.unpack (renderDerivingPath derivingPath) <> ": " <> printedOutPaths
 
-buildUnitsCommand :: FilePath -> FilePath -> IO ()
-buildUnitsCommand planFile unitsFile = do
-  ProjectPlan{installPlan, sharedConfig} <- readProjectPlan planFile
+buildUnitsCommand :: IO ()
+buildUnitsCommand = do
+  BuildUnitsRequest
+    { buildUnitsPlan = installPlan
+    , buildUnitsSharedConfig = sharedConfig
+    , buildUnitsInstalledFilesLinks = requests
+    } <- Binary.decode <$> LBS.getContents
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
-  requests <- either fail pure . parseUnitRequests =<< readFile unitsFile
   tools <- toolsOfWrapper
   builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
   daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
@@ -238,6 +233,8 @@ buildUnitsCommand planFile unitsFile = do
         [normalise tarball | (_, RemoteSourceRepoPackage _ (Just tarball)) <- sourceLocations]
 
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
+    let planFile = temporaryDirectory </> "cabal-plan"
+    LBS.writeFile planFile (Binary.encode (installPlan, sharedConfig))
     sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, (directory, sourcePackage)) -> do
       let sourceCopy = temporaryDirectory </> ("source-" <> show index)
       createDirectory sourceCopy
@@ -255,6 +252,7 @@ buildUnitsCommand planFile unitsFile = do
             pure inserted
 
       plan <- insert planFile "cabal-plan"
+      liftIO $ T.hPutStrLn stderr $ "cabal's plan is in " <> contextText (renderStorePath plan)
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.
       directorySources <- forM sourceCopies $ \(directory, sourcePackage, sourceCopy) ->
@@ -277,7 +275,7 @@ buildUnitsCommand planFile unitsFile = do
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          , ("units", argumentLines [textWithoutContext (T.pack (prettyShow (requestedUnit request))) | request <- requests])
+          , ("units", argumentLines [textWithoutContext (T.pack (prettyShow requestedUnit)) | (requestedUnit, _) <- requests])
           -- The plan names these, and the builder writes derivations that
           -- run them.
           , ("programs", argumentLines (map rendered programStoreObjects))
@@ -294,6 +292,7 @@ buildUnitsCommand planFile unitsFile = do
       T.hPutStrLn stderr $ "wrote " <> installable <> " to " <> T.pack projectDerivationFile <> " without building it"
       exitWith (ExitFailure 1)
     _ -> pure ()
+  for_ requests $ \(requestedUnit, _) -> T.hPutStrLn stderr $ "building unit " <> T.pack (prettyShow requestedUnit)
   T.hPutStrLn stderr $ "building " <> installable
   -- The result link keeps the units until they are linked.
   withSystemTempDirectory "cabal-sandstone-result" $ \resultDirectory -> do
@@ -308,7 +307,7 @@ buildUnitsCommand planFile unitsFile = do
     -- Each link becomes an indirect garbage collector root, which lasts
     -- as long as the link points at the unit.
     rootsOrError <- runStoreRpc daemon $
-      forM_ requests $ \UnitRequest{requestedUnit, installedFilesLink} -> do
+      forM_ requests $ \(requestedUnit, installedFilesLink) -> do
         installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
         currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)
         unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do

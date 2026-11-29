@@ -90,7 +90,7 @@ expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0)" "hello, world
 # backend for it.
 echo "-- an edit" >> "$scratch/project/app/Main.hs"
 (cd "$scratch/project" && "$cabal" build all) > "$scratch/edited.log" 2>&1 || { cat "$scratch/edited.log"; exit 1; }
-requested=$(cut -f 1 "$scratch/project/dist-newstyle/tmp/build-backend-units")
+requested=$(sed -n 's/^building unit //p' "$scratch/edited.log")
 if [ "$requested" != "hello-0.1-inplace-hello" ]; then
   echo "FAIL: cabal asked the backend for '$requested'" >&2
   exit 1

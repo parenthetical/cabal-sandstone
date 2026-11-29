@@ -35,7 +35,8 @@ find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scra
 
 (cd "$scratch/project" && "$cabal" build all) > "$scratch/build.log" 2>&1 || { cat "$scratch/build.log"; exit 1; }
 echo "ok: cabal didn't run the ghc on PATH"
-if grep -aq "$binutils_outside_compiler" "$scratch/project/dist-newstyle/tmp/build-backend-plan"; then
+plan=$(sed -n "s/^cabal's plan is in //p" "$scratch/build.log")
+if grep -aq "$binutils_outside_compiler" "$plan"; then
   echo "FAIL: the plan names $binutils_outside_compiler" >&2
   exit 1
 fi

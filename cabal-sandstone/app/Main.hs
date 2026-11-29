@@ -12,9 +12,8 @@ main = do
     -- What the cabal fork runs with CABAL_BUILD_BACKEND.
     ["build-backend", "compiler-description", link] -> compilerDescriptionCommand link
     ["build-backend", "pkg-config-modules"] -> pkgConfigModulesCommand
-    ["build-backend", "unit-environment", planFile, unitId, environmentDirectory] ->
-      unitEnvironmentCommand planFile unitId environmentDirectory
-    ["build-backend", planFile, unitsFile] -> buildUnitsCommand planFile unitsFile
+    ["build-backend", "unit-environment"] -> unitEnvironmentCommand
+    ["build-backend", "build-units"] -> buildUnitsCommand
     -- Older versions of cabal pass the name of an external command as
     -- its first argument.
     "sandstone" : rest -> buildCommand rest
