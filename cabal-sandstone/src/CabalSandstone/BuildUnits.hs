@@ -21,7 +21,7 @@ import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, createDirectory, createDirectoryIfMissing, getSymbolicLinkTarget)
+import System.Directory (canonicalizePath, createDirectoryIfMissing, getSymbolicLinkTarget)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (dropTrailingPathSeparator, normalise, takeFileName, (</>))
@@ -44,7 +44,7 @@ import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
-import CabalSandstone.Build (copyFileTo, packageSourceFiles, projectFiles)
+import CabalSandstone.Build (packageSourceFiles, projectFiles)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
@@ -240,13 +240,10 @@ buildUnitsCommand = do
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
     let planFile = temporaryDirectory </> "cabal-plan"
     LBS.writeFile planFile (Binary.encode (installPlan, sharedConfig))
-    sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, (directory, sourcePackage)) -> do
-      let sourceCopy = temporaryDirectory </> ("source-" <> show index)
-      createDirectory sourceCopy
+    packageSources <- forM packageDirectories $ \(directory, sourcePackage) -> do
       files <- projectFiles directory
       sourceFiles <- packageSourceFiles directory files "."
-      forM_ sourceFiles $ copyFileTo directory sourceCopy
-      pure (directory, sourcePackage, sourceCopy)
+      pure (directory, sourcePackage, sourceFiles)
 
     projectDerivationOrError <- runStoreRpc daemon $ do
       let insert path name = do
@@ -259,8 +256,10 @@ buildUnitsCommand = do
       plan <- insert planFile "cabal-plan"
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.
-      directorySources <- forM sourceCopies $ \(directory, sourcePackage, sourceCopy) ->
-        (,) directory <$> insert sourceCopy (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
+      directorySources <- forM packageSources $ \(directory, sourcePackage, sourceFiles) -> do
+        Right inserted <- insertDirectoryWithListedFiles declaredStoreOps directory sourceFiles
+          (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
+        pure (directory, inserted)
       tarballSources <- forM repositoryTarballs $ \tarball ->
         (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
       let sources = directorySources <> tarballSources

@@ -6,11 +6,10 @@ module CabalSandstone.Build
   ( buildCommand
   , projectFiles
   , packageSourceFiles
-  , copyFileTo
   ) where
 
 import Control.Exception (IOException, catch)
-import Control.Monad (filterM, forM, forM_, mfilter, unless, when)
+import Control.Monad (filterM, forM, mfilter, unless, when)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -20,9 +19,8 @@ import Data.Traversable (for)
 import System.Directory
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitFailure, exitSuccess)
-import System.FilePath (isAbsolute, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
+import System.FilePath (isAbsolute, makeRelative, normalise, splitDirectories, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (hPutStrLn, stderr)
-import System.IO.Temp (withSystemTempDirectory)
 import System.Process hiding (env)
 
 import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
@@ -198,11 +196,6 @@ projectImports root = do
       where
         file = currentProjectConfigPath path
 
-copyFileTo :: FilePath -> FilePath -> FilePath -> IO ()
-copyFileTo sourceRoot targetRoot file = do
-  createDirectoryIfMissing True (takeDirectory (targetRoot </> file))
-  copyFile (sourceRoot </> file) (targetRoot </> file)
-
 buildCommand :: [String] -> IO ()
 buildCommand arguments = do
   when (any (`elem` ["--help", "-h"]) arguments) $ putStr usage >> exitSuccess
@@ -246,72 +239,65 @@ buildCommand arguments = do
 
   gitTools <- if null lockedRepositories then pure Nothing else Just <$> gitToolsFromEnvironment
 
-  projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporary -> do
-    let descriptionCopy = temporary </> "description"
-    createDirectory descriptionCopy
-    forM_ planningInputs $ copyFileTo root descriptionCopy
+  -- Each package's source is its own store object, so editing one
+  -- package doesn't change the others' plan derivations.
+  packageSources <- forM packageDirectories $ \directory -> do
+    sourceFiles <- packageSourceFiles root files directory
+    pure (directory, map (makeRelative directory) sourceFiles)
 
-    -- Each package's source is its own store object, so editing one
-    -- package doesn't change the others' plan derivations.
-    sourceCopies <- forM (zip [0 :: Int ..] packageDirectories) $ \(index, directory) -> do
-      let copy = temporary </> ("source-" <> show index)
-      createDirectory copy
-      sourceFiles <- packageSourceFiles root files directory
-      forM_ sourceFiles $ \file -> copyFileTo root copy file
-      pure (directory, if directory == "." then copy else copy </> directory)
+  daemon <- daemonConnection (daemonSocket options)
+  added <- runStoreRpc daemon $ do
+    let insertListedFiles directory listedFiles name = do
+          Right inserted <- insertDirectoryWithListedFiles declaredStoreOps directory listedFiles name
+          pure inserted
+        insertBuilder derivation = do
+          Right inserted <- insertDerivation declaredStoreOps derivation
+          pure inserted
 
-    daemon <- daemonConnection (daemonSocket options)
-    added <- runStoreRpc daemon $ do
-      let insert path name = do
-            Right inserted <- insertFileFromPath declaredStoreOps path name
-            pure inserted
-          insertBuilder derivation = do
-            Right inserted <- insertDerivation declaredStoreOps derivation
-            pure inserted
+    description <- insertListedFiles root planningInputs "project-description"
+    sources <- forM packageSources $ \(directory, sourceFiles) ->
+      (,) directory <$> insertListedFiles (root </> directory) sourceFiles
+        (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
 
-      description <- insert descriptionCopy "project-description"
-      sources <- forM sourceCopies $ \(directory, copy) ->
-        (,) directory <$> insert copy (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
+    compilerDescription <- insertBuilder $ compilerDescriptionDerivation builders tools ghc systemDependencies
+    let compilerDescriptionOutput = built (opaque compilerDescription)
 
-      compilerDescription <- insertBuilder $ compilerDescriptionDerivation builders tools ghc systemDependencies
-      let compilerDescriptionOutput = built (opaque compilerDescription)
+    packageIndex <- for allCabalHashes $ \archive ->
+      built . opaque <$> insertBuilder
+        ( builderDerivation builders tools "package-index" ValueOutput PackageIndexBuilder
+            [("allCabalHashes", rendered archive)]
+        )
 
-      packageIndex <- for allCabalHashes $ \archive ->
-        built . opaque <$> insertBuilder
-          ( builderDerivation builders tools "package-index" ValueOutput PackageIndexBuilder
-              [("allCabalHashes", rendered archive)]
-          )
+    repositories <- for [(repository, fetchTools) | repository <- lockedRepositories, Just fetchTools <- [gitTools]] $ \(repository, fetchTools) -> do
+      derivation <- either fail pure (repositoryDerivation tools fetchTools repository)
+      (,) repository . built . opaque <$> insertBuilder derivation
+    let sourceRepositories = repositoryLines [(repository, rendered source) | (repository, source) <- repositories]
 
-      repositories <- for [(repository, fetchTools) | repository <- lockedRepositories, Just fetchTools <- [gitTools]] $ \(repository, fetchTools) -> do
-        derivation <- either fail pure (repositoryDerivation tools fetchTools repository)
-        (,) repository . built . opaque <$> insertBuilder derivation
-      let sourceRepositories = repositoryLines [(repository, rendered source) | (repository, source) <- repositories]
+    plan <- insertBuilder $
+      builderDerivation builders tools "project-plan" ValueOutput ProjectPlanBuilder
+        [ ("compilerDescription", rendered compilerDescriptionOutput)
+        , ("projectDescription", renderStorePath description)
+        , ("packageIndex", maybe "" rendered packageIndex)
+        , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
+        , ("sourceRepositories", sourceRepositories)
+        ]
+    let planOutput = built (opaque plan)
 
-      plan <- insertBuilder $
-        builderDerivation builders tools "project-plan" ValueOutput ProjectPlanBuilder
-          [ ("compilerDescription", rendered compilerDescriptionOutput)
-          , ("projectDescription", renderStorePath description)
-          , ("packageIndex", maybe "" rendered packageIndex)
-          , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
-          , ("sourceRepositories", sourceRepositories)
-          ]
-      let planOutput = built (opaque plan)
-
-      insertBuilder $
-        builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
-          [ ("plan", rendered planOutput)
-          , ("compilerDescription", rendered compilerDescriptionOutput)
-          , ("projectDescription", renderStorePath description)
-          , ("packageSources", packageSourceLines sources)
-          , ("ghc", rendered ghc)
-          , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
-          , ("libraryMap", maybe "" rendered libraryMap)
-          , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          -- The plan names the repositories' sources, which the builder
-          -- reads.
-          , ("sourceRepositories", sourceRepositories)
-          ]
-    either (fail . show) pure added
+    insertBuilder $
+      builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
+        [ ("plan", rendered planOutput)
+        , ("compilerDescription", rendered compilerDescriptionOutput)
+        , ("projectDescription", renderStorePath description)
+        , ("packageSources", packageSourceLines sources)
+        , ("ghc", rendered ghc)
+        , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
+        , ("libraryMap", maybe "" rendered libraryMap)
+        , ("systemDependencies", argumentLines (map rendered systemDependencies))
+        -- The plan names the repositories' sources, which the builder
+        -- reads.
+        , ("sourceRepositories", sourceRepositories)
+        ]
+  projectDerivation <- either (fail . show) pure added
 
   let installable = contextText (renderStorePath projectDerivation) <> "^out^out"
       linkArguments = maybe ["--no-link"] (\link -> ["--out-link", link]) (outLink options)
