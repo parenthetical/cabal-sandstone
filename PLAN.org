@@ -2207,15 +2207,18 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   derivations' script. =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
   in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
   parallel]]).
-- Typecheck the tool: ghcid in =nix-shell -A shell=, which sets
-  =CABAL_BUILD_BACKEND=, with a target such as
-  =--target=lib:cabal-sandstone=, since the root project has all the forks'
-  packages. Don't unset the variable: plain cabal in a =dist-newstyle= that
-  the backend built doesn't find the backend's units ([[#next-backend-mode-switch][switching between
-  the backend and plain cabal]]); give plain cabal a =--builddir= of its own.
-  Or =nix-build -A cabal-sandstone=. Start ghcid with =TMPDIR=/tmp=:
-  =ghcid-client start= leaves ghcid running after =nix-shell --run=
-  exits, and the shell's temporary directory goes with the shell.
+- Typecheck the tool: ghcid in =nix-shell -A shell=, with a target such
+  as =--target=lib:cabal-sandstone=, since the root project has all the
+  forks' packages; add =--target=lib:cabal-install= for changes to the
+  fork. The shell doesn't set =CABAL_BUILD_BACKEND=, which comes from the
+  user's home-manager environment, so a shell without it runs plain
+  cabal, and plain cabal in a =dist-newstyle= that the backend built
+  doesn't find the backend's units ([[#next-backend-mode-switch][switching between the backend and
+  plain cabal]]); give plain cabal a =--builddir= of its own. Or
+  =nix-build -A cabal-sandstone=. Start ghcid with =export TMPDIR=/tmp=
+  inside =--run=, since nix-shell sets its own: =ghcid-client start=
+  leaves ghcid running after =nix-shell --run= exits, and the shell's
+  temporary directory goes with the shell.
 - Measurement scripts, run only when the user asks:
   [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]], [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]],
   [[file:test/measure-object-determinism.sh][measure-object-determinism.sh]] and [[file:test/measure-cpu-split.py][measure-cpu-split.py]]. The shell
