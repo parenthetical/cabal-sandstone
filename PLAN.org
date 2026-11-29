@@ -3366,7 +3366,12 @@ graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are t
   packages and the pkg-config modules; the host backend makes the same
   record as cabal does now. Planning is then =solveProjectPlan= and
   =elaborateProjectPlan= over that value, as in the tool's own planner
-  ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to medium.
+  ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to medium. Left for John on 2026-11-29: the
+  compiler is needed before the rest, to read the project's config, whose
+  conditionals test it, and the host caches it under a monitor of its
+  own, so one call means either reading the config twice or a protocol
+  where the description carries the pkg-config modules, which then
+  depends on the program map.
 - *A dist directory per backend.* The backends share =dist-newstyle='s
   inplace package database, and only cache file names differ
   ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::769][Types.hs:769]]). On 2026-11-28 ghcid's plain
@@ -3374,14 +3379,19 @@ graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are t
   backend's store has ([[#next-backend-mode-switch][switching between the backend and plain cabal]]). Each
   backend gets its own part of the dist layout, which replaces the cache
   name prefix and settles the mode switch. Small to medium; review with
-  John.
-- *Where a unit's outputs are, as a backend property.* =list-bin=,
-  =binDirectories=, =binDirectoryFor= and the test executable directory
-  branch on =pkgConfigBuildBackendInplaceUnitsDirectory=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::2902][ProjectPlanning.hs:2902]], [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4716][ProjectPlanning.hs:4716]],
-  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4395][ProjectPlanning.hs:4395]]). One function per backend says where a
-  unit's installed files and executables are. Small; it mostly falls out
-  of the dist directory per backend.
+  John. Left for him on 2026-11-29: where the program's part goes
+  (=dist-newstyle/build-backend= as its whole dist directory moves
+  =cache/plan.json=, which editors' tools read, and the downloaded
+  sources), and whether =cabal clean= and the commands that make a
+  layout without a project (=establishDummyDistDirLayout=) choose by
+  backend too.
+- *Where a unit's outputs are, as a backend property.* Done on
+  2026-11-29: =buildBackendInplaceUnitDirectory= (ProjectPlanning/Types.hs)
+  says where the backend put an inplace unit's installed files, and
+  =buildBackendBinDirectory= its executables; =list-bin=,
+  =binDirectories=, =binDirectoryFor= and the test and benchmark
+  executable directory ask them instead of branching on
+  =pkgConfigBuildBackendInplaceUnitsDirectory=.
 - *The executor as the host backend's build step.* =rebuildTargets= runs
   for every backend: a program builds first, then cabal's phases register
   its units and build what it left, such as repl and haddock targets,
@@ -3390,7 +3400,13 @@ graph grows out of [[#next-fork-changes][the Cabal changes]]. Line numbers are t
   becomes the backend's operation: the host backend's is =rebuildTargets=,
   and a program returns what it built and what it leaves, which the
   orchestration hands to the host backend. The per-unit =Maybe= and the
-  separate registration path go. Medium to large.
+  separate registration path go. Medium to large. Left for John on
+  2026-11-29: a program's store units can become =Installed= in the plan
+  that =rebuildTargets= gets, which removes the store branch and the
+  registration inside =rebuildTargets=, but its inplace units still need
+  the host's configure for tests, the inplace registration and the file
+  monitors that let the next run skip the backend, so a per-unit marker
+  stays unless those move into the program's step.
 - *The environment of what cabal runs on the host.* Cabal derives the
   =PATH= of the programs it runs from the program search path, the value
   that also says where cabal looks for programs
