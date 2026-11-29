@@ -1,8 +1,9 @@
 #!/usr/bin/env bash
 # Builds an executable that depends on a source-repository-package with
 # the cabal fork and cabal-sandstone-build-backend. The repository's
-# package is in the build's result next to the executable. Needs the
-# machine's daemon, as test/cabal-build-backend.sh does.
+# package is in the build's result next to the executable. The
+# repository's own executable isn't built, but plan.json names it in the
+# result. Needs the machine's daemon, as test/cabal-build-backend.sh does.
 #
 # Usage: test/cabal-build-backend-source-repository.sh
 set -euo pipefail
@@ -30,6 +31,19 @@ library
   exposed-modules:  Greeting
   build-depends:    base
   default-language: Haskell2010
+
+executable greet
+  hs-source-dirs:   app
+  main-is:          Greet.hs
+  build-depends:    base, greeting
+  default-language: Haskell2010
+EOF
+mkdir "$scratch/greeting/app"
+cat > "$scratch/greeting/app/Greet.hs" <<'EOF'
+import Greeting (greet)
+
+main :: IO ()
+main = putStrLn (greet "you")
 EOF
 cat > "$scratch/greeting/src/Greeting.hs" <<EOF
 module Greeting (greet) where
@@ -82,6 +96,13 @@ if ! ls "$scratch/project/dist-newstyle/build-backend/result/$greeting_unit/pack
   exit 1
 fi
 echo "ok: the build's result has $greeting_unit with its package database entry"
+greet_bin_file="$scratch/project/dist-newstyle/build-backend/result/greeting-0.1-e-greet-[0-9a-f]*/bin/greet"
+if ! grep -q "\"bin-file\":\"$greet_bin_file\"" "$scratch/project/dist-newstyle/cache/plan.json"; then
+  echo "FAIL: plan.json doesn't name greet in the build's result, but:" >&2
+  grep -o '"bin-file":"[^"]*"' "$scratch/project/dist-newstyle/cache/plan.json" >&2
+  exit 1
+fi
+echo "ok: plan.json names greet in the build's result"
 expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0)" "hello, world"
 
 # The result of a build has every unit of the plan, so an edit to the
