@@ -90,7 +90,7 @@ done
 echo "ok: the units' links are garbage collector roots"
 report=$(cd "$scratch/project" && "$cabal" list-bin report)
 case $report in
-  "$scratch/project/dist-newstyle/build-backend/"*) echo "ok: list-bin names the backend's output" ;;
+  /nix/store/*) echo "ok: list-bin names the backend's output" ;;
   *) echo "FAIL: list-bin printed $report" >&2; exit 1 ;;
 esac
 expect_output "$("$report")" "total area: 16"

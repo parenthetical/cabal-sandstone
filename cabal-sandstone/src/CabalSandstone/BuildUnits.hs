@@ -187,6 +187,8 @@ buildUnitsCommand = do
   BuildUnitsRequest
     { buildUnitsPlan = installPlan
     , buildUnitsSharedConfig = sharedConfig
+    , buildUnitsResultUnits = resultUnits
+    , buildUnitsResultLink = resultLink
     , buildUnitsInstalledFilesLinks = requests
     } <- readRequest
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
@@ -278,7 +280,7 @@ buildUnitsCommand = do
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("libraryMap", maybe "" rendered libraryMap)
           , ("systemDependencies", argumentLines (map rendered systemDependencies))
-          , ("units", argumentLines [textWithoutContext (T.pack (prettyShow requestedUnit)) | (requestedUnit, _) <- requests])
+          , ("units", argumentLines [textWithoutContext (T.pack (prettyShow resultUnit)) | resultUnit <- resultUnits])
           -- The plan names these, and the builder writes derivations that
           -- run them.
           , ("programs", argumentLines (map rendered programStoreObjects))
@@ -296,27 +298,27 @@ buildUnitsCommand = do
       exitWith (ExitFailure 1)
     _ -> pure ()
   T.hPutStrLn stderr $ "building " <> installable
-  -- The result link keeps the units until they are linked.
-  withSystemTempDirectory "cabal-sandstone-result" $ \resultDirectory -> do
-    printedOutPaths <- readProcess "nix" (
-      ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
-        <> storeArguments
-        <> ["build", "-L", "--out-link", resultDirectory </> "result", "--print-out-paths", T.unpack installable]) ""
-    unitLinks <- case lines printedOutPaths of
-      [path] -> pure path
-      _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
+  -- The result link is the build's garbage collector root, which keeps
+  -- every unit of the result.
+  printedOutPaths <- readProcess "nix" (
+    ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
+      <> storeArguments
+      <> ["build", "-L", "--out-link", resultLink, "--print-out-paths", T.unpack installable]) ""
+  unitLinks <- case lines printedOutPaths of
+    [path] -> pure path
+    _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
 
-    -- Each link becomes an indirect garbage collector root, which lasts
-    -- as long as the link points at the unit.
-    rootsOrError <- runStoreRpc daemon $
-      forM_ requests $ \(requestedUnit, installedFilesLink) -> do
-        installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
-        currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)
-        unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
-          installedFilesPath <- either fail pure (parseStorePath (T.pack installedFiles))
-          _root <- addPermRoot installedFilesPath installedFilesLink
-          pure ()
-    either (fail . show) pure rootsOrError
+  -- Each link becomes an indirect garbage collector root, which lasts
+  -- as long as the link points at the unit.
+  rootsOrError <- runStoreRpc daemon $
+    forM_ requests $ \(requestedUnit, installedFilesLink) -> do
+      installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
+      currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)
+      unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
+        installedFilesPath <- either fail pure (parseStorePath (T.pack installedFiles))
+        _root <- addPermRoot installedFilesPath installedFilesLink
+        pure ()
+  either (fail . show) pure rootsOrError
 
 -- | The request that cabal writes to the standard input.
 readRequest :: (Binary.Binary request, Structured request) => IO request

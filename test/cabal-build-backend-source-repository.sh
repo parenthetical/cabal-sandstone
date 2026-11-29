@@ -86,14 +86,17 @@ fi
 echo "ok: cabal registered $greeting_unit in the project's store"
 expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0)" "hello, world"
 
-# The repository's package is installed, so the next build doesn't ask the
-# backend for it.
+# The result of a build has every unit of the plan, so an edit to the
+# executable gives the backend both units, and Nix builds only the
+# executable again.
 echo "-- an edit" >> "$scratch/project/app/Main.hs"
 (cd "$scratch/project" && "$cabal" build all) > "$scratch/edited.log" 2>&1 || { cat "$scratch/edited.log"; exit 1; }
-requested=$(project_derivation_variable "$scratch/edited.log" units)
-if [ "$requested" != "hello-0.1-inplace-hello" ]; then
-  echo "FAIL: cabal asked the backend for '$requested'" >&2
-  exit 1
-fi
-echo "ok: cabal asked the backend for the executable only"
+requested=$(project_derivation_variable "$scratch/edited.log" units | sed 's/\\n/ /g')
+for unit in "$greeting_unit" hello-0.1-inplace-hello; do
+  case " $requested " in
+    *" $unit "*) ;;
+    *) echo "FAIL: cabal asked the backend for '$requested'" >&2; exit 1 ;;
+  esac
+done
+echo "ok: the result has both units"
 expect_compiled "$scratch/edited.log" "Main "
