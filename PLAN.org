@@ -114,6 +114,12 @@ Left:
   hnix could build hnix-store's =Derivation= and drop its own types,
   ATerm code and fixed-output path code, with [[#upstream-bugs][its bugs]].
 
+John says that:
+
+- The hnix-store code generally looks good and should be PR'd uspstream, so we can review it. The exceptoin is that "string context" is an evaluator concept that does not belong in hnix-store. It is possible that another use-case besdies hnix would want it, but in that case it should go in an additional library in some other repo that hnix and that other use-case can share from.
+
+- For now, I would just keep that code inline in this project, maybe with a TODO to consider it upstreaming it somewhere else eventually.
+
 ** Cabal's GHC call as a record
 :PROPERTIES:
 :CUSTOM_ID: next-ghc-call-record
