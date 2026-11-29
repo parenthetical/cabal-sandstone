@@ -948,7 +948,7 @@ pkg-config. Decisions that John may want to change:
   for =--cflags=. So a fix of 8455 is the point to decide again between
   pkgconf and nixpkgs' pkg-config for configuring.
 
-John says: I don't care too much for now. We might even consider parsing the Requires field ourselves at some point, by resurrecting https://hackage.haskell.org/package/hs-pkg-config or something. This feels low priority for me to worry about. Again also, once Nixpkgs starts maintaining its own pkg-config paths internally, this problem also goes away.
+John says: I don't care too much for now. We might even consider parsing the Requires field ourselves at some point, by resurrecting https://hackage.haskell.org/package/hs-pkg-config or something. This feels low priority to worry about for me. Again also, once Nixpkgs starts maintaining its own pkg-config paths internally, this problem also goes away.
 
 *** C libraries without a .pc file
 :PROPERTIES:
