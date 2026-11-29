@@ -3508,11 +3508,12 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   unit-environment= and writes a =BuildUnitsRequest= or
   =UnitEnvironmentRequest= record ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][BuildBackend.hs]]) to the backend's
   standard input, instead of files in =dist-newstyle/tmp=. The backend
-  writes the plan's bytes to the store itself as =cabal-plan= and logs
-  its path (=cabal's plan is in PATH=) and each requested unit (=building
-  unit UNIT=) on standard error, which
+  writes the plan's bytes to the store itself as =cabal-plan=. The
+  project derivation names the plan and the requested units in its =plan=
+  and =units= variables, which
   [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] and
-  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] read. The build has no answer
+  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] read with
+  =project_derivation_variable= ([[file:test/lib.sh][test/lib.sh]]). The build has no answer
   on standard output yet; the build operation of [[#backend-end-design][the end design]] gives it
   one.
 - *The package database as a value*: [[#package-database-value][its own section]]. Inside the

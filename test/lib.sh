@@ -62,3 +62,14 @@ expect_output() {
   fi
   echo "ok: the executable printed '$actual'"
 }
+
+# Prints the variable NAME of the project derivation that the build backend
+# built in the machine's store, from the backend's log LOG. Several units in
+# the units variable come out separated by a literal \n.
+project_derivation_variable() {
+  local log=$1 name=$2 project_derivation
+  project_derivation=$(sed -n 's|^building \(/nix/store/[^^]*\)\^out\^out$|\1|p' "$log")
+  nix --extra-experimental-features 'nix-command ca-derivations dynamic-derivations' \
+    derivation show "$project_derivation" \
+    | grep -o "\"$name\":\"[^\"]*\"" | sed "s/^\"$name\":\"//; s/\"\$//"
+}

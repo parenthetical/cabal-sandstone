@@ -13,7 +13,6 @@ module CabalSandstone.BuildUnits
 import Control.Exception (IOException, try)
 import Control.Monad (forM, forM_, mfilter, unless)
 import Control.Monad.IO.Class (liftIO)
-import Data.Foldable (for_)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import System.Nix.Store.Remote (addPermRoot)
@@ -258,7 +257,6 @@ buildUnitsCommand = do
             pure inserted
 
       plan <- insert planFile "cabal-plan"
-      liftIO $ T.hPutStrLn stderr $ "cabal's plan is in " <> contextText (renderStorePath plan)
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.
       directorySources <- forM sourceCopies $ \(directory, sourcePackage, sourceCopy) ->
@@ -298,7 +296,6 @@ buildUnitsCommand = do
       T.hPutStrLn stderr $ "wrote " <> installable <> " to " <> T.pack projectDerivationFile <> " without building it"
       exitWith (ExitFailure 1)
     _ -> pure ()
-  for_ requests $ \(requestedUnit, _) -> T.hPutStrLn stderr $ "building unit " <> T.pack (prettyShow requestedUnit)
   T.hPutStrLn stderr $ "building " <> installable
   -- The result link keeps the units until they are linked.
   withSystemTempDirectory "cabal-sandstone-result" $ \resultDirectory -> do
