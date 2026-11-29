@@ -3428,7 +3428,7 @@ the host backend and a program each implement:
   benchmark, =exec=), the =ghc= to run, the package database stack, the
   =PATH= and the variables. Replaces =readBuildBackendUnitEnvironment=,
   the registration of a program's units on the host
-  (=registerBuildBackendUnits=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::353][BuildBackend.hs:353]], and
+  (=registerBuildBackendUnits=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::388][BuildBackend.hs:388]], and
   =registerBuildBackendLibrary=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::761][UnpackedPackage.hs:761]]) and the
   configure on the host before a test runs.
 - *executable*: for a result and a component, the executable's path,
