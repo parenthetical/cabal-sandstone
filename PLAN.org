@@ -433,6 +433,17 @@ format]]), John's direction, which most of the changes above lead
 towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
 derivations.
 
+John says review
+- His issues https://github.com/haskell/cabal/issues?q=is%3Aissue+state%3Aopen+author%3AEricson2314
+- His unmerged PRs https://github.com/haskell/cabal/pulls?q=is%3Apr+author%3AEricson2314+is%3Aunmerged
+
+As he has thought a fair amount about stuff related to this in the past.
+
+Also see
+- https://github.com/haskell/cabal/issues/12659
+- https://github.com/haskell/cabal/pull/12356
+- https://github.com/haskell/cabal/issues/4035
+
 ** Planned registrations from the configure derivation
 :PROPERTIES:
 :CUSTOM_ID: next-registration-from-configure
