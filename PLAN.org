@@ -3602,7 +3602,11 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   garbage. The answers were lines before, which a newline in a path
   broke. =compiler-description= still prints its path on one line. The
   plan that the backend keeps in the store for its own builders stays
-  plain =Binary=. A stable, documented plan format was ezyang's
+  plain =Binary=. Not done yet: a test of the mismatch. A stand-in
+  backend script whose =pkg-config-modules= prints bytes with another
+  type hash should stop cabal with error 7172, and bytes with another
+  hash on the standard input of =cabal-sandstone-build-backend
+  build-units= should stop it with its message. A stable, documented plan format was ezyang's
   condition in [[https://github.com/haskell/cabal/issues/3882][cabal#3882]] for a package manager that runs cabal's plan;
   =Structured= gives a version check, not a documented format.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
