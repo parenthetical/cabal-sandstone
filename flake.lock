@@ -39,10 +39,10 @@
     "hnix-store-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795826759,
-        "narHash": "sha256-g0C8Q8dftZX9i03zrq9S4ECyvpg5r7mkNOvGwBea6gI=",
+        "lastModified": 1795823665,
+        "narHash": "sha256-ztNR+JshI6oDiU+FIs4Zm58rGHm2Fo/Tc5JheTD9aHQ=",
         "ref": "cabal-sandstone-to-upstream",
-        "rev": "63ecf29818e431961101aca3f493d732b0ad7233",
+        "rev": "028376e4d77adcb5b410f51cc5a7ff9ed7716815",
         "shallow": true,
         "submodules": true,
         "type": "git",
