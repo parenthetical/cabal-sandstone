@@ -3523,8 +3523,16 @@ derivations link the database at =sandstone-dependencies/package.conf.d=
 in it has =sandstone-dependencies= as its =${pkgroot}=, and a planned
 entry names =${pkgroot}/UNIT/interfaces= (=plannedInterfaceDirectory=,
 [[file:cabal-sandstone/src/CabalSandstone/ModuleMap.hs::67][ModuleMap.hs:67]]): the directory that the unit plan and the compile
-derivations used before. Not measured yet: the =ghc-pkg dump= count and
-time of [[#measurements-rebuild-after-edit][a rebuild after an edit]] with one database.
+derivations used before.
+
+Measured on 2026-11-29 with [[file:test/measure-rebuild-after-edit.sh][test/measure-rebuild-after-edit.sh]], the edit of
+[[#measurements-rebuild-after-edit][a rebuild after an edit]], one run. The reflex install derivation took
+1.06 s instead of 2.95 s. Under strace outside the sandbox it ran 3
+=ghc-pkg= processes for 0.14 s together, instead of 90 for 3.1 s, and
+its builder took 2.2 s instead of 5.3 s. The rebuild's nix call took
+35.3 s, against 38.8 s before. The script uses the cabal fork of the
+checkout, since the profile's older fork failed on the backend's
+Structured protocol.
 
 *** Follow-up refactorings
 :PROPERTIES:
