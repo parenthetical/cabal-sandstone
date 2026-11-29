@@ -3557,27 +3557,15 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
 - *The package database as a value*: [[#package-database-value][its own section]]. Done inside
   the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]); on the
   host with the environment operation below.
-- *Change detection in the backend, without copying the sources.* Each
-  build call copies every file of every local package into a temporary
-  directory and adds the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]), so
-  the daemon reads and hashes all of them even when nothing changed.
-  cabal's file monitors hide that cost when nothing changed, since cabal
-  then doesn't call the backend, but every edit and every run without
-  =dist-newstyle= pays it for all packages. The store path of a file
-  added flat with SHA-256 follows from the hash alone, so with a hash
-  per file the backend computes each path, asks the daemon once which
-  are valid, and adds only the missing ones, without copies. The hashes
-  can come from a stat cache keyed by path, size, mtime and inode in the
-  backend's state (what git's index is), or from git itself: =git
-  ls-files -s= gives blob hashes from git's index, and Nix's
-  experimental =git-hashing= addresses store objects by git hashes (not
-  checked whether a daemon store accepts it). A file system snapshot
-  (ZFS, btrfs) doesn't help: Nix needs the content hash to name the
-  store path, and a snapshot doesn't give one. Needs each component's
-  files from Cabal ([[#next-fork-changes][the Cabal changes]]). A no-op then costs the stat
-  calls and one daemon query. The user chose on 2026-11-29 to do this
-  before the next step, which removes the monitors that skip our
-  backend today.
+- *The sources to the daemon without copies.* Each build call copies
+  every file of every local package into a temporary directory and adds
+  the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]). The backend streams
+  each package's files to the daemon as a NAR instead, without the
+  copies: what Nix does for =builtins.path= and a =path:= flake, without
+  state of our own. Every call still reads and hashes all the files.
+  The user's pick on 2026-11-29, before removing the store; a build
+  with nothing to do is measured after removing the store, and John
+  weighs in if it is too slow.
 - *Our backend without a cabal store.* The build operation returns a
   result, and the environment and executable operations answer from it.
   Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
@@ -3586,14 +3574,13 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   backend's per-unit cache files (=buildBackendCacheFileName=) go, and
   =rebuildTargets= runs for the host backend only. What kept a per-unit
   marker in =rebuildTargets= (=backendInstalledFiles=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::642][ProjectBuilding.hs:642]])
-  goes with it, and the backend's change detection replaces the file
-  monitors that skip it. Needs the status operation for the dry run.
+  goes with it, and so do the file monitors that skip the backend. Needs the status operation for the dry run.
   Medium to large. Decided by the user on 2026-11-29:
-  - Change detection in the backend comes first (the step above). Today
-    our backend's units skip it through cabal's state: a store unit is
+  - Change detection in the backend comes later, if at all. Today our
+    backend's units skip it through cabal's state: a store unit is
     =Installed= because the program's store lists it, and an inplace
     unit's file monitors are up to date. Without both, every =cabal
-    build= calls the backend, which then copies every local package.
+    build= calls the backend, which then reads every local package.
   - One root per result: the latest build's result is the only root, and
     the outputs of earlier results can be collected.
   - =list-bin= builds its target as =build= does and prints the path
@@ -3635,6 +3622,32 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       the configure derivation made, so that the host reads it instead of
       configuring again. Its paths name the derivation's build
       directory, so it needs relocating.
+- *Change detection in the backend.* Later, and only if the stream of
+  the step before is too slow; John weighs in first. Each
+  build call copies every file of every local package into a temporary
+  directory and adds the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]), so
+  the daemon reads and hashes all of them even when nothing changed.
+  cabal's file monitors hide that cost when nothing changed, since cabal
+  then doesn't call the backend, but every edit and every run without
+  =dist-newstyle= pays it for all packages. The store path of a file
+  added flat with SHA-256 follows from the hash alone, so with a hash
+  per file the backend computes each path, asks the daemon once which
+  are valid, and adds only the missing ones, without copies. The hashes
+  can come from a stat cache keyed by path, size, mtime and inode in the
+  backend's state (what git's index is), or from git itself: =git
+  ls-files -s= gives blob hashes from git's index, and Nix's
+  experimental =git-hashing= addresses store objects by git hashes (not
+  checked whether a daemon store accepts it). A file system snapshot
+  (ZFS, btrfs) doesn't help: Nix needs the content hash to name the
+  store path, and a snapshot doesn't give one. Needs each component's
+  files from Cabal ([[#next-fork-changes][the Cabal changes]]). A no-op then costs the stat
+  calls and one daemon query. The user rejected requiring git on
+  2026-11-29: a user's checkout can't be required to be a git
+  repository, or its edits to be committed. Kept for later: whether
+  established techniques combine a git repository with uncommitted
+  changes, a stat cache of our own, and a cabal-side project monitor
+  that decides whether to call the backend (which contradicts that
+  cabal keeps no state about builds).
 - *The toolchain as one value.* Half done: the global packages come from
   the compiler description (=buildBackendGlobalPackages=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4b509872df6f97b9d583148964b39c6fc6925ea9][4b50987]]),
   and the pkg-config modules still come from a call of their own. Then
