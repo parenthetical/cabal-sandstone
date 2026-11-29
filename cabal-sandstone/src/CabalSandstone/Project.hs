@@ -342,6 +342,15 @@ projectBuilder = do
                   , elabRequiresRegistration neededUnit
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
+            setupDatabase <-
+              if null setupUnitIds
+                then pure Nothing
+                else do
+                  Right database <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation builders tools (unitText unitId <> "-setup-package-db") ValueOutput PackageDatabaseBuilder
+                      (packageDatabaseEnvironment (renderStorePath ghc)
+                        [rendered (installedUnit derivation) <> "/package.conf.d" | derivation <- setupDerivations])
+                  pure (Just (rendered (built (opaque database))))
             (sourceDirectory, skeleton) <- lift $ sourceOf unit
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
             let unitLibraryOutputs = libraryOutputsOfUnit unit
@@ -376,7 +385,6 @@ projectBuilder = do
                   ]
                 isLibrary = elabRequiresRegistration unit
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
-                installedSetupPackages = map installedUnit setupDerivations
                 planArguments compatibility =
                   configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit
             -- The install derivation links against the installed
@@ -403,7 +411,7 @@ projectBuilder = do
                           , installInLibraryBuildType = inLibraryBuildTypeOf unit
                           , installSetupDependencies = SetupDependencies
                               { setupPackageIds = map unitText setupUnitIds
-                              , setupInstalledPackages = map rendered installedSetupPackages
+                              , setupPackageDatabase = setupDatabase
                               }
                           , installBuildTools = map rendered buildTools
                           , installPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists

@@ -55,9 +55,9 @@ import CabalSandstone.SystemDependencies
 data SetupDependencies = SetupDependencies
   { setupPackageIds :: [Text]
   -- ^ The unit ids of the packages that @Setup.hs@ imports from.
-  , setupInstalledPackages :: [ContextText]
-  -- ^ The store paths of the installed packages among those and the
-  -- packages that they depend on, which are not the compiler's.
+  , setupPackageDatabase :: Maybe ContextText
+  -- ^ The package database of the installed packages among those and
+  -- the packages that they depend on, which are not the compiler's.
   }
 
 -- | How an install derivation gets Cabal's configuration of the unit.
@@ -129,7 +129,7 @@ installEnvironment inputs =
   , ("pkgConfigDirectoryLists", argumentLines (installPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (installSystemDependencies inputs))
   , ("setupPackageIds", argumentLines (map textWithoutContext (setupPackageIds (installSetupDependencies inputs))))
-  , ("setupPackageDbs", argumentLines (setupInstalledPackages (installSetupDependencies inputs)))
+  , ("setupPackageDatabase", maybe "" id (setupPackageDatabase (installSetupDependencies inputs)))
   , ("isRegistered", if installIsRegistered inputs then "1" else "")
   , ("installName", textWithoutContext (installName inputs))
   ]
@@ -228,7 +228,7 @@ installUnitBuilder = do
   coreutils <- T.pack <$> getEnv "coreutils"
   configureScriptTools <- T.pack <$> getEnv "configureScriptTools"
   setupPackageIdArguments <- fromArgumentLines . T.pack <$> getEnv "setupPackageIds"
-  setupInstalled <- fromArgumentLines . T.pack <$> getEnv "setupPackageDbs"
+  setupPackageDatabasePath <- getEnv "setupPackageDatabase"
   isRegistered <- not . null <$> getEnv "isRegistered"
   name <- T.pack <$> getEnv "installName"
   outputPath <- getEnv "out"
@@ -259,7 +259,7 @@ installUnitBuilder = do
             | null setupPackageIdArguments = []
             | otherwise =
                 ["-hide-all-packages"]
-                  <> concat [["-package-db", T.unpack installed </> "package.conf.d"] | installed <- setupInstalled]
+                  <> concat [["-package-db", setupPackageDatabasePath] | not (null setupPackageDatabasePath)]
                   <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
           setupExecutable = buildTop </> "Setup"
       callProcess (ghcBin </> "ghc") $
@@ -300,9 +300,6 @@ installUnitBuilder = do
       else copyFile registration (packageDb </> T.unpack name <> ".conf")
 
   replaceInFiles (T.encodeUtf8 (T.pack prefix)) (T.encodeUtf8 (T.pack outputPath)) outputPath
-
-  when isRegistered $
-    callProcess (ghcBin </> "ghc-pkg") ["recache", "--package-db=" <> outputPath </> "package.conf.d"]
 
 -- | Put the configure derivation's build directory and configuration in
 -- place, with the installed dependencies' package database instead of
