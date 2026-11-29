@@ -159,13 +159,13 @@ configureArgumentsFor
   -- ^ The store path of @ghc@.
   -> [ContextText]
   -- ^ The arguments from cabal's plan.
+  -> ContextText
+  -- ^ The package database of the unit's dependencies.
   -> [ContextText]
-  -- ^ The package databases of the unit's dependencies.
-  -> [ContextText]
-configureArgumentsFor name ghc planArguments packageDbs =
+configureArgumentsFor name ghc planArguments packageDatabase =
   planArguments
     <> ["--prefix=" <> textWithoutContext (placeholderPrefix name), "--package-db=clear", "--package-db=global"]
-    <> map ("--package-db=" <>) packageDbs
+    <> ["--package-db=" <> packageDatabase]
     <> ["--with-ghc=" <> ghc <> "/bin/ghc", "--with-ghc-pkg=" <> ghc <> "/bin/ghc-pkg"]
     <> ["--ghc-option=-fobject-determinism"]
 

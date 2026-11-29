@@ -11,6 +11,8 @@ module CabalSandstone.ModuleMap
   , neededInterfaces
   , dependencyDirectory
   , interfaceDirectoryOf
+  , dependencyPackageDatabase
+  , plannedInterfaceDirectory
   ) where
 
 import Data.Map (Map)
@@ -52,6 +54,18 @@ dependencyDirectory unit = "sandstone-dependencies/" <> unit
 
 interfaceDirectoryOf :: Text -> Text
 interfaceDirectoryOf unit = dependencyDirectory unit <> "/interfaces"
+
+-- | Where the configure derivation, the unit plan and the compile
+-- derivations put the package database of a unit's dependencies. Its
+-- entries' @${pkgroot}@ is @sandstone-dependencies@.
+dependencyPackageDatabase :: Text
+dependencyPackageDatabase = "sandstone-dependencies/package.conf.d"
+
+-- | The interface directory in a planned library's package database
+-- entry, which resolves to 'interfaceDirectoryOf' the library in
+-- 'dependencyPackageDatabase'.
+plannedInterfaceDirectory :: Text -> FilePath
+plannedInterfaceDirectory unit = "${pkgroot}/" <> T.unpack unit <> "/interfaces"
 
 renderModuleMap :: ModuleMap -> Text
 renderModuleMap entries = T.unlines

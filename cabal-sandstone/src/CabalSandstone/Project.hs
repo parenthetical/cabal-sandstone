@@ -86,6 +86,7 @@ import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap
+import CabalSandstone.ModuleMap (plannedInterfaceDirectory)
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PackageIndex (hackageTarballUrl)
 import CabalSandstone.PackageSource
@@ -96,12 +97,9 @@ import CabalSandstone.Tools
 import CabalSandstone.InstallUnit
 import CabalSandstone.UnitPlan
   ( ConfigureUnitInputs (..)
-  , DependencyAvailability (..)
-  , DependencyDatabase (..)
-  , DependencyUnit (..)
+  , PlannedDependency (..)
   , UnitPlanInputs (..)
   , configureUnitEnvironment
-  , plannedInterfaceDirectory
   , unitPlanEnvironment
   )
 
@@ -366,18 +364,14 @@ projectBuilder = do
                   , isBuiltWhole awaitedUnit
                   , needed <- awaited : dependencyClosure awaited
                   ]
-                dependencies =
-                  [ DependencyUnit
-                      { dependencyName = unitText dependency
-                      , dependencyInstalledUnit = installedUnit derivation
-                      , dependencyAvailability = case derivation of
-                          UnitPlanDerivation plan (Just registration)
-                            | dependency `notElem` librariesToWaitFor ->
-                                PlannedModules
-                                  (rendered registration)
-                                  (rendered (planOutput modulesOutput plan))
-                          _ -> InstalledUnit (rendered (installedUnit derivation))
-                      }
+                dependenciesWithPlannedOutputs =
+                  [ ( dependency
+                    , derivation
+                    , case derivation of
+                        UnitPlanDerivation plan (Just registration)
+                          | dependency `notElem` librariesToWaitFor -> Just (plan, registration)
+                        _ -> Nothing
+                    )
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = elabRequiresRegistration unit
@@ -403,7 +397,7 @@ projectBuilder = do
                                 (planArguments $ case inLibraryBuildTypeOf unit of
                                   Just _ -> UnderstoodByThisProgram
                                   Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit))
-                                [rendered (built (opaque installedDatabase))]
+                                (rendered (built (opaque installedDatabase)))
                           , installCompiledModules = Nothing
                           , installCompiledSources = Nothing
                           , installInLibraryBuildType = inLibraryBuildTypeOf unit
@@ -420,16 +414,12 @@ projectBuilder = do
                       )
                   pure (InstallDerivation install)
                 Just buildType -> do
-                  let dependencyDatabases =
-                        [ ( unitText dependency
-                          , case dependencyDerivation of
-                              UnitPlanDerivation _ (Just registration)
-                                | dependency `notElem` librariesToWaitFor ->
-                                    PlannedRegistration (rendered registration)
-                              _ -> InstalledDatabase (rendered (installedUnit dependencyDerivation))
-                          )
-                        | (dependency, dependencyDerivation) <- zip libraryDependencies dependencyDerivations
-                        ]
+                  Right plannedDatabase <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation builders tools (unitName <> "-planned-package-db") ValueOutput PackageDatabaseBuilder
+                      (packageDatabaseEnvironment ghcText
+                        [ maybe (rendered (installedUnit derivation) <> "/package.conf.d") (rendered . snd) planned
+                        | (_, derivation, planned) <- dependenciesWithPlannedOutputs
+                        ])
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> "-configured")
                       (ValueOutputs (configurationOutput : if isLibrary then [registrationOutput, headersOutput] else []))
@@ -439,7 +429,7 @@ projectBuilder = do
                           , configureSkeleton = rendered skeleton
                           , configureInstallName = unitName
                           , configurePlanArguments = planArguments UnderstoodByThisProgram
-                          , configureDependencyDatabases = dependencyDatabases
+                          , configurePackageDatabase = rendered (built (opaque plannedDatabase))
                           , configureBuildTools = map rendered buildTools
                           , configurePkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , configureSystemDependencies = searchPathDependencies
@@ -461,8 +451,7 @@ projectBuilder = do
                           entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs unit)
                           Right registration <- lift $ insertDerivation remoteStoreOps $
                             builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
-                              [ ("ghc", ghcText)
-                              , ("unitName", textWithoutContext unitName)
+                              [ ("unitName", textWithoutContext unitName)
                               , ("entry", entry)
                               ]
                           pure (Just (built (opaque registration)))
@@ -477,7 +466,11 @@ projectBuilder = do
                           , unitSkeleton = rendered skeleton
                           , unitConfigured = rendered configured
                           , unitConfiguration = rendered (builtOutput configurationOutput (opaque configureDerivation))
-                          , unitDependencies = dependencies
+                          , unitPlannedDependencies =
+                              [ PlannedDependency (unitText dependency) (rendered (planOutput modulesOutput plan))
+                              | (dependency, _, Just (plan, _)) <- dependenciesWithPlannedOutputs
+                              ]
+                          , unitPlannedPackageDatabase = rendered (built (opaque plannedDatabase))
                           , unitInstalledPackageDatabase = built (opaque installedDatabase)
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
@@ -669,14 +662,14 @@ getsIncludeDirectoriesWhenInstalled unit =
 
 -- | A library's package database entry before it's built, from
 -- 'libraryInstalledPackageInfo' with an empty ABI hash and its interfaces
--- in @${pkgroot}/interfaces@. It has the plan's include directories, so
+-- in 'plannedInterfaceDirectory'. It has the plan's include directories, so
 -- dependents that need only those don't wait for the install.
 plannedRegistrationEntry :: ElaboratedSharedConfig -> LibraryOutputs -> ElaboratedConfiguredPackage -> Either String ContextText
 plannedRegistrationEntry shared outputs unit = do
   library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
     libraryIn packageWithIncludeDirectories (libraryNameOf unit)
   let entry =
-        plannedInstalledPackageInfo plannedInterfaceDirectory mempty $
+        plannedInstalledPackageInfo (plannedInterfaceDirectory (unitText (elabUnitId unit))) mempty $
           libraryInstalledPackageInfo
             (const [])
             packageWithIncludeDirectories
