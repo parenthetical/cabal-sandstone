@@ -3540,7 +3540,7 @@ Structured protocol.
 :END:
 
 Steps towards [[#backend-end-design][the end design]], in the suggested order, rewritten on
-2026-11-29. The user's next pick is the first.
+2026-11-29. The first step that isn't done is the user's next pick.
 - *Requests over a pipe instead of files in =tmp/=.* Done on 2026-11-29
   (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::767062340ff88394dbb8498f43bd10900181eac1][7670623]]). cabal runs =PROGRAM build-units= and =PROGRAM
   unit-environment= and writes a =BuildUnitsRequest= or
@@ -3557,18 +3557,6 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
 - *The package database as a value*: [[#package-database-value][its own section]]. Done inside
   the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]); on the
   host with the environment operation below.
-- *Our backend without a cabal store.* The build operation returns a
-  result, and the environment and executable operations answer from it.
-  Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
-  =buildBackendStoreDirectory=, =distBuildBackendStoreDirectory=,
-  =distBuildBackendInplaceUnitsDirectory=, the store links and the
-  backend's per-unit cache files (=buildBackendCacheFileName=) go, and
-  =rebuildTargets= runs for the host backend only. What kept a per-unit
-  marker in =rebuildTargets= (=backendInstalledFiles=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::642][ProjectBuilding.hs:642]])
-  goes with it: tests get their environment from the backend instead of
-  a configure on the host, and the backend's change detection replaces
-  the file monitors that skip it. Needs the status operation for the
-  dry run. Medium to large.
 - *Change detection in the backend, without copying the sources.* Each
   build call copies every file of every local package into a temporary
   directory and adds the copies to the store ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::240][BuildUnits.hs:240-247]]), so
@@ -3587,7 +3575,51 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   (ZFS, btrfs) doesn't help: Nix needs the content hash to name the
   store path, and a snapshot doesn't give one. Needs each component's
   files from Cabal ([[#next-fork-changes][the Cabal changes]]). A no-op then costs the stat
-  calls and one daemon query.
+  calls and one daemon query. The user chose on 2026-11-29 to do this
+  before the next step, which removes the monitors that skip our
+  backend today.
+- *Our backend without a cabal store.* The build operation returns a
+  result, and the environment and executable operations answer from it.
+  Then =registerBuildBackendUnits=, =registerBuildBackendLibrary=,
+  =buildBackendStoreDirectory=, =distBuildBackendStoreDirectory=,
+  =distBuildBackendInplaceUnitsDirectory=, the store links and the
+  backend's per-unit cache files (=buildBackendCacheFileName=) go, and
+  =rebuildTargets= runs for the host backend only. What kept a per-unit
+  marker in =rebuildTargets= (=backendInstalledFiles=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::642][ProjectBuilding.hs:642]])
+  goes with it, and the backend's change detection replaces the file
+  monitors that skip it. Needs the status operation for the dry run.
+  Medium to large. Decided by the user on 2026-11-29:
+  - Change detection in the backend comes first (the step above). Today
+    our backend's units skip it through cabal's state: a store unit is
+    =Installed= because the program's store lists it, and an inplace
+    unit's file monitors are up to date. Without both, every =cabal
+    build= calls the backend, which then copies every local package.
+  - One root per result: the latest build's result is the only root, and
+    the outputs of earlier results can be collected.
+  - Tests and =repl= keep the configure on the host, in the unit's build
+    directory (=configureForBackendUnit=). The environment operation
+    gives it the package database of the unit's dependencies, built on
+    the host with =packageDatabaseBuilder=
+    ([[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]), instead of the store's =package.db= and
+    =dist-newstyle/packagedb=. *For John to check.*
+    - What it keeps: =Setup test= with =--test-show-details=, the test
+      logs and =detailed-0.9= suites, and =Setup repl=, which reads the
+      =LocalBuildInfo=.
+    - What it costs: a second configure of each unit with tests or a
+      =repl=, on the host, with GHC and =ghc-pkg= realised there, and a
+      configure that can differ from the one in the derivation (another
+      =PATH=, other programs), so a test can see another configuration
+      than the build had.
+    - Reasons to revert: the second configure is slow, or its result
+      differs from the derivation's. The alternatives: cabal runs the
+      test executable from the executable operation in the environment
+      operation's variables, without a configure, which drops
+      =detailed-0.9= and needs cabal's own runner for the logs and the
+      summary; or tests run in derivations ([[#backend-questions-for-john][the questions for John]]).
+    - What would make it better: Cabal writes the =LocalBuildInfo= that
+      the configure derivation made, so that the host reads it instead of
+      configuring again. Its paths name the derivation's build
+      directory, so it needs relocating.
 - *The toolchain as one value.* Half done: the global packages come from
   the compiler description (=buildBackendGlobalPackages=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4b509872df6f97b9d583148964b39c6fc6925ea9][4b50987]]),
   and the pkg-config modules still come from a call of their own. Then
@@ -3680,7 +3712,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   results repeatable and cached but fails tests that read the working
   tree or the network. With the host, whether they get the user's =PATH=
   after the backend's directories. [[https://github.com/haskell/cabal/issues/5411][cabal#5411]] (=run-tool-depends=)
-  would say which tools a test needs to run.
+  would say which tools a test needs to run. The user picked the host
+  with its configure for now ([[#backend-follow-ups][our backend without a cabal store]]).
 - What the status operation answers, so that the dry run and "the
   following will be built" mean the same with every backend.
 - Whose change detection the monitors are: cabal's per-unit monitors
