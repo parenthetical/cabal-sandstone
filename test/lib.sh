@@ -73,3 +73,15 @@ project_derivation_variable() {
     derivation show "$project_derivation" \
     | grep -o "\"$name\":\"[^\"]*\"" | sed "s/^\"$name\":\"//; s/\"\$//"
 }
+
+# Fails when the log LOG of a build with the build backend shows that Nix
+# built a derivation. cabal runs the backend on every build, so only Nix's
+# log shows whether anything was built.
+expect_nix_built_nothing() {
+  if grep -q "^building '/nix/store/" "$1"; then
+    cat "$1"
+    echo "FAIL: Nix built derivations" >&2
+    exit 1
+  fi
+  echo "ok: Nix built nothing"
+}

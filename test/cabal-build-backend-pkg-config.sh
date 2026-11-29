@@ -47,12 +47,7 @@ run_cabal "$scratch/list-bin.log" list-bin print-type-name
 expect_output "$("$(tail -n 1 "$scratch/list-bin.log")")" "gint"
 
 run_cabal "$scratch/second.log" build all
-if grep -q 'with the build backend' "$scratch/second.log"; then
-  cat "$scratch/second.log"
-  echo "FAIL: cabal ran the build backend again" >&2
-  exit 1
-fi
-echo "ok: a second cabal build didn't run the build backend"
+expect_nix_built_nothing "$scratch/second.log"
 
 # cabal configures the suites on the host to run them. own-pkg-config
 # and the benchmark have pkgconfig-depends of their own.

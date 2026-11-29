@@ -10,12 +10,9 @@ module CabalSandstone.BuildUnits
   , unitEnvironmentCommand
   ) where
 
-import Control.Exception (IOException, try)
-import Control.Monad (forM, forM_, mfilter, unless)
-import Control.Monad.IO.Class (liftIO)
+import Control.Monad (forM, mfilter)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
-import System.Nix.Store.Remote (addPermRoot)
 import Sandstone.StringContext (contextText, textWithoutContext)
 import Data.List qualified as List
 import Data.Map qualified as Map
@@ -24,7 +21,7 @@ import Data.Text.IO qualified as T
 import System.Directory (canonicalizePath, createDirectoryIfMissing, getSymbolicLinkTarget)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
-import System.FilePath (dropTrailingPathSeparator, normalise, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, normalise, takeDirectory, takeFileName, (</>))
 import System.IO (stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
@@ -35,7 +32,8 @@ import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildUnitsRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
-import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies)
+import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
+import Distribution.Package (UnitId)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
@@ -48,6 +46,7 @@ import CabalSandstone.Build (packageSourceFiles, projectFiles)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
+import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
 import CabalSandstone.Tools
@@ -71,6 +70,8 @@ unitEnvironmentCommand :: IO ()
 unitEnvironmentCommand = do
   UnitEnvironmentRequest
     { unitEnvironmentPlan = installPlan
+    , unitEnvironmentSharedConfig = sharedConfig
+    , unitEnvironmentResultLink = resultLink
     , unitEnvironmentUnit = requestedUnit
     , unitEnvironmentLinksDirectory = environmentDirectory
     } <- readRequest
@@ -116,7 +117,41 @@ unitEnvironmentCommand = do
       , buildBackendExtraLibDirectories = [path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
       , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
       }
-  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment))
+  databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit (environmentDirectory </> "package-db")
+  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment))
+
+-- | The package database of a unit's library dependencies in the build
+-- that the result link keeps, built and linked at the given path.
+dependencyPackageDatabase :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> FilePath -> UnitId -> FilePath -> IO BuildBackendEnvironment
+dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit databaseLink = do
+  let dependencies =
+        [ elabUnitId dependency
+        | planUnit <- InstallPlan.dependencyClosure installPlan [requestedUnit]
+        , dependency <- case planUnit of
+            InstallPlan.Configured unit -> [unit]
+            InstallPlan.Installed unit -> [unit]
+            InstallPlan.PreExisting _ -> []
+        , elabUnitId dependency /= requestedUnit
+        , elabRequiresRegistration dependency
+        ]
+  entryDirectories <- for dependencies $ \dependency -> do
+    installedFiles <- getSymbolicLinkTarget (resultLink </> T.unpack (unitText dependency))
+    storePath <- either (\_ -> fail $ "the build's " <> prettyShow dependency <> " is not in the Nix store: " <> installedFiles) pure $
+      storeObjectOf (T.pack installedFiles)
+    pure (rendered (opaque storePath) <> "/package.conf.d")
+  ghc <- plannedGhc sharedConfig
+  tools <- toolsOfWrapper
+  builders <- buildersFromEnvironment wrapperVariable allBuilderKinds
+  daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
+  databaseOrError <- runStoreRpc daemon $ do
+    Right database <- insertDerivation declaredStoreOps $
+      builderDerivation builders tools (unitText requestedUnit <> "-environment-package-db") ValueOutput PackageDatabaseBuilder
+        (packageDatabaseEnvironment (rendered ghc) entryDirectories)
+    pure database
+  database <- either (fail . show) pure databaseOrError
+  createDirectoryIfMissing True (takeDirectory databaseLink)
+  databasePath <- buildLinked databaseLink (built (opaque database))
+  pure mempty{buildBackendPackageDatabase = Just databasePath}
 
 -- | Build the compiler description of the backend's GHC, with the
 -- programs of its system dependencies, make the link point at it, and
@@ -189,7 +224,6 @@ buildUnitsCommand = do
     , buildUnitsSharedConfig = sharedConfig
     , buildUnitsResultUnits = resultUnits
     , buildUnitsResultLink = resultLink
-    , buildUnitsInstalledFilesLinks = requests
     } <- readRequest
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
   tools <- toolsOfWrapper
@@ -205,13 +239,7 @@ buildUnitsCommand = do
     traverse (either fail pure . parseDerivingPath . T.pack) . mfilter (not . null)
       =<< lookupEnv "CABAL_SANDSTONE_LIBRARY_MAP"
 
-  -- The derivations run the compiler from the backend's compiler
-  -- description, which cabal planned with.
-  compilerPath <- case lookupProgram ghcProgram (pkgConfigCompilerProgs sharedConfig) of
-    Just configured -> canonicalizePath (programPath configured)
-    Nothing -> fail "cabal's plan doesn't name ghc"
-  ghc <- either (\_ -> fail $ "the compiler is not in the Nix store: " <> compilerPath) (pure . opaque) $
-    storeObjectOf (T.pack compilerPath)
+  ghc <- plannedGhc sharedConfig
 
   let plannedUnits =
         [ unit
@@ -304,21 +332,20 @@ buildUnitsCommand = do
     ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
       <> storeArguments
       <> ["build", "-L", "--out-link", resultLink, "--print-out-paths", T.unpack installable]) ""
-  unitLinks <- case lines printedOutPaths of
-    [path] -> pure path
+  case lines printedOutPaths of
+    [_] -> pure ()
     _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
 
-  -- Each link becomes an indirect garbage collector root, which lasts
-  -- as long as the link points at the unit.
-  rootsOrError <- runStoreRpc daemon $
-    forM_ requests $ \(requestedUnit, installedFilesLink) -> do
-      installedFiles <- liftIO $ getSymbolicLinkTarget (unitLinks </> T.unpack (unitText requestedUnit))
-      currentLinkTarget <- liftIO $ try (getSymbolicLinkTarget installedFilesLink)
-      unless (either (const False) (== installedFiles) (currentLinkTarget :: Either IOException FilePath)) $ do
-        installedFilesPath <- either fail pure (parseStorePath (T.pack installedFiles))
-        _root <- addPermRoot installedFilesPath installedFilesLink
-        pure ()
-  either (fail . show) pure rootsOrError
+
+-- | The GHC of the compiler description that cabal planned with. The
+-- derivations run it.
+plannedGhc :: ElaboratedSharedConfig -> IO SingleDerivedPath
+plannedGhc sharedConfig = do
+  compilerPath <- case lookupProgram ghcProgram (pkgConfigCompilerProgs sharedConfig) of
+    Just configured -> canonicalizePath (programPath configured)
+    Nothing -> fail "cabal's plan doesn't name ghc"
+  either (\_ -> fail $ "the compiler is not in the Nix store: " <> compilerPath) (pure . opaque) $
+    storeObjectOf (T.pack compilerPath)
 
 -- | The request that cabal writes to the standard input.
 readRequest :: (Binary.Binary request, Structured request) => IO request

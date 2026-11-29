@@ -1,9 +1,8 @@
 #!/usr/bin/env bash
 # Builds an executable that depends on a source-repository-package with
-# the cabal fork and cabal-sandstone-build-backend. cabal installs the
-# repository's package, so the backend links it in the project's store
-# and cabal registers it there. Needs the machine's daemon, as
-# test/cabal-build-backend.sh does.
+# the cabal fork and cabal-sandstone-build-backend. The repository's
+# package is in the build's result next to the executable. Needs the
+# machine's daemon, as test/cabal-build-backend.sh does.
 #
 # Usage: test/cabal-build-backend-source-repository.sh
 set -euo pipefail
@@ -77,13 +76,12 @@ EOF
 
 (cd "$scratch/project" && "$cabal" build all) > "$scratch/first.log" 2>&1 || { cat "$scratch/first.log"; exit 1; }
 expect_compiled "$scratch/first.log" "Greeting Main "
-greeting_unit=$(cd "$scratch/project/dist-newstyle/build-backend/store/ghc-"* && ls -d greeting-0.1-*)
-echo "ok: the backend linked $greeting_unit in the project's store"
-if ! grep -rq "$greeting_unit" "$scratch/project/dist-newstyle/build-backend/store/"ghc-*/package.db; then
-  echo "FAIL: cabal didn't register $greeting_unit in the project's store" >&2
+greeting_unit=$(cd "$scratch/project/dist-newstyle/build-backend/result/" && ls -d greeting-0.1-*)
+if ! ls "$scratch/project/dist-newstyle/build-backend/result/$greeting_unit/package.conf.d/" | grep -q "^$greeting_unit"; then
+  echo "FAIL: the result's $greeting_unit doesn't have its package database entry" >&2
   exit 1
 fi
-echo "ok: cabal registered $greeting_unit in the project's store"
+echo "ok: the build's result has $greeting_unit with its package database entry"
 expect_output "$(cd "$scratch/project" && "$cabal" run hello -v0)" "hello, world"
 
 # The result of a build has every unit of the plan, so an edit to the

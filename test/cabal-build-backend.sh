@@ -54,15 +54,6 @@ run_cabal() {
   fi
 }
 
-expect_backend_not_run() {
-  if grep -q 'with the build backend' "$1"; then
-    cat "$1"
-    echo "FAIL: cabal ran the build backend" >&2
-    exit 1
-  fi
-  echo "ok: cabal didn't run the build backend"
-}
-
 # The backend chooses the compiler, so cabal stops on -w.
 if (cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/compiler-option.log" 2>&1; then
   echo "FAIL: cabal built with -w and a build backend" >&2
@@ -99,7 +90,7 @@ run_cabal "$scratch/project" "$scratch/run.log" run report
 expect_output "$(tail -n 1 "$scratch/run.log")" "total area: 16"
 
 run_cabal "$scratch/project" "$scratch/second.log" build all
-expect_backend_not_run "$scratch/second.log"
+expect_nix_built_nothing "$scratch/second.log"
 expect_compiled "$scratch/second.log" ""
 
 run_cabal "$scratch/project" "$scratch/test.log" test shapes
