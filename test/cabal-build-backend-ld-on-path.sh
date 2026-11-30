@@ -15,6 +15,7 @@ source "$repository/test/lib.sh"
 
 tool=$(nix-build "$repository" -A cabal-sandstone --no-out-link)
 cabal=$(nix-build "$repository" -A cabal-fork --no-out-link)/bin/cabal
+ghc=$(nix-build "$repository" -A testGhc --no-out-link)
 binutils_outside_compiler=$(nix-build --no-out-link -E "
   let pkgs = (import $repository {}).pkgs; in
   pkgs.runCommand \"binutils-outside-compiler\" {} ''
@@ -87,3 +88,16 @@ echo "ok: cabal test didn't run a compiler on PATH"
 expect_no_host_configure "$scratch/bench.log"
 grep -q 'benchmark passed' "$scratch/bench.log" || { cat "$scratch/bench.log"; exit 1; }
 echo "ok: cabal bench didn't run a compiler on PATH"
+
+printf ':quit\n' | (cd "$scratch/project" && "$cabal" repl) > "$scratch/repl.log" 2>&1 || { cat "$scratch/repl.log"; exit 1; }
+expect_no_host_configure "$scratch/repl.log"
+grep -q 'modules\? loaded' "$scratch/repl.log" || { cat "$scratch/repl.log"; exit 1; }
+echo "ok: cabal repl didn't run a compiler on PATH"
+
+# The host backend keeps its ordinary configure and REPL behavior in a
+# separate project, with the real compiler ahead of the failing one.
+cp -r "$repository/test/fixtures/simple-library" "$scratch/host-project"
+printf ':quit\n' | (cd "$scratch/host-project" && PATH="$ghc/bin:$PATH" env -u CABAL_BUILD_BACKEND "$cabal" repl -w "$ghc/bin/ghc") > "$scratch/host-repl.log" 2>&1 || { cat "$scratch/host-repl.log"; exit 1; }
+grep -q '^Configuring ' "$scratch/host-repl.log" || { cat "$scratch/host-repl.log"; exit 1; }
+grep -q 'modules\? loaded' "$scratch/host-repl.log" || { cat "$scratch/host-repl.log"; exit 1; }
+echo "ok: the host backend still configures and starts a REPL"

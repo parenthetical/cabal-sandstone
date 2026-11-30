@@ -302,6 +302,9 @@ installUnitBuilder = do
         forM_ entries $ \entry -> copyFile (registration </> entry) (packageDb </> entry)
       else copyFile registration (packageDb </> T.unpack name <> ".conf")
 
+  -- REPL reuses generated sources and the objects of internal libraries and
+  -- C sources, which the configure derivation's dist tree doesn't have.
+  callProcess "cp" ["-r", "--no-preserve=mode", "dist", outputPath </> "build"]
   replaceInFiles (T.encodeUtf8 (T.pack prefix)) (T.encodeUtf8 (T.pack outputPath)) outputPath
 
 -- | Put the configure derivation's build directory and configuration in

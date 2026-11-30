@@ -30,7 +30,7 @@ import System.Process (readProcess)
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
@@ -105,6 +105,7 @@ unitEnvironmentCommand = do
     , unitEnvironmentResultLink = resultLink
     , unitEnvironmentUnit = requestedUnit
     , unitEnvironmentLinksDirectory = environmentDirectory
+    , unitEnvironmentPurpose = purpose
     } <- readRequest
   let unitIdText = prettyShow requestedUnit
   unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
@@ -152,6 +153,9 @@ unitEnvironmentCommand = do
   toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
   let configurationEnvironment = mempty
         { buildBackendConfigurationFile = Just (resultLink </> unitIdText </> "configuration" </> "setup-config")
+        , buildBackendConfiguredBuildTree = case purpose of
+            BuildBackendRepl -> Just (resultLink </> unitIdText </> "build")
+            BuildBackendTestBenchmark -> Nothing
         }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
 

@@ -45,6 +45,9 @@ import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
 
+testTarget :: String
+testTarget = "test target"
+
 main :: IO ()
 main = do
   args <- getArgs
@@ -60,6 +63,9 @@ import Shapes.Area (area)
 import System.Directory (doesFileExist)
 import System.Environment (getArgs)
 import System.Exit (exitFailure)
+
+benchmarkTarget :: String
+benchmarkTarget = "benchmark target"
 
 main :: IO ()
 main = do
@@ -78,7 +84,7 @@ run_cabal() {
   shift 2
   (cd "$directory" && "$cabal" "$@") > "$log" 2>&1 || { cat "$log"; exit 1; }
   # ghc --make prints these when cabal compiles modules itself.
-  if grep '\] Compiling ' "$log" | grep -v 'interpreted'; then
+  if grep '^\[[0-9]* of [0-9]*\] Compiling ' "$log" | grep -v 'interpreted'; then
     echo "FAIL: cabal compiled modules itself" >&2
     exit 1
   fi
@@ -181,6 +187,19 @@ test-suite properties
   test-module:      PropertiesTest
   build-depends:    base, Cabal
   default-language: Haskell2010
+
+executable detailed-repl
+  hs-source-dirs:   app
+  main-is:          Main.hs
+  build-depends:    base
+  default-language: Haskell2010
+EOF
+mkdir "$scratch/project/detailed/app"
+cat > "$scratch/project/detailed/app/Main.hs" <<'EOF'
+module Main (main) where
+
+main :: IO ()
+main = putStrLn "detailed repl"
 EOF
 cat > "$scratch/project/detailed/test/PropertiesTest.hs" <<'EOF'
 module PropertiesTest (tests) where
@@ -206,6 +225,19 @@ if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/detailed-
 fi
 echo "ok: cabal test ran the detailed-0.9 suite"
 
+printf 'main\n:quit\n' | run_cabal "$scratch/project" "$scratch/detailed-repl.log" repl detailed-tests:exe:detailed-repl
+expect_no_host_configure "$scratch/detailed-repl.log"
+expect_in_log() {
+  local log=$1 expected=$2 description=$3
+  if ! grep -q "$expected" "$log"; then
+    cat "$log"
+    echo "FAIL: $description" >&2
+    exit 1
+  fi
+  echo "ok: $description"
+}
+expect_in_log "$scratch/detailed-repl.log" 'ghci> detailed repl' "cabal repl used an older custom Setup's raw configuration and dist tree"
+
 run_cabal "$scratch/project" "$scratch/bench.log" bench area-bench --benchmark-option=bench-option
 expect_compiled "$scratch/bench.log" "Main "
 expect_no_host_configure "$scratch/bench.log"
@@ -226,13 +258,22 @@ if ! grep -q 'Benchmark area-bench: ERROR' "$scratch/failed-bench.log"; then
 fi
 echo "ok: a failing benchmark returned failure"
 
-(cd "$scratch/project" && echo ':quit' | "$cabal" repl report) > "$scratch/repl.log" 2>&1 || { cat "$scratch/repl.log"; exit 1; }
-if ! grep -q "modules\? loaded" "$scratch/repl.log"; then
-  cat "$scratch/repl.log"
-  echo "FAIL: cabal repl didn't load the library" >&2
-  exit 1
-fi
-echo "ok: cabal repl loaded report's library against the backend's shapes"
+printf 'putStrLn testTarget\n:quit\n' | run_cabal "$scratch/project" "$scratch/test-repl.log" repl test:area
+expect_no_host_configure "$scratch/test-repl.log"
+expect_in_log "$scratch/test-repl.log" 'ghci> test target' "cabal repl selected the test suite"
+printf 'putStrLn benchmarkTarget\n:quit\n' | run_cabal "$scratch/project" "$scratch/bench-repl.log" repl bench:area-bench
+expect_no_host_configure "$scratch/bench-repl.log"
+expect_in_log "$scratch/bench-repl.log" 'ghci> benchmark target' "cabal repl selected the benchmark"
+
+printf ':quit\n' | run_cabal "$scratch/project" "$scratch/library-repl.log" repl lib:report
+expect_no_host_configure "$scratch/library-repl.log"
+expect_in_log "$scratch/library-repl.log" "modules\? loaded" "cabal repl loaded report's library"
+printf ':quit\n' | run_cabal "$scratch/project" "$scratch/repl.log" repl exe:report
+expect_no_host_configure "$scratch/repl.log"
+expect_in_log "$scratch/repl.log" "modules\? loaded" "cabal repl loaded report's executable and internal library"
+printf ':quit\n' | run_cabal "$scratch/project" "$scratch/second-repl.log" repl exe:report
+expect_no_host_configure "$scratch/second-repl.log"
+expect_nix_built_nothing "$scratch/second-repl.log"
 
 # Programs that cabal runs get the backend's programs first, then cabal's
 # own PATH: a repl wrapper starts with #!/usr/bin/env bash, and an editor's
@@ -244,7 +285,8 @@ echo "$PATH" > "${0%/*}/repl-path"
 command -v ghc > "${0%/*}/repl-ghc"
 EOF
 chmod +x "$scratch/repl-wrapper"
-run_cabal "$scratch/project" "$scratch/repl-wrapper.log" repl report --with-repl "$scratch/repl-wrapper"
+run_cabal "$scratch/project" "$scratch/repl-wrapper.log" repl exe:report --with-repl "$scratch/repl-wrapper"
+expect_no_host_configure "$scratch/repl-wrapper.log"
 case ":$(cat "$scratch/repl-path"):" in
   *":$PATH:"*) echo "ok: the repl program got cabal's PATH after the backend's" ;;
   *) echo "FAIL: the repl program got PATH '$(cat "$scratch/repl-path")'" >&2; exit 1 ;;
@@ -300,3 +342,61 @@ if ! ldd "$dynamic_report" | grep -q 'libHS'; then
   exit 1
 fi
 echo "ok: the dynamic executable is linked against Haskell shared libraries"
+
+# REPL uses the generated source and C object from the backend's built tree.
+mkdir -p "$scratch/repl-artifacts/src" "$scratch/repl-artifacts/cbits"
+cat > "$scratch/repl-artifacts/repl-artifacts.cabal" <<'EOF'
+cabal-version: 3.0
+name:          repl-artifacts
+version:       0.1
+build-type:    Simple
+extra-source-files: cbits/answer.h
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  Generated
+  build-depends:    base
+  c-sources:        cbits/answer.c
+  include-dirs:     cbits
+  default-language: Haskell2010
+EOF
+cat > "$scratch/repl-artifacts/src/Generated.hsc" <<'EOF'
+{-# LANGUAGE ForeignFunctionInterface #-}
+module Generated (generatedAnswer) where
+
+#include "answer.h"
+
+foreign import ccall unsafe "repl_answer" c_answer :: IO Int
+
+generatedAnswer :: IO Int
+generatedAnswer = c_answer
+EOF
+cat > "$scratch/repl-artifacts/cbits/answer.h" <<'EOF'
+#define REPL_ANSWER 42
+EOF
+cat > "$scratch/repl-artifacts/cbits/answer.c" <<'EOF'
+#include "answer.h"
+
+int repl_answer(void) {
+  return REPL_ANSWER;
+}
+EOF
+run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-build.log" build all
+expect_compiled "$scratch/repl-artifacts-build.log" "Generated cbits-answer.c "
+backend_result="$scratch/repl-artifacts/dist-newstyle/build-backend/result"
+backend_object=$(find -L "$backend_result" -path '*/build/build/cbits/answer.o' -print -quit)
+backend_source=$(find -L "$backend_result" -path '*/build/build/Generated.hs' -print -quit)
+if [ -z "$backend_object" ] || [ -z "$backend_source" ]; then
+  echo "FAIL: the backend result lacks the REPL's C object or generated source" >&2
+  exit 1
+fi
+printf 'import Generated\ngeneratedAnswer >>= print\n:quit\n' | run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts.log" repl
+expect_no_host_configure "$scratch/repl-artifacts.log"
+expect_in_log "$scratch/repl-artifacts.log" 'ghci> 42' "cabal repl used the generated source and C object"
+
+# A build tool of another package stays available to GHCi's preprocessor.
+cp -r "$repository/test/fixtures/build-tool" "$scratch/repl-build-tool"
+run_cabal "$scratch/repl-build-tool" "$scratch/repl-build-tool-build.log" build all
+printf 'main\n:quit\n' | run_cabal "$scratch/repl-build-tool" "$scratch/repl-build-tool.log" repl greeting
+expect_no_host_configure "$scratch/repl-build-tool.log"
+expect_in_log "$scratch/repl-build-tool.log" 'ghci> hello, stamped' "cabal repl ran the build-tool-depends preprocessor"

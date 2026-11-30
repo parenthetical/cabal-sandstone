@@ -3909,12 +3909,11 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::134][Operations.hs:134]]); the toolchain stays outside
   it ([[#backend-questions-for-john][the questions for John]]).
   - Our build operation runs =build-units= on every =cabal build=, with
-    every configured unit of the plan except those with a =repl= or
-    =haddock= target. =nix build --out-link= makes
-    =dist-newstyle/build-backend/result= the build's only root, which has
-    a link to each unit's installed files. A plan for our backend is made
-    without a store, so no unit is =Installed=, and =rebuildTargets=
-    runs for the host backend only.
+    every configured unit of the plan except those with a =haddock= target.
+    =nix build --out-link= makes =dist-newstyle/build-backend/result= the
+    build's only root, which has a link to each unit's installed files. A plan
+    for our backend is made without a store, so no unit is =Installed=, and
+    =rebuildTargets= runs for the host backend only.
   - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::482][ProjectBuilding.hs:482]]) runs the tests,
     benchmarks, repls and haddocks on the host, one unit after the other.
     Tests and benchmarks use the backend's =configuration/setup-config= and
@@ -3927,15 +3926,30 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     options, wrappers, =detailed-0.9= logs, coverage, summaries and exit
     statuses. A Setup with an older Cabal keeps its raw configuration and
     copies the returned executables to its own =dist/build=; it doesn't
-    reconfigure either. Repl and haddock keep the host configure in
-    =runBuildBackendUnitTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::826][UnpackedPackage.hs:826]]). Nothing is built or registered on the host.
+    reconfigure either.
+  - Repl uses the returned configuration and built =dist= tree too. The tree
+    contains generated sources and the objects that C sources and internal
+    libraries need; linking only the configure derivation's tree would make
+    Cabal compile those on the host. A current configuration moves to the
+    unit's writable dist-newstyle directory. An older external Setup reads its
+    raw configuration from that directory and its artifacts from the package's
+    =dist=, the directory recorded in that configuration. Cabal keeps target
+    selection, preprocessing, =--with-repl=, REPL options and GHCi invocation;
+    the backend does not get a repl operation. Haddock keeps the host
+    configure in =runBuildBackendUnitTargets=
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::832][UnpackedPackage.hs:832]]).
     =unit-environment= builds the dependency database from the dependencies'
     outputs in the result (=dependencyPackageDatabase=,
     [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::180][BuildUnits.hs:180]]) and links it in the unit's environment directory.
-    [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks selection, options, wrappers,
-    working directories, success and failure, =detailed-0.9= with an older
-    Setup, benchmarks and repl. [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]]
-    checks that tests and benchmarks don't run a compiler on the host's PATH.
+    [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks test and benchmark selection,
+    options, wrappers, working directories, success and failure, and repl for
+    a library, an executable's internal library, test and benchmark targets,
+    an older custom Setup, a generated =.hsc= source, C objects and
+    =build-tool-depends=. A second repl builds nothing, and its wrapper gets
+    the backend's programs before the user's =PATH=.
+    [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] checks that tests,
+    benchmarks and repl don't run a compiler on the host's =PATH=, and that
+    the host backend's repl still configures and starts.
   - The executable operation answers with the store path of a unit's
     executable in the result. =cabal run= uses it, and =list-bin= builds
     its target first.
@@ -3961,7 +3975,13 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       coverage output isn't verified.
     - =haddock= with our backend configures the unit and runs =Setup
       haddock= without a build on the host. Before, the host built the
-      unit itself. Not tested.
+      unit itself. Not tested. Its follow-up removes the haddock exclusion,
+      generates documentation in the backend, returns documentation
+      directories and roots, populates =buildResultDocs=, and preserves
+      haddock flags and open-in-browser behavior, with integration coverage
+      for the returned HTML and the absence of a host configure.
+    - Multi-repl isn't supported by the program backend's per-unit runner and
+      isn't tested.
     - Every unit's environment directory has links of its own
       (=pkg-config=, the library outputs, the package database), which are
       roots next to the result link.

@@ -1,8 +1,7 @@
 #!/usr/bin/env bash
-# Checks that cabal configures units on the host for their tests and
-# repl with the include and lib directories of their extra-libraries,
-# which the build backend's library-name map provides. Needs the
-# machine's daemon.
+# Checks that cabal runs tests and repls with the include and lib directories
+# of their extra-libraries, which the build backend's library-name map
+# provides. Needs the machine's daemon.
 #
 # Usage: test/cabal-build-backend-library-map.sh
 set -euo pipefail
@@ -42,14 +41,12 @@ run_cabal "$scratch/build.log" build all
 run_cabal "$scratch/list-bin.log" list-bin print-sodium-version
 expect_output "$("$(tail -n 1 "$scratch/list-bin.log")")" "linked with libsodium 1"
 
-# cabal configures the suite on the host to run it, and the suite has
-# extra-libraries of its own.
+# The suite has extra-libraries of its own.
 run_cabal "$scratch/test.log" test own-library
 expect_in_log "$scratch/test.log" "Test suite own-library: PASS" "cabal test passed own-library"
 
-# cabal configures a repl target on the host. The library has
-# extra-libraries of its own; the executable gets libsodium through the
-# library.
+# The library has extra-libraries of its own; the executable gets libsodium
+# through the library.
 cat > "$scratch/repl-input" <<'REPL'
 import SodiumVersion
 fmap (takeWhile (/= '.')) sodiumVersion >>= putStrLn
@@ -58,5 +55,6 @@ REPL
 for target in sodium-version print-sodium-version; do
   (cd "$scratch/project" && "$cabal" repl "$target" < "$scratch/repl-input") > "$scratch/repl-$target.log" 2>&1 \
     || { cat "$scratch/repl-$target.log"; exit 1; }
+  expect_no_host_configure "$scratch/repl-$target.log"
   expect_in_log "$scratch/repl-$target.log" "ghci> 1" "cabal repl $target called into libsodium"
 done
