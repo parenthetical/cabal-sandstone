@@ -2536,7 +2536,7 @@ preferred over a workaround (the user, 2026-11-28).
   error ([[file:hnix-store/upstream-nix/src/libstore-tests/derived-path.cc::97][derived-path.cc:97]]). Seen in Nix at f8ea121 (2026-05-28), the
   commit of hnix-store's submodule. The tool doesn't hit it: its build
   requests have one level, and hnix-store writes =!= at every level, which
-  Nix reads. Not fixed: there is no Nix fork here.
+  Nix reads. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
 - *hnix: fixed-output derivations get other paths than Nix gives them.*
   hnix's =makeFixedOutputPath= ([[https://github.com/haskell-nix/hnix/blob/b2ac3b41a3600cb0a2d8e9d6e9b04268ea0b7bdb/src/Nix/Effects/Derivation.hs][Derivation.hs]] at b2ac3b4, 2026-03-16)
   hashes =fixed:out:ALGO:HASH:/nix/store:NAME= once, with the hash in Nix's
@@ -2568,8 +2568,7 @@ preferred over a workaround (the user, 2026-11-28).
   were those from before the collection, and
   [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] failed until the resolver was built
   one level deep. Nix could catch =InvalidPath= there too, or check the
-  output path that it takes from the trace. Not fixed: there is no Nix
-  fork here.
+  output path that it takes from the trace. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
 
 - *Nix: a builder that closes its output before it exits can fail with
   signal 9.* Once a builder's log reaches EOF, =unprepareBuild= kills
@@ -2663,7 +2662,7 @@ preferred over a workaround (the user, 2026-11-28).
   CPU, 7 s in all ([[#measurements-project-derivation][the project derivation's time]]). The ideal: the scan
   looks up the hash-like parts of the content in a set that the build
   keeps, so its cost goes with the content, and an existing path costs a
-  lookup. Not fixed: there is no Nix fork here. sandstone avoids the scan
+  lookup. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]]. sandstone avoids the scan
   for derivations by declaring their inputs as references (e9eac35);
   files that it adds, such as skeletons, still go in with a scanning add.
 - *hnix-store: a request goes out in many small writes.* The project
@@ -2720,8 +2719,7 @@ preferred over a workaround (the user, 2026-11-28).
   ideal: resolutions are memoized for the whole build, so a no-op build
   costs time in the number of derivations, or an unresolved derivation's
   entry records the input realisations it depends on, so a no-op build
-  checks those instead of resolving. Not fixed: there is no Nix fork
-  here.
+  checks those instead of resolving. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
