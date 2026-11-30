@@ -22,8 +22,7 @@ import Distribution.Client.ProjectConfig.Types (defaultProjectFileParser)
 import Distribution.Client.ProjectPlanning (ElaboratedInstallPlan, ElaboratedSharedConfig, elaborateProjectPlan, solveProjectPlan)
 import Distribution.Client.RebuildMonad (runRebuild)
 import Distribution.Client.Types.SourcePackageDb (SourcePackageDb (..))
-import Distribution.Simple.Compiler (compilerFlavor, compilerInfo)
-import Distribution.Simple.InstallDirs (defaultInstallDirs)
+import Distribution.Simple.Compiler (compilerInfo)
 import Distribution.Simple.Utils (debugNoWrap)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
@@ -125,15 +124,12 @@ projectPlanBuilder = do
       pure
       $ solveProjectPlan
         verbosity
-        (toolchainCompiler toolchain)
-        (toolchainPlatform toolchain)
-        (toolchainGlobalPackages toolchain)
+        toolchain
+        mempty
         (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
-        (toolchainPkgConfigDb toolchain)
         projectConfig
         localPackages
 
-  installDirTemplates <- defaultInstallDirs (compilerFlavor (toolchainCompiler toolchain)) True False
   (elaboratedPlan, elaboratedShared) <-
     runLogProgress verbosity $
       elaborateProjectPlan
@@ -142,11 +138,7 @@ projectPlanBuilder = do
         -- The plan is not for cabal's store: the derivations that build
         -- its units choose their own install directories.
         Nothing
-        installDirTemplates
-        (toolchainCompiler toolchain)
-        (toolchainPlatform toolchain)
-        (toolchainProgramDb toolchain)
-        (toolchainPkgConfigDb toolchain)
+        toolchain
         (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan

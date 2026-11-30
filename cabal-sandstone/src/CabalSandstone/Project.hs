@@ -611,6 +611,8 @@ configureArguments compatibility plan shared outputs unit =
       setupHsConfigureFlags
         (pure . makeSymbolicPath)
         plan
+        []
+        Nothing
         (ReadyPackage unit)
         shared
         (setupHsCommonFlags builderVerbosity Nothing (makeSymbolicPath "dist") [] False)
