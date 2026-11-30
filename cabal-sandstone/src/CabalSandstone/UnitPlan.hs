@@ -115,6 +115,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- it.
   , unitBuildType :: BuildType
   -- ^ The build type whose hooks the install derivation runs.
+  , unitHaddockArguments :: [ContextText]
+  -- ^ The flags and component targets of @Setup haddock@. Empty when the
+  -- unit has no haddock targets.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -141,6 +144,7 @@ unitPlanEnvironment inputs =
   , ("isLibrary", if unitIsLibrary inputs then "1" else "")
   , ("buildType", textWithoutContext (T.pack (prettyShow (unitBuildType inputs))))
   ]
+    <> contextLinesEnvironment "haddockArguments" (unitHaddockArguments inputs)
 
 parsePlannedDependency :: Text -> Either String PlannedDependency
 parsePlannedDependency line = case T.splitOn "\t" line of
@@ -337,6 +341,7 @@ unitPlanBuilder = do
   skeleton <- either fail pure (storeObjectOf skeletonDirectory)
   let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (contextText (renderStorePath skeleton))) skeletonDirectory)
   skeletonDirectoryText <- either fail pure (pathInStoreText skeletonDirectory)
+  sourceDirectoryText <- either fail pure (pathInStoreText sourceDirectory)
   configuredDirectory <- getEnv "configured"
   configuration <- storePathFromEnvironment "configuration"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
@@ -353,6 +358,7 @@ unitPlanBuilder = do
   installedPackageDatabase <- either fail pure . parseDerivingPath . T.pack =<< getEnv "installedPackageDatabase"
   isLibrary <- not . null <$> getEnv "isLibrary"
   buildType <- parseBuildType =<< getEnv "buildType"
+  haddockArguments <- contextLinesFromEnvironment "haddockArguments"
   buildTools <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "buildTools"
   pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
@@ -604,9 +610,10 @@ unitPlanBuilder = do
       builderDerivation builders tools installName ValueOutput InstallUnitBuilder
         ( installEnvironment InstallInputs
             { installGhc = ghcText
-            -- Linking only checks that the module files exist, so an
-            -- edit that leaves the objects alone doesn't link again.
-            , installSource = skeletonDirectoryText
+            -- Linking only checks that the module files exist, so an edit
+            -- that leaves the objects alone doesn't link again. Haddock
+            -- reads the modules' contents.
+            , installSource = if null haddockArguments then skeletonDirectoryText else sourceDirectoryText
             , installConfiguration = TakeConfigured ConfiguredUnit
                 { configuredBuildDirectory = renderStorePath configured <> "/dist"
                 , configuredConfiguration = renderStorePath configuration
@@ -621,6 +628,7 @@ unitPlanBuilder = do
             , installSystemDependencies = map renderStorePath searchPathDependencies
             , installIsRegistered = isLibrary
             , installName = installName
+            , installHaddockArguments = haddockArguments
             }
         )
     registerOutput installDrv out

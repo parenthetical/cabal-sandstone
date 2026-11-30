@@ -109,6 +109,9 @@ data InstallInputs = InstallInputs
   -- ^ Whether the unit is a library, which gets an entry in a package
   -- database.
   , installName :: Text
+  , installHaddockArguments :: [ContextText]
+  -- ^ The flags and component targets of @Setup haddock@. Empty when the
+  -- unit has no haddock targets.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -132,6 +135,7 @@ installEnvironment inputs =
   , ("setupPackageDatabase", maybe "" id (setupPackageDatabase (installSetupDependencies inputs)))
   , ("isRegistered", if installIsRegistered inputs then "1" else "")
   , ("installName", textWithoutContext (installName inputs))
+  , ("haddockArguments", argumentLines (installHaddockArguments inputs))
   ]
   where
     configuredUnit = case installConfiguration inputs of
@@ -231,6 +235,7 @@ installUnitBuilder = do
   setupPackageDatabasePath <- getEnv "setupPackageDatabase"
   isRegistered <- not . null <$> getEnv "isRegistered"
   name <- T.pack <$> getEnv "installName"
+  haddockArguments <- fromArgumentLines . T.pack <$> getEnv "haddockArguments"
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
 
@@ -278,6 +283,8 @@ installUnitBuilder = do
   runSetup $
     ["build"]
       <> (if isBuiltPerModule then ["--haskell-modules-are-built", "--extra-sources-are-built"] else [])
+  unless (null haddockArguments) $
+    runSetup ("haddock" : haddockArguments)
   runSetup ["copy", "--destdir=" <> T.pack destination]
 
   createDirectoryIfMissing True outputPath

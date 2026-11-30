@@ -439,12 +439,11 @@ smaller; the rest are mostly about correctness.
   their programs.
 - *A structured backend protocol*: [[#backend-follow-ups][the follow-ups]] (requests over a pipe,
   a versioned protocol).
-Later: cabal doesn't give haddock targets to the backend; a record of
-Cabal's haddock call would build them per unit. How cabal gets the docs
-back from the backend needs a design; left for later on 2026-11-28. Further out, Cabal
-describes its own steps as rules ([[#hooks-rules-as-graph][Cabal's hooks rules as the graph
-format]]), John's direction, which most of the changes above lead
-towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
+Haddock targets now go to the backend, whose install derivations return
+their documentation; [[#backend-follow-ups][the follow-ups]] have the design and test
+results. Further out, Cabal describes its own steps as rules
+([[#hooks-rules-as-graph][Cabal's hooks rules as the graph format]]), John's direction,
+which most of the changes above lead towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
 derivations.
 
 John's open Cabal issues and unmerged pull requests, read on 2026-11-29
@@ -3909,15 +3908,16 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::134][Operations.hs:134]]); the toolchain stays outside
   it ([[#backend-questions-for-john][the questions for John]]).
   - Our build operation runs =build-units= on every =cabal build=, with
-    every configured unit of the plan except those with a =haddock= target.
-    =nix build --out-link= makes =dist-newstyle/build-backend/result= the
-    build's only root, which has a link to each unit's installed files. A plan
-    for our backend is made without a store, so no unit is =Installed=, and
-    =rebuildTargets= runs for the host backend only.
+    every configured unit of the plan. =nix build --out-link= makes
+    =dist-newstyle/build-backend/result= the build's only root, which has a
+    link to each unit's installed files. A plan for our backend is made
+    without a store, so no unit is =Installed=, and =rebuildTargets= runs for
+    the host backend only.
   - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::482][ProjectBuilding.hs:482]]) runs the tests,
-    benchmarks, repls and haddocks on the host, one unit after the other.
-    Tests and benchmarks use the backend's =configuration/setup-config= and
-    executable paths, without a second configure. The install derivation
+    benchmarks and repls and presents the returned haddocks on the host, one
+    unit after the other. Tests and benchmarks use the backend's
+    =configuration/setup-config= and executable paths, without a second
+    configure. The install derivation
     returns that configuration in each unit's result, and the environment
     operation names it. =runBuildBackendUnitTargets= relocates its working
     and dist directories, replaces its package databases with the environment
@@ -3935,10 +3935,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     raw configuration from that directory and its artifacts from the package's
     =dist=, the directory recorded in that configuration. Cabal keeps target
     selection, preprocessing, =--with-repl=, REPL options and GHCi invocation;
-    the backend does not get a repl operation. Haddock keeps the host
-    configure in =runBuildBackendUnitTargets=
-    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::832][UnpackedPackage.hs:832]]).
-    =unit-environment= builds the dependency database from the dependencies'
+    the backend does not get a repl operation. =unit-environment= builds the
+    dependency database from the dependencies'
     outputs in the result (=dependencyPackageDatabase=,
     [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::180][BuildUnits.hs:180]]) and links it in the unit's environment directory.
     [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks test and benchmark selection,
@@ -3950,6 +3948,24 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] checks that tests,
     benchmarks and repl don't run a compiler on the host's =PATH=, and that
     the host backend's repl still configures and starts.
+  - Haddock runs in the unit's install derivation after =Setup build=. Done
+    on 2026-11-30 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d123e5290558521b0716d2ad0adf21692fcf6401][d123e52]]).
+    =haddockArguments= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::397][Project.hs:397]])
+    renders =setupHsHaddockFlags= and the exact =elabHaddockTargets=, with
+    Cabal-version filtering for a custom =Setup.hs=. Stylesheets and resource
+    directories are store inputs. Per-module units use their full sources for
+    haddock instead of the skeleton whose modules are empty. The returned
+    =build/doc/html= tree keeps Cabal's main and named library, executable,
+    test and benchmark paths. =unit-environment= returns that root
+    independently of the REPL and test purpose, so combined targets use the
+    same artifacts. Cabal returns =DocsOk= without a host configure or
+    haddock, copies a requested output directory, opens the component's
+    returned index, and merges a package's units before creating its
+    for-hackage tarball. [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks those paths and behaviors,
+    including a custom =Setup.hs=, a no-op second haddock and haddock flags.
+    [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]] checks backend haddock with failing host
+    compilers and ordinary host-backend haddock. The targeted build and all
+    the backend integration checks passed.
   - The executable operation answers with the store path of a unit's
     executable in the result. =cabal run= uses it, and =list-bin= builds
     its target first.
@@ -3995,13 +4011,6 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       package database entries ([[file:cabal/Cabal/src/Distribution/Simple/Test.hs::151][Test.hs:151]]). Test with a local library covered by a test
       suite, and check the =.tix= file and a report containing the library's
       modules.
-    - =haddock= with our backend configures the unit and runs =Setup
-      haddock= without a build on the host. Before, the host built the
-      unit itself. Not tested. Its follow-up removes the haddock exclusion,
-      generates documentation in the backend, returns documentation
-      directories and roots, populates =buildResultDocs=, and preserves
-      haddock flags and open-in-browser behavior, with integration coverage
-      for the returned HTML and the absence of a host configure.
     - Multi-repl loads several components into one GHCi session as home units.
       Planning adds the local dependency closure that GHC requires and marks
       those units =InMemory= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3462][ProjectPlanning.hs:3462]]). =targetedRepl= makes each

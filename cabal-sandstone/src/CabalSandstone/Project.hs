@@ -34,7 +34,7 @@ import Data.Vector qualified as V
 import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
-import Distribution.Client.Setup (filterConfigureFlags)
+import Distribution.Client.Setup (filterConfigureFlags, filterHaddockArgs, filterHaddockFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
@@ -65,7 +65,7 @@ import Distribution.Simple.Register (libraryInstalledPackageInfo, plannedInstall
 import Distribution.Types.AbiHash (mkAbiHash)
 import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (..))
 import Distribution.Types.MungedPackageId (computeCompatPackageId)
-import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), configureCommand)
+import Distribution.Simple.Setup (CommonSetupFlags (..), ConfigFlags (..), HaddockFlags (..), configureCommand, haddockCommand)
 import Distribution.Utils.NubList (fromNubList, toNubList)
 import Distribution.Backpack (OpenModule (..), abstractUnitId)
 import Distribution.Backpack.ModuleShape (ModuleShape (modShapeProvides))
@@ -394,6 +394,29 @@ projectBuilder = do
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 planArguments compatibility =
                   configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit
+                haddockArguments :: ConfigureArgumentCompatibility -> [ContextText]
+                haddockArguments compatibility
+                  | null (elabHaddockTargets unit) = []
+                  | otherwise =
+                      map (textWithoutContext . T.pack) (render flagsWithoutPaths)
+                        <> concat
+                          [ [ContextText (T.pack argument) (textContext path) | argument <- render flagsWithPath]
+                          | (path, flagsWithPath) <- [(pathWithStoreContext (T.pack path), flagsWithPath) | (path, flagsWithPath) <- haddockPaths]
+                          ]
+                        <> map (textWithoutContext . T.pack) compatibleTargets
+                  where
+                    render = commandShowOptions haddockCommand . compatibleFlags
+                    compatibleFlags flags = case compatibility of
+                      UnderstoodByThisProgram -> flags
+                      UnderstoodByCabalVersion version -> filterHaddockFlags flags version
+                    compatibleTargets = case compatibility of
+                      UnderstoodByThisProgram -> setupHsHaddockArgs unit
+                      UnderstoodByCabalVersion version -> filterHaddockArgs (setupHsHaddockArgs unit) version
+                    (flagsWithoutPaths, haddockPaths) = separateHaddockPaths $
+                      ( setupHsHaddockFlags unit sharedConfig
+                          (setupHsCommonFlags builderVerbosity Nothing (makeSymbolicPath "dist") [] False)
+                      )
+                        { haddockOutputDir = NoFlag }
             -- The install derivation links against the installed
             -- dependencies, which the unit plan doesn't wait for.
             Right installedDatabase <- lift $ insertDerivation remoteStoreOps $
@@ -425,6 +448,9 @@ projectBuilder = do
                           , installSystemDependencies = searchPathDependencies
                           , installIsRegistered = isLibrary
                           , installName = unitName
+                          , installHaddockArguments = haddockArguments $ case inLibraryBuildTypeOf unit of
+                              Just _ -> UnderstoodByThisProgram
+                              Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit)
                           }
                       )
                   pure (InstallDerivation install)
@@ -494,6 +520,7 @@ projectBuilder = do
                           , unitLibraryOutputs = map rendered libraryOutputInputs
                           , unitIsLibrary = isLibrary
                           , unitBuildType = buildType
+                          , unitHaddockArguments = haddockArguments UnderstoodByThisProgram
                           }
                       )
                   pure (UnitPlanDerivation plan plannedRegistration)
@@ -629,6 +656,24 @@ separatePaths flags =
       , [(getSymbolicPath path, mempty {configExtraLibDirsStatic = [path]}) | path <- configExtraLibDirsStatic flags]
       , [(getSymbolicPath path, mempty {configExtraFrameworkDirs = [path]}) | path <- configExtraFrameworkDirs flags]
       , [(getSymbolicPath path, mempty {configExtraIncludeDirs = [path]}) | path <- configExtraIncludeDirs flags]
+      ]
+  )
+
+-- | The haddock flags without their paths, and each path with flags that
+-- set only that path, so that the argument that names it can get its context.
+separateHaddockPaths :: HaddockFlags -> (HaddockFlags, [(FilePath, HaddockFlags)])
+separateHaddockPaths flags =
+  ( flags
+      { haddockProgramPaths = []
+      , haddockCss = NoFlag
+      , haddockHscolourCss = NoFlag
+      , haddockResourcesDir = NoFlag
+      }
+  , concat
+      [ [(path, mempty {haddockProgramPaths = [(program, path)]}) | (program, path) <- haddockProgramPaths flags]
+      , [(path, mempty {haddockCss = Flag path}) | Flag path <- [haddockCss flags]]
+      , [(path, mempty {haddockHscolourCss = Flag path}) | Flag path <- [haddockHscolourCss flags]]
+      , [(path, mempty {haddockResourcesDir = Flag path}) | Flag path <- [haddockResourcesDir flags]]
       ]
   )
 

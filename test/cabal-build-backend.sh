@@ -39,6 +39,9 @@ benchmark area-bench
 EOF
 mkdir "$scratch/project/shapes/test"
 cat > "$scratch/project/shapes/test/AreaTest.hs" <<'EOF'
+-- | Area test documentation marker.
+module Main (main) where
+
 import Shapes (Shape (..))
 import Shapes.Area (area)
 import System.Directory (doesFileExist)
@@ -58,6 +61,9 @@ main = do
 EOF
 mkdir "$scratch/project/shapes/bench"
 cat > "$scratch/project/shapes/bench/AreaBench.hs" <<'EOF'
+-- | Area benchmark documentation marker.
+module Main (main) where
+
 import Shapes (Shape (..))
 import Shapes.Area (area)
 import System.Directory (doesFileExist)
@@ -90,6 +96,16 @@ run_cabal() {
   fi
 }
 
+expect_backend_documentation() {
+  local project=$1 relative_path=$2 marker=$3 documentation
+  documentation=$(find -L "$project/dist-newstyle/build-backend/result" -type f -path "*/build/doc/html/$relative_path" -print -quit)
+  if [ -z "$documentation" ] || ! grep -R -q -F "$marker" "$(dirname "$documentation")"; then
+    echo "FAIL: the backend did not return $relative_path with '$marker' in its component directory" >&2
+    exit 1
+  fi
+  echo "ok: the backend returned $relative_path"
+}
+
 # The backend chooses the compiler, so cabal stops on -w.
 if (cd "$scratch/project" && "$cabal" build all -w "$ghc/bin/ghc") > "$scratch/compiler-option.log" 2>&1; then
   echo "FAIL: cabal built with -w and a build backend" >&2
@@ -103,7 +119,7 @@ fi
 echo "ok: cabal stopped on -w"
 
 run_cabal "$scratch/project" "$scratch/first.log" build all
-expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
+expect_compiled "$scratch/first.log" "Main Report Report.Internal Shapes Shapes.Area "
 garbage_collector_roots=$(nix-store --gc --print-roots)
 unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
 [ -n "$unit_links" ] || { echo "FAIL: dist-newstyle has no links into the store" >&2; exit 1; }
@@ -128,6 +144,60 @@ expect_output "$(tail -n 1 "$scratch/run.log")" "total area: 16"
 run_cabal "$scratch/project" "$scratch/second.log" build all
 expect_nix_built_nothing "$scratch/second.log"
 expect_compiled "$scratch/second.log" ""
+
+cat > "$scratch/project/haddock.css" <<'EOF'
+.backend-haddock-css-marker { color: red; }
+EOF
+haddock_targets=(lib:report exe:report test:area bench:area-bench)
+run_cabal "$scratch/project" "$scratch/haddock.log" haddock "${haddock_targets[@]}" --haddock-html --haddock-hoogle --haddock-css="$scratch/project/haddock.css"
+expect_no_host_configure "$scratch/haddock.log"
+expect_backend_documentation "$scratch/project" report/index.html "Report library documentation marker."
+expect_backend_documentation "$scratch/project" report/report/index.html "Report executable documentation marker."
+expect_backend_documentation "$scratch/project" shapes/area/index.html "Area test documentation marker."
+expect_backend_documentation "$scratch/project" shapes/area-bench/index.html "Area benchmark documentation marker."
+hoogle=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/build/doc/html/report/report.txt' -print -quit)
+[ -n "$hoogle" ] || { echo "FAIL: --haddock-hoogle did not produce report.txt" >&2; exit 1; }
+css=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -name '*.css' -exec grep -l -F '.backend-haddock-css-marker' {} +)
+[ -n "$css" ] || { echo "FAIL: --haddock-css did not use the requested stylesheet" >&2; exit 1; }
+echo "ok: haddock flags changed the backend's documentation"
+run_cabal "$scratch/project" "$scratch/second-haddock.log" haddock "${haddock_targets[@]}" --haddock-html --haddock-hoogle --haddock-css="$scratch/project/haddock.css"
+expect_no_host_configure "$scratch/second-haddock.log"
+expect_nix_built_nothing "$scratch/second-haddock.log"
+
+run_cabal "$scratch/project" "$scratch/sublibrary-haddock.log" haddock lib:report-internals
+expect_no_host_configure "$scratch/sublibrary-haddock.log"
+expect_backend_documentation "$scratch/project" report/report-internals/index.html "Report internal library documentation marker."
+
+run_cabal "$scratch/project" "$scratch/for-hackage.log" haddock lib:report exe:report --haddock-for-hackage
+expect_no_host_configure "$scratch/for-hackage.log"
+documentation_tarball="$scratch/project/dist-newstyle/report-0.1-docs.tar.gz"
+[ -f "$documentation_tarball" ] || { echo "FAIL: the for-hackage tarball is missing" >&2; exit 1; }
+tarball_contents=$(tar -tzf "$documentation_tarball")
+grep -q '^report-0.1-docs/Report.html$' <<<"$tarball_contents" || { printf '%s\n' "$tarball_contents"; exit 1; }
+grep -q '^report-0.1-docs/report/Main.html$' <<<"$tarball_contents" || { printf '%s\n' "$tarball_contents"; exit 1; }
+echo "ok: the for-hackage tarball contains the library and executable documentation"
+
+run_cabal "$scratch/project" "$scratch/output-haddock.log" haddock lib:report --haddock-output-dir="$scratch/custom-docs"
+expect_no_host_configure "$scratch/output-haddock.log"
+[ -f "$scratch/custom-docs/report/index.html" ] || { echo "FAIL: the custom documentation directory lacks report/index.html" >&2; exit 1; }
+grep -R -q -F "Report library documentation marker." "$scratch/custom-docs/report" || { echo "FAIL: the custom documentation directory has the wrong HTML" >&2; exit 1; }
+echo "ok: cabal materialized documentation in the requested output directory"
+
+mkdir "$scratch/browser-bin"
+cat > "$scratch/browser-bin/xdg-open" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$1" > "$BROWSER_RECORD"
+EOF
+chmod +x "$scratch/browser-bin/xdg-open"
+PATH="$scratch/browser-bin:$PATH" BROWSER_RECORD="$scratch/browser-index" run_cabal "$scratch/project" "$scratch/open-haddock.log" haddock exe:report --open
+expect_no_host_configure "$scratch/open-haddock.log"
+browser_index=$(cat "$scratch/browser-index")
+case "$browser_index" in
+  "$scratch/project/dist-newstyle/build-backend/result/"*"/build/doc/html/report/report/index.html") ;;
+  *) echo "FAIL: cabal opened $browser_index instead of the executable's returned index" >&2; exit 1 ;;
+esac
+[ -f "$browser_index" ] || { echo "FAIL: the returned browser index does not exist" >&2; exit 1; }
+echo "ok: cabal opened the executable's returned documentation"
 
 cat > "$scratch/test-wrapper" <<'EOF'
 #!/bin/sh
@@ -196,6 +266,7 @@ executable detailed-repl
 EOF
 mkdir "$scratch/project/detailed/app"
 cat > "$scratch/project/detailed/app/Main.hs" <<'EOF'
+-- | Detailed executable documentation marker.
 module Main (main) where
 
 main :: IO ()
@@ -237,6 +308,9 @@ expect_in_log() {
   echo "ok: $description"
 }
 expect_in_log "$scratch/detailed-repl.log" 'ghci> detailed repl' "cabal repl used an older custom Setup's raw configuration and dist tree"
+run_cabal "$scratch/project" "$scratch/custom-haddock.log" haddock detailed-tests:exe:detailed-repl
+expect_no_host_configure "$scratch/custom-haddock.log"
+expect_backend_documentation "$scratch/project" detailed-tests/detailed-repl/index.html "Detailed executable documentation marker."
 
 run_cabal "$scratch/project" "$scratch/bench.log" bench area-bench --benchmark-option=bench-option
 expect_compiled "$scratch/bench.log" "Main "
@@ -381,6 +455,8 @@ int repl_answer(void) {
   return REPL_ANSWER;
 }
 EOF
+echo "-- $scratch" >> "$scratch/repl-artifacts/src/Generated.hsc"
+echo "// $scratch" >> "$scratch/repl-artifacts/cbits/answer.c"
 run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-build.log" build all
 expect_compiled "$scratch/repl-artifacts-build.log" "Generated cbits-answer.c "
 backend_result="$scratch/repl-artifacts/dist-newstyle/build-backend/result"

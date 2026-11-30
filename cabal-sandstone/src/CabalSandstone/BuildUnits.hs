@@ -12,6 +12,7 @@ module CabalSandstone.BuildUnits
   ) where
 
 import Control.Monad (forM, forM_, mfilter)
+import Control.Monad.IO.Class (liftIO)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import Sandstone.StringContext (contextText, textWithoutContext)
@@ -32,6 +33,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Client.Types.InstallMethod (InstallMethod (..))
+import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
@@ -156,6 +158,10 @@ unitEnvironmentCommand = do
         , buildBackendConfiguredBuildTree = case purpose of
             BuildBackendRepl -> Just (resultLink </> unitIdText </> "build")
             BuildBackendTestBenchmark -> Nothing
+        , buildBackendHaddockDirectory =
+            if null (elabHaddockTargets unit)
+              then Nothing
+              else Just (resultLink </> unitIdText </> "build" </> "doc" </> "html")
         }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
 
@@ -376,7 +382,6 @@ buildUnitsCommand = do
 
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
     let planFile = temporaryDirectory </> "cabal-plan"
-    LBS.writeFile planFile (Binary.encode (installPlan, sharedConfig))
     packageSources <- forM packageDirectories $ \(directory, sourcePackage) -> do
       files <- projectFiles directory
       sourceFiles <- packageSourceFiles directory files "."
@@ -391,7 +396,25 @@ buildUnitsCommand = do
           insertBuilder derivation = do
             Right inserted <- insertDerivation declaredStoreOps derivation
             pure inserted
+          stageHaddockPath path = do
+            inserted <- insert path (storeNameify (T.pack ("haddock-" <> takeFileName (dropTrailingPathSeparator (normalise path)))))
+            pure (T.unpack (contextText (renderStorePath inserted)))
+          stageHaddockPaths unit = do
+            css <- traverse stageHaddockPath (elabHaddockCss unit)
+            hscolourCss <- traverse stageHaddockPath (elabHaddockHscolourCss unit)
+            resourcesDirectory <- traverse stageHaddockPath (elabHaddockResourcesDir unit)
+            pure unit
+              { elabHaddockCss = css
+              , elabHaddockHscolourCss = hscolourCss
+              , elabHaddockResourcesDir = resourcesDirectory
+              }
 
+      stagedPlanPackages <- forM (InstallPlan.toList installPlan) $ \case
+        InstallPlan.Configured unit -> InstallPlan.Configured <$> stageHaddockPaths unit
+        InstallPlan.Installed unit -> InstallPlan.Installed <$> stageHaddockPaths unit
+        InstallPlan.PreExisting installed -> pure (InstallPlan.PreExisting installed)
+      let stagedInstallPlan = InstallPlan.new (InstallPlan.planIndepGoals installPlan) (Graph.fromDistinctList stagedPlanPackages)
+      liftIO $ LBS.writeFile planFile (Binary.encode (stagedInstallPlan, sharedConfig))
       plan <- insert planFile "cabal-plan"
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.

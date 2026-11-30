@@ -94,6 +94,12 @@ expect_no_host_configure "$scratch/repl.log"
 grep -q 'modules\? loaded' "$scratch/repl.log" || { cat "$scratch/repl.log"; exit 1; }
 echo "ok: cabal repl didn't run a compiler on PATH"
 
+(cd "$scratch/project" && "$cabal" haddock) > "$scratch/haddock.log" 2>&1 || { cat "$scratch/haddock.log"; exit 1; }
+expect_no_host_configure "$scratch/haddock.log"
+documentation=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/build/doc/html/simple-library/index.html' -print -quit)
+[ -n "$documentation" ] || { echo "FAIL: the backend did not return the library's documentation" >&2; exit 1; }
+echo "ok: cabal haddock didn't run a compiler on PATH"
+
 # The host backend keeps its ordinary configure and REPL behavior in a
 # separate project, with the real compiler ahead of the failing one.
 cp -r "$repository/test/fixtures/simple-library" "$scratch/host-project"
@@ -101,3 +107,9 @@ printf ':quit\n' | (cd "$scratch/host-project" && PATH="$ghc/bin:$PATH" env -u C
 grep -q '^Configuring ' "$scratch/host-repl.log" || { cat "$scratch/host-repl.log"; exit 1; }
 grep -q 'modules\? loaded' "$scratch/host-repl.log" || { cat "$scratch/host-repl.log"; exit 1; }
 echo "ok: the host backend still configures and starts a REPL"
+
+(cd "$scratch/host-project" && PATH="$ghc/bin:$PATH" env -u CABAL_BUILD_BACKEND "$cabal" haddock -w "$ghc/bin/ghc") > "$scratch/host-haddock.log" 2>&1 || { cat "$scratch/host-haddock.log"; exit 1; }
+grep -q '^Configuring ' "$scratch/host-haddock.log" || { cat "$scratch/host-haddock.log"; exit 1; }
+host_documentation=$(find "$scratch/host-project/dist-newstyle" -type f -path '*/doc/html/simple-library/index.html' -print -quit)
+[ -n "$host_documentation" ] || { echo "FAIL: the host backend did not generate haddock" >&2; exit 1; }
+echo "ok: the host backend still configures and generates haddock"

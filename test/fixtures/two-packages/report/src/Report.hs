@@ -1,3 +1,4 @@
+-- | Report library documentation marker.
 module Report (report) where
 
 import Shapes (Shape (..))
