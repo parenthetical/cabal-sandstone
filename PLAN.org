@@ -4112,16 +4112,32 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   changes, a stat cache of our own, and a cabal-side project monitor
   that decides whether to call the backend (which contradicts that
   cabal keeps no state about builds).
-- *The toolchain as one value.* Half done: the global packages come from
-  the compiler description (=buildBackendGlobalPackages=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4b509872df6f97b9d583148964b39c6fc6925ea9][4b50987]]),
-  and the pkg-config modules still come from a call of their own. Then
-  planning is =solveProjectPlan= and =elaborateProjectPlan= over that
-  value, as in the tool's own planner ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to
-  medium, after [[#backend-questions-for-john][the toolchain's order]] is settled. Moving
-  =readPkgConfigDb='s run of =pkg-config= ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]) out of
-  =cabal-install-solver= into the host backend is also a piece of
-  [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax) that can go
-  upstream.
+- *The toolchain as one value.* Done on 2026-12-01.
+  =BuildBackendToolchain= carries the compiler, platform, programs, global
+  packages and pkg-config modules through =solveProjectPlan= and
+  =elaborateProjectPlan= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::890][ProjectPlanning.hs:890]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::945][ProjectPlanning.hs:945]]). =phaseAcquireToolchain= builds it outside the
+  solver cache ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::655][ProjectPlanning.hs:655]]); the cache stores the solver plan,
+  index state and repositories, and its key includes the toolchain's
+  compiler, platform, program signature, package-database hashes, backend
+  identity and compiler-description input. Program backends decode the
+  compiler description once in =readBuildBackendCompilerDescription=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::216][ProjectBuilding/BuildBackend.hs:216]]), and planning monitors the description's
+  contents. Moving =readPkgConfigDb='s run of =pkg-config=
+  ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]) out of =cabal-install-solver= remains a separate
+  piece of [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax).
+- *Host layouts out of shared planning data.* Done on 2026-12-01, as
+  [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][the upstreaming plan]] describes. The four store and install-layout
+  fields are gone from =ElaboratedSharedConfig=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::195][ProjectPlanning/Types.hs:195]]). =elabPackageDBStack= and =elabInstallDirs=
+  take layouts explicitly ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::395][ProjectPlanning/Types.hs:395]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::428][ProjectPlanning/Types.hs:428]]), and =PackageFileMonitor= receives the
+  package database stack and install directories from its callers
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs::98][PackageFileMonitor.hs:98]]). Left: =elaborateProjectPlan= and
+  =elaborateInstallPlan= still take =Maybe StoreDirLayout= because
+  =plannedBinDirectoryFor= resolves =build-tool-depends= of store-built
+  packages during elaboration ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4540][ProjectPlanning.hs:4540]]). Moving executable-path resolution to the
+  backends belongs to the environment and executable operations below.
 - *The environment operation.* Partly done on 2026-11-30. Cabal derives
   a program invocation's =PATH= from the program search path, the value
   that also says where cabal looks for programs
@@ -4258,16 +4274,14 @@ Immediate fixes, kept small so that they do not pre-empt the refactorings:
   its error message.
 
 Work deliberately left to the refactorings above:
-- *The toolchain as one value.* Besides unifying the value and decoding
-  the compiler description once, include the selected backend and the
-  compiler-description path in the solver-cache key. Two backends can
-  expose the same compiler and configured programs but different global
-  packages or pkg-config modules. Monitor the description's contents if
-  the protocol permits rewriting it in place. Remove the unreachable
-  =NoFlag= fallback in =programBackendCompilerDescriptionPath=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][ProjectBuilding/BuildBackend.hs]]) once every context has acquired the
-  toolchain. Test switching between such backends and changing
-  elaboration-only options after a solver-cache hit.
+- *Solver-cache regression tests.* The unified toolchain, backend identity,
+  compiler-description input and content monitoring are implemented in
+  [[#backend-follow-ups][the toolchain as one value]]. Test switching between backends that expose
+  the same compiler and configured programs but different global packages or
+  pkg-config modules, and changing elaboration-only options after a
+  solver-cache hit. The fallback in =programBackendCompilerDescriptionPath=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::239][ProjectBuilding/BuildBackend.hs:239]]) remains for contexts that configure a compiler without
+  acquiring the whole toolchain.
 - *The environment and executable operations.* The environment answer
   must cover store-style as well as inplace =build-tool-depends=:
   =plannedBinDirectoryFor= currently returns =Nothing= for a store-style
