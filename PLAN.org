@@ -3635,6 +3635,32 @@ projection either. The higher-order module graph stays out of this
 step; Buck2's dynamic actions and Nix's dynamic derivations remain
 backend-specific.
 
+** A component-level plan between the solver and the backend
+:PROPERTIES:
+:CUSTOM_ID: component-level-plan
+:END:
+
+John's comment on [[https://github.com/haskell/cabal/issues/4087#issuecomment-7285821508][cabal#4087]] (per-component dependency solving,
+2026-11-30):
+- Cabal should have a component-level plan: one node per library,
+  executable, test suite and so on, still independent of the backend.
+  =ElaboratedInstallPlan= is not that: it has exact paths inside
+  =dist-newstyle= and other details of one machine and one backend.
+  Elaboration would go through it, in two conversions: the solver's
+  package-level plan to the component-level plan, then that to a
+  backend's own plan (=ElaboratedInstallPlan= for cabal's own builds).
+- It is Cargo's [[https://github.com/rust-lang/cargo/issues/8002][unit graph]], which relates to =Cargo.lock= as this would
+  to the solver's output. Obsidian's Nix backend for Cargo
+  ([[https://blog.obsidian.systems/cargo-dyndrv-a-beginning/][cargo-dyndrv]]) is built on that, and this backend would be simpler with
+  the same here: it would read the component-level plan instead of
+  cabal's =ElaboratedInstallPlan= in =Data.Binary=.
+- It would lift cabal-buck2's limits ([[https://github.com/haskell/cabal/issues/12456][cabal#12456]]) such as one
+  version per package name, as its rules could use the plan's unique
+  identifiers.
+- Component-level solving isn't needed for this. Once the plan exists, a
+  solver that outputs it directly, instead of a package-level plan that
+  is then lowered, is cheap to try.
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
@@ -5063,6 +5089,19 @@ Later. Every change in the forks is committed on its working branch:
 - cabal: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::9937ef4..cabal-build-backend][cabal-build-backend]], one topic per commit. Run cabal's test suite
   first, and see [[file:CABAL_UPSTREAMING_PLAN.org][CABAL_UPSTREAMING_PLAN.org]] for what the branch does and a shortcut
   in planning without a store that upstream may want done differently.
+  - TODO: once [[https://github.com/haskell/cabal/pull/12669][cabal#12669]] (fix for [[https://github.com/haskell/cabal/issues/12659][#12659]], "Solving should only depend
+    on Cabal-syntax") is merged, merge cabal's =master= into
+    =cabal-build-backend=. A trial merge of the PR's branch (=fix-12659=)
+    into =634aed37a= on 2026-11-30 conflicted only in
+    =Cabal/src/Distribution/Simple/Build.hs= and
+    =cabal-install/src/Distribution/Client/ProjectPlanning.hs=, both from
+    the UHC removal on =master=, not from #12659. =BuildBackend/Host.hs=
+    also needs its =readPkgConfigDb= import moved to
+    =Distribution.Client.PkgConfigDb=. cabal-sandstone's imports from the
+    solver are unaffected.
+  - TODO: likewise, once [[https://github.com/haskell/cabal/pull/5100][cabal#5100]] ("Separate GenericPackageDescription
+    from PackageDescription", John's =separate-pkg-desc=) is merged, merge
+    cabal's =master= into =cabal-build-backend=. Not trial-merged yet.
 - sandstone: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::cbff1bd..cabal-sandstone][cabal-sandstone]]. It adds the =abi= output and drops it again,
   and one commit collects unrelated fixes; put the final tree on a new
   branch with commits regrouped by topic, and keep the working branch,
