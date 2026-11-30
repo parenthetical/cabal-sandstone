@@ -1,8 +1,8 @@
 #!/usr/bin/env bash
 # Checks that cabal plans pkgconfig-depends from the build backend's
-# pkg-config map, and configures units on the host for their tests,
-# benchmarks and repl with the backend's environment, with a pkg-config
-# on PATH that always fails. Needs the machine's daemon.
+# pkg-config map, runs tests and benchmarks from their artifacts, and
+# configures repls with the backend's environment, with a pkg-config on PATH
+# that always fails. Needs the machine's daemon.
 #
 # Usage: test/cabal-build-backend-pkg-config.sh
 set -euo pipefail
@@ -49,13 +49,14 @@ expect_output "$("$(tail -n 1 "$scratch/list-bin.log")")" "gint"
 run_cabal "$scratch/second.log" build all
 expect_nix_built_nothing "$scratch/second.log"
 
-# cabal configures the suites on the host to run them. own-pkg-config
-# and the benchmark have pkgconfig-depends of their own.
+# own-pkg-config and the benchmark have pkgconfig-depends of their own.
 run_cabal "$scratch/test.log" test all
+expect_no_host_configure "$scratch/test.log"
 for suite in through-library own-pkg-config; do
   expect_in_log "$scratch/test.log" "Test suite $suite: PASS" "cabal test passed $suite"
 done
 run_cabal "$scratch/bench.log" bench own-pkg-config-bench
+expect_no_host_configure "$scratch/bench.log"
 expect_in_log "$scratch/bench.log" "benchmark: gint" "cabal bench ran the benchmark"
 
 # cabal configures a repl target on the host. The library has

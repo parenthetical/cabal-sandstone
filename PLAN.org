@@ -362,11 +362,6 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
 - The toolchain from the backend: [[#next-backend-toolchain][its own section]].
 - Registration after the link ([[#known-gaps][the known gaps]]): [[#backend-end-design][the end design]] removes the
   store for our backend.
-- Tests of a unit with a custom =Setup.hs=: copy the test and benchmark
-  executables of units built whole too ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), and for a
-  Setup built with Cabal older than 3.19, which doesn't take
-  =--test-executable-directory=, put them where it looks
-  (=dist/build/NAME/NAME=).
 - The rest of [[#compatibility-next-steps][the harness's next steps]].
 
 ** Cabal changes that would help the backend
@@ -2300,15 +2295,6 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   install output.
 - A module with splices waits for the objects of every module it imports
   and for every installed dependency ([[#import-splice][Import splice]]).
-- *Tests of a unit with a custom =Setup.hs=.* =cabal test= runs the
-  package's own Setup, as plain cabal does. The backend builds such a
-  unit whole, and its install derivation copies test and benchmark
-  executables only for units built per module
-  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), so the executable isn't anywhere. The fork
-  passes the executable directory as =--test-executable-directory=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4365][ProjectPlanning.hs:4365]]), which a Setup built with Cabal older than
-  3.19 doesn't get, and without it Setup looks in its own =dist/build=
-  ([[file:cabal/Cabal/src/Distribution/Simple/Test/ExeV10.hs::66][ExeV10.hs:66]]), where cabal didn't build anything.
 - *Registration after the link.* The backend links an installed unit
   into the project's store with =nix-store --realise --add-root=
   ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::296][BuildUnits.hs:296]]), and cabal registers the units afterwards. cabal
@@ -3920,7 +3906,7 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::948371f4cee010b39f8d58e26a58e11724e33853][948371f]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::447b651eff97cd0e350839e2cfa3875174976688][447b651]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ea70314908781f46ae9cd4dbc133de345047de28][ea70314]]; [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::506a4fd985c96819b07f00c3cd3050d39f893a05][506a4fd]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::043a286ccb09f37d8bd494358615b8fa223cc760][043a286]]).
   =BuildBackendOperations= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::57][Operations.hs:57]]) has the status, build,
   environment and executable operations, with =hostBuildBackend= and
-  =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::123][Operations.hs:123]]); the toolchain stays outside
+  =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::134][Operations.hs:134]]); the toolchain stays outside
   it ([[#backend-questions-for-john][the questions for John]]).
   - Our build operation runs =build-units= on every =cabal build=, with
     every configured unit of the plan except those with a =repl= or
@@ -3929,15 +3915,27 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     a link to each unit's installed files. A plan for our backend is made
     without a store, so no unit is =Installed=, and =rebuildTargets=
     runs for the host backend only.
-  - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::479][ProjectBuilding.hs:479]]) runs the tests,
-    benchmarks, repls and haddocks on the host, one unit after the other:
-    =runBuildBackendUnitTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::786][UnpackedPackage.hs:786]]) configures the
-    unit in its build directory with the environment operation's package
-    database as the inplace database, and reads the installed packages
-    from it with =ghc-pkg dump=. Nothing is built or registered on the
-    host. =unit-environment= builds that database from the dependencies'
+  - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::482][ProjectBuilding.hs:482]]) runs the tests,
+    benchmarks, repls and haddocks on the host, one unit after the other.
+    Tests and benchmarks use the backend's =configuration/setup-config= and
+    executable paths, without a second configure. The install derivation
+    returns that configuration in each unit's result, and the environment
+    operation names it. =runBuildBackendUnitTargets= relocates its working
+    and dist directories, replaces its package databases with the environment
+    operation's database, and restores the plan's program paths and variables.
+    The existing =Setup test= and =Setup bench= runners keep test selection,
+    options, wrappers, =detailed-0.9= logs, coverage, summaries and exit
+    statuses. A Setup with an older Cabal keeps its raw configuration and
+    copies the returned executables to its own =dist/build=; it doesn't
+    reconfigure either. Repl and haddock keep the host configure in
+    =runBuildBackendUnitTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::826][UnpackedPackage.hs:826]]). Nothing is built or registered on the host.
+    =unit-environment= builds the dependency database from the dependencies'
     outputs in the result (=dependencyPackageDatabase=,
-    [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::125][BuildUnits.hs:125]]) and links it in the unit's environment directory.
+    [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::180][BuildUnits.hs:180]]) and links it in the unit's environment directory.
+    [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks selection, options, wrappers,
+    working directories, success and failure, =detailed-0.9= with an older
+    Setup, benchmarks and repl. [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]]
+    checks that tests and benchmarks don't run a compiler on the host's PATH.
   - The executable operation answers with the store path of a unit's
     executable in the result. =cabal run= uses it, and =list-bin= builds
     its target first.
@@ -3957,6 +3955,10 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     derivation" otherwise, which says whether anything is left to build
     but not which units.
   - Not done yet, or not tested:
+    - Coverage doesn't reach test execution: the configure derivation fails
+      because =dist/build/extra-compilation-artifacts/hpc/dyn/mix= doesn't
+      exist. The runners receive the configuration's coverage fields, but
+      coverage output isn't verified.
     - =haddock= with our backend configures the unit and runs =Setup
       haddock= without a build on the host. Before, the host built the
       unit itself. Not tested.
@@ -3986,30 +3988,14 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     the executable would be, but with our backend that store path isn't
     known before the build. The host backend's =list-bin= keeps cabal's
     behavior.
-  - Tests and =repl= keep the configure on the host, in the unit's build
-    directory (=runBuildBackendUnitTargets=). The environment operation
-    gives it the package database of the unit's dependencies, built on
-    the host with =packageDatabaseBuilder=
-    ([[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]), instead of the store's =package.db= and
-    =dist-newstyle/packagedb=. *For John to check.*
-    - What it keeps: =Setup test= with =--test-show-details=, the test
-      logs and =detailed-0.9= suites, and =Setup repl=, which reads the
-      =LocalBuildInfo=.
-    - What it costs: a second configure of each unit with tests or a
-      =repl=, on the host, with GHC and =ghc-pkg= realised there, and a
-      configure that can differ from the one in the derivation (another
-      =PATH=, other programs), so a test can see another configuration
-      than the build had.
-    - Reasons to revert: the second configure is slow, or its result
-      differs from the derivation's. The alternatives: cabal runs the
-      test executable from the executable operation in the environment
-      operation's variables, without a configure, which drops
-      =detailed-0.9= and needs cabal's own runner for the logs and the
-      summary; or tests run in derivations ([[#backend-questions-for-john][the questions for John]]).
-    - What would make it better: Cabal writes the =LocalBuildInfo= that
-      the configure derivation made, so that the host reads it instead of
-      configuring again. Its paths name the derivation's build
-      directory, so it needs relocating.
+  - Tests and benchmarks run on the host, in the backend's environment.
+    Cabal keeps their invocation, flags, working directories, logs and
+    summaries; the backend does not get a test or benchmark invocation
+    operation. Running them in derivations remains a separate optional
+    capability ([[#backend-questions-for-john][the questions for John]]). Repl keeps its host configure
+    for now because it needs source and generated files, built libraries,
+    package databases and GHCi flags. Haddock output is build work and should
+    eventually move into the backend.
 - *Change detection in the backend.* Later, and only if a build with
   nothing to do is too slow once the sources stream to the daemon (the
   step above about copies); John weighs in first. Every build call
@@ -4144,8 +4130,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   results repeatable and cached but fails tests that read the working
   tree or the network. With the host, whether they get the user's =PATH=
   after the backend's directories. [[https://github.com/haskell/cabal/issues/5411][cabal#5411]] (=run-tool-depends=)
-  would say which tools a test needs to run. The user picked the host
-  with its configure for now ([[#backend-follow-ups][our backend without a cabal store]]).
+  would say which tools a test needs to run. The user picked host execution
+  from the backend's artifacts, without a host configure
+  ([[#backend-follow-ups][our backend without a cabal store]]).
 - What the status operation answers, so that the dry run and "the
   following will be built" mean the same with every backend. Ours
   marks every unit as one the backend decides on, since Nix's dry run

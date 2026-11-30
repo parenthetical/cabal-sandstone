@@ -27,17 +27,47 @@ test-suite area
   type:             exitcode-stdio-1.0
   hs-source-dirs:   test
   main-is:          AreaTest.hs
-  build-depends:    base, shapes
+  build-depends:    base, directory, shapes
+  default-language: Haskell2010
+
+benchmark area-bench
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   bench
+  main-is:          AreaBench.hs
+  build-depends:    base, directory, shapes
   default-language: Haskell2010
 EOF
 mkdir "$scratch/project/shapes/test"
 cat > "$scratch/project/shapes/test/AreaTest.hs" <<'EOF'
 import Shapes (Shape (..))
 import Shapes.Area (area)
+import System.Directory (doesFileExist)
+import System.Environment (getArgs)
 import System.Exit (exitFailure)
 
 main :: IO ()
-main = if area (Rectangle 2 3) == 6 then putStrLn "area is right" else exitFailure
+main = do
+  args <- getArgs
+  inPackageDirectory <- doesFileExist "shapes.cabal"
+  if args == ["area-option"] && inPackageDirectory && area (Rectangle 2 3) == 6
+    then putStrLn "area is right"
+    else exitFailure
+EOF
+mkdir "$scratch/project/shapes/bench"
+cat > "$scratch/project/shapes/bench/AreaBench.hs" <<'EOF'
+import Shapes (Shape (..))
+import Shapes.Area (area)
+import System.Directory (doesFileExist)
+import System.Environment (getArgs)
+import System.Exit (exitFailure)
+
+main :: IO ()
+main = do
+  args <- getArgs
+  inPackageDirectory <- doesFileExist "shapes.cabal"
+  if args == ["bench-option"] && inPackageDirectory && area (Rectangle 2 3) == 6
+    then putStrLn "benchmark area is right"
+    else exitFailure
 EOF
 # A comment in every module makes the sources differ from those of
 # earlier runs, which the store keeps.
@@ -93,14 +123,108 @@ run_cabal "$scratch/project" "$scratch/second.log" build all
 expect_nix_built_nothing "$scratch/second.log"
 expect_compiled "$scratch/second.log" ""
 
-run_cabal "$scratch/project" "$scratch/test.log" test shapes
+cat > "$scratch/test-wrapper" <<'EOF'
+#!/bin/sh
+printf '%s\n' "$@" > "$TEST_WRAPPER_RECORD"
+exec "$@"
+EOF
+chmod +x "$scratch/test-wrapper"
+export TEST_WRAPPER_RECORD=$scratch/test-wrapper-args
+run_cabal "$scratch/project" "$scratch/test.log" test area --test-option=area-option --test-wrapper="$scratch/test-wrapper" --test-show-details=always
 expect_compiled "$scratch/test.log" "Main "
-if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/test.log"; then
+expect_no_host_configure "$scratch/test.log"
+if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/test.log" || ! grep -q "area is right" "$scratch/test.log"; then
   cat "$scratch/test.log"
-  echo "FAIL: cabal test did not pass the test suite" >&2
+  echo "FAIL: cabal test did not pass the test suite with its output" >&2
   exit 1
 fi
-echo "ok: cabal test ran the test suite"
+mapfile -t wrapper_args < "$scratch/test-wrapper-args"
+case ${wrapper_args[0]} in
+  /nix/store/*/bin/area) echo "ok: the test wrapper got the backend's executable" ;;
+  *) echo "FAIL: the test wrapper got ${wrapper_args[0]}" >&2; exit 1 ;;
+esac
+if [ "${wrapper_args[1]}" != area-option ]; then
+  echo "FAIL: the test wrapper didn't get --test-option" >&2
+  exit 1
+fi
+echo "ok: cabal test ran the selected test with its wrapper and option"
+if (cd "$scratch/project" && "$cabal" test area --test-option=wrong) > "$scratch/failed-test.log" 2>&1; then
+  echo "FAIL: a failing test returned success" >&2
+  exit 1
+fi
+if ! grep -q 'Test suite area: FAIL' "$scratch/failed-test.log" || ! grep -q '0 of 1 test suites (0 of 1 test cases) passed' "$scratch/failed-test.log"; then
+  cat "$scratch/failed-test.log"
+  echo "FAIL: cabal didn't summarize the failing test" >&2
+  exit 1
+fi
+echo "ok: a failing test returned failure"
+
+mkdir -p "$scratch/project/detailed/test"
+echo '  detailed' >> "$scratch/project/cabal.project"
+cat > "$scratch/project/detailed/Setup.hs" <<'EOF'
+import Distribution.Simple (defaultMain)
+main :: IO ()
+main = defaultMain
+EOF
+cat > "$scratch/project/detailed/detailed-tests.cabal" <<'EOF'
+cabal-version: 3.0
+name:          detailed-tests
+version:       0.1
+build-type:    Custom
+
+custom-setup
+  setup-depends: base, Cabal
+
+test-suite properties
+  type:             detailed-0.9
+  hs-source-dirs:   test
+  test-module:      PropertiesTest
+  build-depends:    base, Cabal
+  default-language: Haskell2010
+EOF
+cat > "$scratch/project/detailed/test/PropertiesTest.hs" <<'EOF'
+module PropertiesTest (tests) where
+
+import Distribution.TestSuite
+
+tests :: IO [Test]
+tests = pure [Test TestInstance
+  { run = pure (Finished Pass)
+  , name = "property"
+  , tags = []
+  , options = []
+  , setOption = \_ _ -> Left "no options"
+  }]
+EOF
+(cd "$scratch/project" && "$cabal" test properties) > "$scratch/detailed-test.log" 2>&1 || { cat "$scratch/detailed-test.log"; exit 1; }
+expect_compiled "$scratch/detailed-test.log" ""
+expect_no_host_configure "$scratch/detailed-test.log"
+if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/detailed-test.log"; then
+  cat "$scratch/detailed-test.log"
+  echo "FAIL: cabal test did not pass the detailed-0.9 suite" >&2
+  exit 1
+fi
+echo "ok: cabal test ran the detailed-0.9 suite"
+
+run_cabal "$scratch/project" "$scratch/bench.log" bench area-bench --benchmark-option=bench-option
+expect_compiled "$scratch/bench.log" "Main "
+expect_no_host_configure "$scratch/bench.log"
+if ! grep -q "Benchmark area-bench: FINISH" "$scratch/bench.log" || ! grep -q "benchmark area is right" "$scratch/bench.log"; then
+  cat "$scratch/bench.log"
+  echo "FAIL: cabal bench did not pass the benchmark with its option" >&2
+  exit 1
+fi
+echo "ok: cabal bench ran the benchmark with its option"
+if (cd "$scratch/project" && "$cabal" bench area-bench --benchmark-option=wrong) > "$scratch/failed-bench.log" 2>&1; then
+  echo "FAIL: a failing benchmark returned success" >&2
+  exit 1
+fi
+if ! grep -q 'Benchmark area-bench: ERROR' "$scratch/failed-bench.log"; then
+  cat "$scratch/failed-bench.log"
+  echo "FAIL: cabal didn't report the benchmark's exit status" >&2
+  exit 1
+fi
+echo "ok: a failing benchmark returned failure"
 
 (cd "$scratch/project" && echo ':quit' | "$cabal" repl report) > "$scratch/repl.log" 2>&1 || { cat "$scratch/repl.log"; exit 1; }
 if ! grep -q "modules\? loaded" "$scratch/repl.log"; then

@@ -30,17 +30,17 @@ import Data.Text.IO qualified as T
 import Sandstone.StringContext (ContextText, textWithoutContext)
 import Distribution.Pretty (prettyShow)
 import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
+import Distribution.PackageDescription (Benchmark (benchmarkName), TestSuite (testName), benchmarks, testSuites)
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Parsec (eitherParsec)
 import Distribution.Simple (defaultMainWithSetupHooksArgs)
+import Distribution.Simple.Utils (tryFindPackageDesc)
 import Distribution.Types.BuildType (BuildType (Simple))
 import Distribution.Verbosity (defaultVerbosityHandles)
 import Distribution.Simple.Compiler (PackageDBX (GlobalPackageDB, SpecificPackageDB))
 import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatabases, writePersistBuildConfig)
-import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
-import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
-import Distribution.Types.TargetInfo (TargetInfo (targetCLBI))
-import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (componentLocalName))
-import Distribution.Utils.Path (makeSymbolicPath)
+import Distribution.Utils.Path (makeSymbolicPath, relativeSymbolicPath)
 import System.Directory
 import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
@@ -284,7 +284,10 @@ installUnitBuilder = do
   hasInstalledFiles <- doesDirectoryExist (destination <> prefix)
   when hasInstalledFiles $
     callProcess "cp" ["-r", destination <> prefix </> ".", outputPath </> "."]
-  when isBuiltPerModule $ copyTestAndBenchmarkExecutables outputPath
+  copyTestAndBenchmarkExecutables outputPath
+  let configurationOutput = outputPath </> "configuration"
+  createDirectoryIfMissing True configurationOutput
+  copyFile "dist/setup-config" (configurationOutput </> "setup-config")
 
   when isRegistered $ do
     runSetup ["register", "--gen-pkg-config=" <> T.pack registration]
@@ -317,20 +320,22 @@ takeConfiguredUnit buildDirectory configurationDirectory packageDatabase = do
   -- .cabal file newer than the configuration and configure again.
   writePersistBuildConfig Nothing (makeSymbolicPath "dist") withInstalledDependencies
 
--- | @Setup copy@ doesn't install test suites and benchmarks, so their
--- executables are copied to @bin@ from the build directory, where cabal
--- runs them from. A detailed test suite runs a stub executable.
+-- | @Setup copy@ doesn't install test suites and benchmarks, so copy their
+-- executables to @bin@. A detailed test suite runs a stub executable. Read the
+-- package description rather than setup-config, which an older Setup writes
+-- with an incompatible Cabal.
 copyTestAndBenchmarkExecutables :: FilePath -> IO ()
 copyTestAndBenchmarkExecutables outputPath = do
-  buildConfig <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
-  let executableNames =
-        [ executable
-        | target <- allTargetsInBuildOrder' (localPkgDescr buildConfig) buildConfig
-        , executable <- case componentLocalName (targetCLBI target) of
-            CTestName name -> [prettyShow name, prettyShow name <> "Stub"]
-            CBenchName name -> [prettyShow name]
-            _ -> []
-        ]
+  packageFile <- tryFindPackageDesc builderVerbosity Nothing
+  package <- readGenericPackageDescription builderVerbosity Nothing (relativeSymbolicPath packageFile)
+  let packageDescription = flattenPackageDescription package
+      executableNames =
+        concat
+          [ [name, name <> "Stub"]
+          | suite <- testSuites packageDescription
+          , let name = prettyShow (testName suite)
+          ]
+          ++ [prettyShow (benchmarkName benchmark) | benchmark <- benchmarks packageDescription]
   forM_ executableNames $ \name -> do
     let built = "dist" </> "build" </> name </> name
     exists <- doesFileExist built

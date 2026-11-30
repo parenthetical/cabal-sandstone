@@ -22,14 +22,45 @@ binutils_outside_compiler=$(nix-build --no-out-link -E "
     ln -s \${pkgs.binutils}/bin/ld \${pkgs.binutils}/bin/strip \$out/bin
   ''")
 mkdir "$scratch/failing-ghc"
-printf '#!/bin/sh\necho "the ghc on PATH ran" >&2\nexit 1\n' > "$scratch/failing-ghc/ghc"
-chmod +x "$scratch/failing-ghc/ghc"
+for compiler_tool in ghc ghc-pkg; do
+  printf '#!/bin/sh\necho "the %s on PATH ran" >&2\nexit 1\n' "$compiler_tool" > "$scratch/failing-ghc/$compiler_tool"
+  chmod +x "$scratch/failing-ghc/$compiler_tool"
+done
 
 export CABAL_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend
 export CABAL_DIR=$scratch/cabal
 export PATH=$scratch/failing-ghc:$binutils_outside_compiler/bin:$PATH
 
 cp -r "$repository/test/fixtures/simple-library" "$scratch/project"
+mkdir "$scratch/project/test" "$scratch/project/bench"
+cat >> "$scratch/project/simple-library.cabal" <<'EOF'
+
+test-suite check-a
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          CheckA.hs
+  build-depends:    base, simple-library
+  default-language: Haskell2010
+
+benchmark check-a-bench
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   bench
+  main-is:          CheckABench.hs
+  build-depends:    base, simple-library
+  default-language: Haskell2010
+EOF
+cat > "$scratch/project/test/CheckA.hs" <<'EOF'
+import A (a)
+import System.Exit (exitFailure)
+main :: IO ()
+main = if a == 41 then putStrLn "test passed" else exitFailure
+EOF
+cat > "$scratch/project/bench/CheckABench.hs" <<'EOF'
+import A (a)
+import System.Exit (exitFailure)
+main :: IO ()
+main = if a == 41 then putStrLn "benchmark passed" else exitFailure
+EOF
 # The store keeps the units of earlier runs.
 find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scratch" {} \;
 
@@ -46,3 +77,13 @@ if grep -aq "$binutils_outside_compiler" "$plan"; then
 fi
 echo "ok: the plan doesn't name the ld on PATH"
 expect_compiled "$scratch/build.log" "A B Nested.C "
+
+(cd "$scratch/project" && "$cabal" test check-a) > "$scratch/test.log" 2>&1 || { cat "$scratch/test.log"; exit 1; }
+expect_no_host_configure "$scratch/test.log"
+grep -q 'test passed' "$scratch/test.log" || { cat "$scratch/test.log"; exit 1; }
+echo "ok: cabal test didn't run a compiler on PATH"
+
+(cd "$scratch/project" && "$cabal" bench check-a-bench) > "$scratch/bench.log" 2>&1 || { cat "$scratch/bench.log"; exit 1; }
+expect_no_host_configure "$scratch/bench.log"
+grep -q 'benchmark passed' "$scratch/bench.log" || { cat "$scratch/bench.log"; exit 1; }
+echo "ok: cabal bench didn't run a compiler on PATH"

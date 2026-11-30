@@ -93,10 +93,10 @@ pkgConfigModulesCommand = do
     Just (mapFile, PkgConfigMap{pkgConfigModules}) ->
       BuildBackendPkgConfigModules (map (mkPkgconfigName . T.unpack) (Map.keys pkgConfigModules)) [mapFile]
 
--- | Print the PATH entries for pkg-config and the programs of the unit's
--- rules, the PKG_CONFIG_PATH and the directories of the unit's
--- extra-libraries with which cabal configures a unit on the host. Links in
--- the request's directory keep them alive.
+-- | Print the unit's configuration and the environment for its host targets:
+-- PATH entries for pkg-config and the programs of the unit's rules,
+-- PKG_CONFIG_PATH, the directories of its extra-libraries and its dependency
+-- package database. Links in the request's directory keep them alive.
 unitEnvironmentCommand :: IO ()
 unitEnvironmentCommand = do
   UnitEnvironmentRequest
@@ -150,7 +150,10 @@ unitEnvironmentCommand = do
       }
   databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit (environmentDirectory </> "package-db")
   toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
-  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment))
+  let configurationEnvironment = mempty
+        { buildBackendConfigurationFile = Just (resultLink </> unitIdText </> "configuration" </> "setup-config")
+        }
+  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
 
 -- | The directories of the plan's programs and the tools that the
 -- derivations use, with the user's PATH last. A repl wrapper uses the system's
