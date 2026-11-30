@@ -2603,6 +2603,21 @@ preferred over a workaround (the user, 2026-11-28).
   program is stays the backend's business, so planning doesn't need the
   toolchain on the host. Left for later on 2026-11-28, with
   [[#next-backend-toolchain][the toolchain by deriving path]].
+- *Nix: a build with everything built resolves the whole derivation graph
+  again.* A =nix build= of reflex's =project.drv.drv^out^out=, with every
+  output built and its realisation recorded, takes 2.04 s: the daemon
+  loads 1,874 derivations, resolves 867 content-addressed ones and makes
+  9,795 rewrite passes (=BasicDerivation::applyRewrites=,
+  [[file:hnix-store/upstream-nix/src/libstore/derivations.cc::1092][derivations.cc:1092]]), and one step, loading reflex's unit derivation,
+  takes 611 ms ([[#measurements-no-op-build][a build with nothing to do]]). =resolveDerivation=
+  ([[file:hnix-store/upstream-nix/src/libstore/outputs-query.cc::67][outputs-query.cc:67-108]]) memoizes per top-level call only, so each goal
+  that queries outputs probably resolves its input closure again, which
+  would explain eleven rewrite passes per resolved derivation; not traced
+  to the caller. Read in Nix at f8ea121; the daemon runs 88907193, not
+  checked there. The ideal: a build whose top-level realisation is
+  recorded costs a lookup, and resolutions are memoized for the whole
+  build, so a no-op build costs time in the number of derivations. Not
+  fixed: there is no Nix fork here.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -3194,6 +3209,45 @@ sandbox, so the module costs that much with plain cabal too. The other
 The same edit as a comment, which keeps the interface, compiles only
 =Reflex.Spider.Internal=: 32.5 s, of which the steps before the compile
 take 8.1 s as above.
+
+** A build with nothing to do
+:PROPERTIES:
+:CUSTOM_ID: measurements-no-op-build
+:END:
+
+2026-11-30, reflex at 0db0b36a in a worktree of its own, with the backend
+in the user's profile (cabal fork 634aed3), three runs each. =cabal build=
+with everything built takes 2.3 s; after =rm -rf dist-newstyle= it takes
+3.9 s.
+
+The 1.6 s difference is cabal's planning, whose results
+=dist-newstyle/cache= keeps: reading the Hackage index 0.54 s, the solver
+about 0.75 s, the backend's =pkg-config-modules= call 0.21 s (made in the
+solver phase only), elaboration of 127 components with the source hashes
+about 0.15 s (hashing alone about 0.04 s), and reparsing the project
+configuration about 0.08 s. Timed from =-v'verbose +timestamp'= logs, and
+the elaboration by deleting only =elaborated-plan=, =improved-plan= and
+=source-hashes=.
+
+Of the 2.3 s with everything built, cabal's own work takes 0.15 s, the
+=compiler-description= call 0.08 s, and =build-units= 0.12 s before its
+=nix build= of =project.drv.drv^out^out=, which takes 2.04 s and builds
+nothing. Timed with [[file:test/nix-timestamped-json-log.sh][nix-timestamped-json-log.sh]] and a wrapper that logs
+the backend's start and exit.
+
+The same =nix build= with =-vvvvv= shows the daemon's goals; the client
+passes the whole build in one daemon operation, so the daemon's debug
+messages show the worker's work without root. The worker loads 1,874
+derivations from their files (1,368 of them =compile-*=), makes goals for
+1,886 derivations, resolves 867 content-addressed derivations, and logs
+9,795 =applyRewrites= passes with 136,313 placeholder rewrites. The
+worker's own times: loading derivations 1.49 s over 3,748 steps,
+resolving 0.55 s over 1,734, finding outputs 0.21 s over 6,314. One step,
+loading reflex's unit derivation from =reflex-0.10.0.0-inplace.drv.drv^out=,
+takes 611 ms, during which nothing else runs; the next slowest takes
+53 ms. This confirms what [[#measurements-rebuild-after-edit][a rebuild after an edit]] couldn't prove: the
+daemon resolves the project's whole graph on every build ([[#upstream-bugs][a Nix
+deficiency]]).
 
 * Things to know
 :PROPERTIES:
