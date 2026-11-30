@@ -3624,6 +3624,29 @@ John's comment on [[https://github.com/haskell/cabal/issues/4087#issuecomment-72
   solver that outputs it directly, instead of a package-level plan that
   is then lowered, is cheap to try.
 
+John's draft of it: [[https://github.com/haskell/cabal/pull/12679][cabal#12679]] ("Per component plan, elaboration in
+two steps", =per-component-plan=, open, WIP). It builds on cabal#5100
+(=separate-pkg-desc=) and cabal#12669 (=fix-12659=, merged into it), and
+its description says it will be cleaned up once those are merged. What it
+adds:
+- =ComponentPlan=, a per-component plan without paths, in
+  =cabal-install-solver=; making one reports problems instead of failing,
+  and it has tests.
+- The elaborated plan is made from the component plan's decisions:
+  components' linking, edges, order and cycles, and their Backpack
+  instantiations, come from the plan. Plan ids map to elaborated ids by
+  package id, not package name.
+- Backpack's mix-in linking and component configuring move to a new
+  package, =Cabal-syntax-backpack=, so the component plan can do them
+  without =Cabal=.
+- Library and build-tool dependencies are planned with the solver's
+  separate qualifiers for each.
+For this backend, it is the plan that cabal-sandstone would read instead
+of =ElaboratedInstallPlan=. It replaces the same code that the fork's
+=solveProjectPlan= / =elaborateProjectPlan= split changed, so merging it
+into =cabal-build-backend= is likely to conflict there (not trial-merged
+yet; [[#pull-request-branches][pull request branches]]).
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
@@ -4770,6 +4793,8 @@ Later. Every change in the forks is committed on its working branch:
   - TODO: likewise, once [[https://github.com/haskell/cabal/pull/5100][cabal#5100]] ("Separate GenericPackageDescription
     from PackageDescription", John's =separate-pkg-desc=) is merged, merge
     cabal's =master= into =cabal-build-backend=. Not trial-merged yet.
+  - TODO: likewise once [[https://github.com/haskell/cabal/pull/12679][cabal#12679]] (John's =per-component-plan=, which
+    builds on the two above) is merged; see [[#component-level-plan][the component-level plan]].
 - sandstone: [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::cbff1bd..cabal-sandstone][cabal-sandstone]]. It adds the =abi= output and drops it again,
   and one commit collects unrelated fixes; put the final tree on a new
   branch with commits regrouped by topic, and keep the working branch,
