@@ -319,7 +319,8 @@ readExtraSourceCommands configuredDirectory = do
 plannedRegistrationBuilder :: IO ()
 plannedRegistrationBuilder = do
   unitName <- getEnv "unitName"
-  entry <- T.pack <$> getEnv "entry"
+  entryPath <- getEnv "entryPath"
+  entry <- T.readFile entryPath
   outputPath <- getEnv "out"
   createDirectoryIfMissing True outputPath
   T.writeFile (outputPath </> unitName <> ".conf") entry

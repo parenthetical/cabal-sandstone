@@ -460,6 +460,7 @@ projectBuilder = do
                           Right registration <- lift $ insertDerivation remoteStoreOps $
                             builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
                               [ ("unitName", textWithoutContext unitName)
+                              , ("passAsFile", textWithoutContext "entry")
                               , ("entry", entry)
                               ]
                           pure (Just (built (opaque registration)))
