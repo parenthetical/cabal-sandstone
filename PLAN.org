@@ -591,7 +591,68 @@ What's left: make Nix's resolution cheaper ([[#upstream-bugs][the upstream bugs]
 with memoization per top-level call, about eleven rewrite passes per
 resolved derivation, and one 611 ms step for reflex's unit derivation),
 or record unresolved entries with their input realisations in Nix and
-validate those. Both are Nix changes, and there is no Nix fork here.
+validate those. Both are Nix changes, in [[#next-nix-no-op-build][the Nix fork]].
+
+** Nix: a cheap build with nothing to do
+:PROPERTIES:
+:CUSTOM_ID: next-nix-no-op-build
+:END:
+
+Added 2026-11-30. A =nix build= of reflex's =project.drv.drv^out^out= with
+everything built takes 2.04 s ([[#measurements-no-op-build][a build with nothing to do]]), and the
+backend can't skip it ([[#next-skip-current-result][skip nix build when the result is current]]). The
+goal: that build costs time in the number of derivations. The work goes
+into our Nix fork, the submodule [[file:nix-fork][nix-fork]] (=git@github.com:parenthetical/nix.git=),
+on its branch =cabal-sandstone=, which starts at 88907193, the
+=2.36-maintenance= merge that the machine's daemon runs and
+[[file:default.nix::222][default.nix:222]] pins. The Nix sources cited elsewhere in this file are
+hnix-store's submodule at f8ea121; check each code path in the fork.
+
+Steps:
+- Build Nix from the submodule: [[file:default.nix::222][default.nix:222]]'s =nix= takes the
+  submodule instead of =github:NixOS/nix=, with a =nix-fork-source= input in
+  [[file:flake.nix][flake.nix]] like the other forks', and [[file:flake.lock][flake.lock]] updated with it.
+  The test daemon ([[file:test/test-daemon.sh][test/test-daemon.sh]]) runs that =nix=.
+- Find the cause before changing code. The test daemon runs as the user,
+  so =perf record -g= and =-vvvvv= work on it. Which callers run
+  =tryResolve= and =applyRewrites= again for a derivation that was resolved
+  already (9,795 rewrite passes for 867 resolutions), and what the 611 ms
+  step that loads reflex's unit derivation does.
+- First fix: memoize resolutions, unresolved derivation to resolved
+  derivation and path, for a =Worker='s lifetime. A derivation is resolved
+  after its inputs' goals finished, so an entry doesn't change during the
+  build. Callers outside a build keep =resolveDerivation='s memo per call
+  ([[file:hnix-store/upstream-nix/src/libstore/outputs-query.cc::67][outputs-query.cc:67-108]]).
+- Later, if the memo isn't enough: an unresolved derivation's build trace
+  entry records the input realisations it depends on, and a build checks
+  those instead of resolving. A schema and semantics change, to discuss
+  upstream first.
+- Each finding and fork commit goes into [[#upstream-bugs][the upstream bugs]] entry; the
+  measurements before and after go next to [[#measurements-no-op-build][a build with nothing to do]].
+
+Correctness: Nix's =tests/functional/ca= and =tests/functional/dyn-drv=
+through meson in the fork, and this repository's tests in the test store
+([[file:test/run-tests.sh][test/run-tests.sh]], or =test/test-store.sh test/NAME.sh=). The tests that
+need the machine's daemon (=test/cabal-build-backend*.sh=,
+[[file:test/older-compiler.sh][test/older-compiler.sh]], [[file:test/self-build.sh][test/self-build.sh]]) can't use the fork without
+replacing the machine's =nix-daemon=, which needs root: don't.
+
+Effect, measured with 88907193 and with the fork, each in a test store
+of its own (=TEST_STORE_ROOT=), since =cabal build= with the backend reads
+units through links into =/nix/store= and can't use a test store:
+- Build a project there with =test/test-store.sh test/build-fixture.sh
+  DIRECTORY=: reflex at 0db0b36a first; if its dependencies don't resolve
+  with the test package index, [[file:test/fixtures/hackage-dependency][the hackage-dependency fixture]] or the
+  aeson one of [[file:test/aeson-dependency.sh][test/aeson-dependency.sh]].
+- Time =nix build --no-link --store "unix://$TEST_DAEMON_SOCKET?root=$TEST_STORE_ROOT"=
+  on the project's =…-project.drv.drv^out^out= five times with everything
+  built.
+- One more run with =-vvvvv= and a timestamp per line: count the
+  =rewriting the derivation= lines and the =resolving derivation '…':
+  created= lines, and sum the =worker event loop worked goal … for N ms=
+  times by goal type, with the slowest step.
+- Effective: the time and the rewrite passes go down, and the
+  resolutions stay about one per content-addressed derivation.
 
 ** GHC: which modules need their imports' objects
 :PROPERTIES:
