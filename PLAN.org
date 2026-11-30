@@ -3644,8 +3644,181 @@ adds:
 For this backend, it is the plan that cabal-sandstone would read instead
 of =ElaboratedInstallPlan=. It replaces the same code that the fork's
 =solveProjectPlan= / =elaborateProjectPlan= split changed, so merging it
-into =cabal-build-backend= is likely to conflict there (not trial-merged
-yet; [[#pull-request-branches][pull request branches]]).
+into =cabal-build-backend= conflicted there ([[#component-plan-merge][merging it into the fork]]).
+
+*** Merging it into the fork
+:PROPERTIES:
+:CUSTOM_ID: component-plan-merge
+:END:
+
+On 2026-11-30 John asked to merge =per-component-plan= (=c68480eb6=) into
+=cabal-build-backend= (=634aed37a=) now, before it lands upstream. Seven
+files conflicted. Two ideas met, and the merge keeps both:
+- The PR makes the data structure that planning hands a backend (the
+  component plan). The fork makes the backend interface that takes a
+  plan ([[#every-build-through-backend][every build through a backend]]). They are two halves of one
+  design; how they fit in detail is still open.
+- Both take paths out of the plan, at different layers. The fork's
+  =bef56cf= ("Make a plan without a store") turned =elabInstallDirs= into
+  a function of the shared config's optional store, since the store
+  belongs to the host backend. The PR's component plan has no paths, but
+  its =elaboratePlanInstantiations= still wrote install directories into
+  the elaborated plan from a mandatory =StoreDirLayout=. The merge keeps
+  the fork's rule: =elaboratePlanInstantiations= takes only the component
+  plan and the elaborated plan, and elaboration needs no store.
+- Instantiation is the PR's: driven by the component plan, inside
+  =elaborateInstallPlan=. The fork's separate =instantiateInstallPlan=
+  step in =elaborateProjectPlan= is gone.
+- The rest are mechanical: the fork's =flags= argument to =buildExe= and
+  =buildFLib= next to the PR's component name; the fork's optional
+  inplace bin directory with the PR's =cid_map=; =ComponentNameOf= in the
+  fork's =movedExePath= call; =libraryInstalledPackageInfo= (the fork's)
+  takes the =LibraryName= that the PR added, since components are now
+  anonymous. The main repository needs =Cabal-syntax-backpack= in
+  =cabal.project= and =default.nix=.
+
+*** cabal-sandstone on the component plan
+:PROPERTIES:
+:CUSTOM_ID: sandstone-on-component-plan
+:END:
+
+John's direction (2026-11-30): cabal-sandstone should read the component
+plan instead of =ElaboratedInstallPlan=, even before it's clear that it
+can; finding out where it can't is part of the point. Today the project
+builder (=Project.hs=) reads, per unit:
+- What the component plan has: the graph (=plannedComponentDeps=), the
+  packages built whole and why (=PlannedPackage=,
+  =NotPerComponentReason=), each component's =PackageDescription= and
+  =Component=, flags, solver id, Backpack's =LinkedComponent= (module
+  shapes, for re-exports) and the instantiations with their includes.
+- What it doesn't have, and comes from elaboration:
+  - the configure arguments (=configureArguments= in =Project.hs=, through
+    =setupHsConfigureFlags=): optimisation, profiling, program paths and
+    arguments, stanzas, from the project's per-package config;
+  - cabal's hashed unit ids (=elabUnitId=), which name the derivations
+    and the waits between units; the plan has solver and component ids;
+  - the source hash and the revised =.cabal= file
+    (=elabPkgSourceHash=, =elabPkgDescriptionOverride=);
+  - the setup script style and its Cabal version.
+So the component plan says /what/ to build; the project's /how/ is added
+by elaboration. Two ways to close the gap: cabal-sandstone takes the
+component plan plus the project config and does that last step itself
+(duplicating a slice of elaboration), or the component plan grows a
+per-component configuration (a change to John's PR). Each item that
+forces one or the other is worth recording here as it's found.
+John's framing (2026-11-30): every =Elaborated*= type is backend-specific.
+=ElaboratedInstallPlan= is the host backend's lowering of the component
+plan, with its paths, store and =Setup= flags; it isn't a shared format
+that other backends should read. So the first way is the intended one:
+cabal-sandstone lowers the component plan itself, into its own
+derivation graph, and shares code with the host backend's elaboration
+(such as what fills in =GhcOptions=) rather than its types. The point
+is reusable code that each backend uses or doesn't, as it sees fit, not
+an intermediate format every backend has to go through. Our Nix backend
+wants to reuse the Cabal ecosystem's code as much as possible, so it
+would reuse the GHC flags logic. cabal-buck2 wants to leverage the
+Haskell rules of Buck2's prelude (Meta's, extended in
+simonmar/haskell-buck2; rules_haskell is the Bazel counterpart), which
+make the GHC commands themselves, so it wouldn't. haskell.nix is another
+backend that wouldn't: it works in the Nix language, not only at the
+derivation layer, and re-implements configure flags and the like there
+([[file:haskell.nix/builder/comp-builder.nix][builder/comp-builder.nix]]). So the GHC flags
+logic would have two users, cabal's own =dist-newstyle= builds (the host
+backend) and ours, and two backends that don't use it, haskell.nix and
+cabal-buck2. The split doesn't follow Nix or not: one Nix backend uses it
+and one doesn't, and so do the two others. It follows whether a backend
+wants to reuse the Cabal ecosystem's code or the build system's own
+rules. What then
+belongs in the shared component plan is only what every backend needs
+and the project decides.
+
+cabal-buck2 ([[https://github.com/simonmar/cabal-buck2][simonmar/cabal-buck2]], [[https://github.com/haskell/cabal/issues/12456][cabal#12456]]) has the same split.
+It reads from =Elaborated*=:
+- The plan's structure: which packages are local or built in place
+  (=elabLocalToProject=, =elabBuildStyle=), library, executable and setup
+  dependencies, and source locations (=elabPkgSourceLocation=). The
+  component plan has these, except which packages are local to the
+  project, which is the project's knowledge.
+- The configuration: it configures every package it builds in-process,
+  with =setupHsConfigureFlags= on the elaborated package and
+  =elabProgramArgs=, =elabProgramPathExtra= and =elabTestTestOptions=. The
+  same gap as ours.
+- Store paths: =elabInstallDirs= for the binaries of prebuilt tools,
+  which the fork no longer stores in the plan; it would follow the host
+  backend's store either way.
+The component plan helps it more than us. Its biggest limit is one
+version per package name, as its Buck2 targets are named by package
+(=builtLocalPackages= stops on duplicates under =--source-deps=); the
+plan's unique identifiers lift it, as John's #4087 comment says. We name
+everything by unit id already. Its =BuildSpec= is per package with the
+components inside, which map onto the component plan's nodes.
+But cabal-buck2 uses the released =cabal-install ==3.18.1.0=, not a fork,
+so it can't read the component plan until John's PR, and #5100 and
+#12669 under it, are in a release. Two quite different backends would
+both read the plan and both hit the same per-component configuration
+gap, which argues for the plan carrying that configuration rather than
+each backend deriving it again.
+
+Where elaboration lives, in the merged tree:
+- All of elaboration's code is in cabal-install: =elaborateInstallPlan=
+  and =elaboratePlanInstantiations= in =ProjectPlanning.hs= (4,600 lines),
+  the =Elaborated*= types in =ProjectPlanning/Types.hs= (1,062), and
+  =setupHsConfigureFlags=, which turns a unit into =Setup configure=
+  flags and which both we and cabal-buck2 call. So does everything about
+  the project: which packages are local, per-package config, source
+  hashes, build styles, and the store (now the host backend's).
+- It is written in the =Cabal= library's terms. An elaborated package is
+  a =Setup configure= filled in ahead of time: =ConfigFlags=,
+  =InstallDirs= and =PackageDBStack= (=Distribution.Simple.*=), the
+  =Compiler= and =ProgramDb=, =BuildWay=, a few queries of
+  =Distribution.Simple.GHC= and =Configure=, =LocalBuildInfo= and
+  =PackageIndex= helpers. Package descriptions and their finalising come
+  from =Cabal-syntax=.
+- John's PR moves the part without the project down a layer: the
+  component graph, Backpack's mix-in linking (=ConfiguredComponent=,
+  =LinkedComponent=, =ModuleShape=, now in =Cabal-syntax-backpack=) and
+  the instantiations, in =ComponentPlan= (802 lines, =cabal-install-solver=),
+  which needs only =Cabal-syntax= and =Cabal-syntax-backpack=. What stays
+  in cabal-install's elaboration is the configuration: flags, programs,
+  the compiler, hashes, paths. That is the =Cabal= dependency, and the
+  same gap as above.
+
+To think about:
+- John (2026-11-30): longer term, the =Cabal= library is the legacy
+  library for custom =Setup.hs= builds. So the plan, and the planning
+  that makes it, shouldn't depend on it; =Cabal= is what one kind of
+  unit's build runs. cabal-install depending on =Cabal= is often
+  overkill: most of what it takes from it (the configure flags, programs,
+  install directories) are types for talking to =Setup configure=, which
+  only custom-setup units need. Better for both cabal-install and a
+  backend to depend on the smaller, more audited libraries, =Cabal-syntax=
+  and =Cabal-syntax-backpack=, rather than cabal-install depending on
+  =Cabal=. That makes the next question a goal
+  rather than an option.
+- But not all of =Cabal= is legacy. Even a backend that wants none of
+  =dist-newstyle='s paths and the rest of =Setup='s baggage can use the
+  code that turns a component into GHC's flags (=componentGhcOptions= and
+  =GhcOptions=; the fork already made =GhcOptions= a record with =Binary=,
+  see the [[file:CABAL_UPSTREAMING_PLAN.org][upstreaming plan]]). That is domain knowledge we'd otherwise
+  re-implement ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]). If only it could be
+  separated from the paths and the rest. John (2026-11-30) doesn't want
+  yet another data structure for that: =GhcOptions= is already the one,
+  so the separation is in the code that fills it in, not a new type.
+- If the component plan carries each component's configuration, can it
+  be said without =Distribution.Simple= types such as =ConfigFlags=? If
+  so, a backend could read the plan without the =Cabal= library at all,
+  and so could a planner in a derivation that links less.
+- Which part of the configuration is the project's choice (optimisation,
+  profiling, flags, program arguments, stanzas) and which is the
+  backend's (paths, package databases, the store, the compiler's
+  location)? Only the first belongs in a backend-independent plan; the
+  fork's =configureArguments= already drops package databases, install
+  directories and the build directory for this reason.
+- Unit ids: cabal's hashed =elabUnitId= mixes the configuration into the
+  identity. If the plan has the configuration, the backend could hash
+  it itself, or the plan could carry the ids.
+- What "local to the project" means for a plan that every backend reads:
+  cabal-buck2 builds local packages differently, we don't.
 
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
