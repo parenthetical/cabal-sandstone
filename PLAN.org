@@ -554,6 +554,37 @@ don't meet, and each builds what only the other built. Until then, run
 ghcid with the backend, as =nix-shell -A shell= sets it, or plain cabal
 with a =--builddir= of its own.
 
+** Skip nix build when the result is current
+:PROPERTIES:
+:CUSTOM_ID: next-skip-current-result
+:END:
+
+Added 2026-11-30. A build with nothing to do spends 2.04 s of its 2.3 s
+in =nix build=, which walks the whole derivation graph ([[#measurements-no-op-build][a build with
+nothing to do]]). =buildUnitsCommand= can return without it when the
+result link already points to the installable's output: between
+computing =installable= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::318][BuildUnits.hs:318]]) and running =nix build=
+([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::331][BuildUnits.hs:331]]). The cabal fork doesn't change.
+
+The check asks the store, so it holds whatever happened to the link or
+the store in between:
+- Query the realisation of =project.drv.drv^out=, the generated
+  =project.drv=, and check that the path is valid.
+- Query the realisation of that derivation's =out=, check that the path
+  is valid, and compare it with the result link's target.
+- Any missing realisation, invalid path or mismatch runs =nix build= as
+  now.
+The validity checks are needed because Nix 2.36 keeps build trace
+entries of outputs that garbage collection deleted ([[#upstream-bugs][the upstream bugs]]).
+A valid output's closure is valid, so the units it links are there.
+
+hnix-store doesn't implement =QueryRealisation= (=notYet= in
+[[file:hnix-store/hnix-store-remote/src/System/Nix/Store/Remote/Serializer.hs::1215][Serializer.hs:1215]]), so the first step is adding it to our hnix-store
+fork; =isValidPath= exists ([[file:hnix-store/hnix-store-remote/src/System/Nix/Store/Remote/Client.hs::297][Client.hs:297]]). Expected: a build with
+nothing to do in about 0.3 s instead of 2.3 s, not measured. Rejected
+(the user, 2026-11-30): a file that records which installable the link
+came from, since it can go stale.
+
 ** GHC: which modules need their imports' objects
 :PROPERTIES:
 :CUSTOM_ID: next-ghc-objects-needed
