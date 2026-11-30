@@ -30,17 +30,17 @@ import Data.Text.IO qualified as T
 import Sandstone.StringContext (ContextText, textWithoutContext)
 import Distribution.Pretty (prettyShow)
 import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
+import Distribution.PackageDescription (Benchmark (benchmarkName), TestSuite (testName), benchmarks, testSuites)
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Parsec (eitherParsec)
 import Distribution.Simple (defaultMainWithSetupHooksArgs)
+import Distribution.Simple.Utils (tryFindPackageDesc)
 import Distribution.Types.BuildType (BuildType (Simple))
 import Distribution.Verbosity (defaultVerbosityHandles)
 import Distribution.Simple.Compiler (PackageDBX (GlobalPackageDB, SpecificPackageDB))
 import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatabases, writePersistBuildConfig)
-import Distribution.Types.ComponentName (ComponentName (CBenchName, CTestName))
-import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
-import Distribution.Types.TargetInfo (TargetInfo (targetCLBI))
-import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (componentLocalName))
-import Distribution.Utils.Path (makeSymbolicPath)
+import Distribution.Utils.Path (makeSymbolicPath, relativeSymbolicPath)
 import System.Directory
 import System.Environment (getEnv, setEnv)
 import System.FilePath ((</>))
@@ -109,6 +109,9 @@ data InstallInputs = InstallInputs
   -- ^ Whether the unit is a library, which gets an entry in a package
   -- database.
   , installName :: Text
+  , installHaddockArguments :: [ContextText]
+  -- ^ The flags and component targets of @Setup haddock@. Empty when the
+  -- unit has no haddock targets.
   }
 
 -- | The variables that the builder reads, next to those that every
@@ -132,6 +135,7 @@ installEnvironment inputs =
   , ("setupPackageDatabase", maybe "" id (setupPackageDatabase (installSetupDependencies inputs)))
   , ("isRegistered", if installIsRegistered inputs then "1" else "")
   , ("installName", textWithoutContext (installName inputs))
+  , ("haddockArguments", argumentLines (installHaddockArguments inputs))
   ]
   where
     configuredUnit = case installConfiguration inputs of
@@ -231,6 +235,7 @@ installUnitBuilder = do
   setupPackageDatabasePath <- getEnv "setupPackageDatabase"
   isRegistered <- not . null <$> getEnv "isRegistered"
   name <- T.pack <$> getEnv "installName"
+  haddockArguments <- fromArgumentLines . T.pack <$> getEnv "haddockArguments"
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
 
@@ -278,13 +283,18 @@ installUnitBuilder = do
   runSetup $
     ["build"]
       <> (if isBuiltPerModule then ["--haskell-modules-are-built", "--extra-sources-are-built"] else [])
+  unless (null haddockArguments) $
+    runSetup ("haddock" : haddockArguments)
   runSetup ["copy", "--destdir=" <> T.pack destination]
 
   createDirectoryIfMissing True outputPath
   hasInstalledFiles <- doesDirectoryExist (destination <> prefix)
   when hasInstalledFiles $
     callProcess "cp" ["-r", destination <> prefix </> ".", outputPath </> "."]
-  when isBuiltPerModule $ copyTestAndBenchmarkExecutables outputPath
+  copyTestAndBenchmarkExecutables outputPath
+  let configurationOutput = outputPath </> "configuration"
+  createDirectoryIfMissing True configurationOutput
+  copyFile "dist/setup-config" (configurationOutput </> "setup-config")
 
   when isRegistered $ do
     runSetup ["register", "--gen-pkg-config=" <> T.pack registration]
@@ -299,6 +309,9 @@ installUnitBuilder = do
         forM_ entries $ \entry -> copyFile (registration </> entry) (packageDb </> entry)
       else copyFile registration (packageDb </> T.unpack name <> ".conf")
 
+  -- REPL reuses generated sources and the objects of internal libraries and
+  -- C sources, which the configure derivation's dist tree doesn't have.
+  callProcess "cp" ["-r", "--no-preserve=mode", "dist", outputPath </> "build"]
   replaceInFiles (T.encodeUtf8 (T.pack prefix)) (T.encodeUtf8 (T.pack outputPath)) outputPath
 
 -- | Put the configure derivation's build directory and configuration in
@@ -317,20 +330,22 @@ takeConfiguredUnit buildDirectory configurationDirectory packageDatabase = do
   -- .cabal file newer than the configuration and configure again.
   writePersistBuildConfig Nothing (makeSymbolicPath "dist") withInstalledDependencies
 
--- | @Setup copy@ doesn't install test suites and benchmarks, so their
--- executables are copied to @bin@ from the build directory, where cabal
--- runs them from. A detailed test suite runs a stub executable.
+-- | @Setup copy@ doesn't install test suites and benchmarks, so copy their
+-- executables to @bin@. A detailed test suite runs a stub executable. Read the
+-- package description rather than setup-config, which an older Setup writes
+-- with an incompatible Cabal.
 copyTestAndBenchmarkExecutables :: FilePath -> IO ()
 copyTestAndBenchmarkExecutables outputPath = do
-  buildConfig <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
-  let executableNames =
-        [ executable
-        | target <- allTargetsInBuildOrder' (localPkgDescr buildConfig) buildConfig
-        , executable <- case componentLocalName (targetCLBI target) of
-            CTestName name -> [prettyShow name, prettyShow name <> "Stub"]
-            CBenchName name -> [prettyShow name]
-            _ -> []
-        ]
+  packageFile <- tryFindPackageDesc builderVerbosity Nothing
+  package <- readGenericPackageDescription builderVerbosity Nothing (relativeSymbolicPath packageFile)
+  let packageDescription = flattenPackageDescription package
+      executableNames =
+        concat
+          [ [name, name <> "Stub"]
+          | suite <- testSuites packageDescription
+          , let name = prettyShow (testName suite)
+          ]
+          ++ [prettyShow (benchmarkName benchmark) | benchmark <- benchmarks packageDescription]
   forM_ executableNames $ \name -> do
     let built = "dist" </> "build" </> name </> name
     exists <- doesFileExist built

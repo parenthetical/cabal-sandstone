@@ -362,11 +362,6 @@ As [[#axes][the axes]] say, these come before fixes for single packages:
 - The toolchain from the backend: [[#next-backend-toolchain][its own section]].
 - Registration after the link ([[#known-gaps][the known gaps]]): [[#backend-end-design][the end design]] removes the
   store for our backend.
-- Tests of a unit with a custom =Setup.hs=: copy the test and benchmark
-  executables of units built whole too ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), and for a
-  Setup built with Cabal older than 3.19, which doesn't take
-  =--test-executable-directory=, put them where it looks
-  (=dist/build/NAME/NAME=).
 - The rest of [[#compatibility-next-steps][the harness's next steps]].
 
 ** Cabal changes that would help the backend
@@ -444,12 +439,11 @@ smaller; the rest are mostly about correctness.
   their programs.
 - *A structured backend protocol*: [[#backend-follow-ups][the follow-ups]] (requests over a pipe,
   a versioned protocol).
-Later: cabal doesn't give haddock targets to the backend; a record of
-Cabal's haddock call would build them per unit. How cabal gets the docs
-back from the backend needs a design; left for later on 2026-11-28. Further out, Cabal
-describes its own steps as rules ([[#hooks-rules-as-graph][Cabal's hooks rules as the graph
-format]]), John's direction, which most of the changes above lead
-towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
+Haddock targets now go to the backend, whose install derivations return
+their documentation; [[#backend-follow-ups][the follow-ups]] have the design and test
+results. Further out, Cabal describes its own steps as rules
+([[#hooks-rules-as-graph][Cabal's hooks rules as the graph format]]), John's direction,
+which most of the changes above lead towards. [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][Doing it properly]] matters for upstreaming, not for our
 derivations.
 
 John's open Cabal issues and unmerged pull requests, read on 2026-11-29
@@ -2300,15 +2294,6 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   install output.
 - A module with splices waits for the objects of every module it imports
   and for every installed dependency ([[#import-splice][Import splice]]).
-- *Tests of a unit with a custom =Setup.hs=.* =cabal test= runs the
-  package's own Setup, as plain cabal does. The backend builds such a
-  unit whole, and its install derivation copies test and benchmark
-  executables only for units built per module
-  ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::250][InstallUnit.hs:250]]), so the executable isn't anywhere. The fork
-  passes the executable directory as =--test-executable-directory=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4365][ProjectPlanning.hs:4365]]), which a Setup built with Cabal older than
-  3.19 doesn't get, and without it Setup looks in its own =dist/build=
-  ([[file:cabal/Cabal/src/Distribution/Simple/Test/ExeV10.hs::66][ExeV10.hs:66]]), where cabal didn't build anything.
 - *Registration after the link.* The backend links an installed unit
   into the project's store with =nix-store --realise --add-root=
   ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::296][BuildUnits.hs:296]]), and cabal registers the units afterwards. cabal
@@ -3126,6 +3111,10 @@ which =ghc --make= loads once. Memory: at most 18 ghc processes with
 3.8 GB for the backend, 10 with 1.9 GB for cabal. Measured with
 [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]].
 
+Michael Peyton Jones measured cabal-buck2 on more cases and projects on
+2026-11-29; [[#cabal-buck2-comparison][cabal-buck2 next to this backend]] has his cases and the two
+causes above next to Buck2's answers to them.
+
 ** What -fobject-determinism costs
 :PROPERTIES:
 :CUSTOM_ID: object-determinism
@@ -3597,6 +3586,54 @@ system package manager runs cabal's build plan, with =Setup= flags,
 pkg-config dependencies and Hackage hashes as data in =plan.json=, on
 the condition that =plan.json= becomes a stable, documented format
 ([[#next-fork-changes][the Cabal changes]]).
+
+[[https://github.com/haskell/cabal/issues/12456][cabal#12456]] (RFC: Buck2 backend, Simon Marlow, opened 2026-10-14) is
+where upstream discusses the backend interface now. Simon proposes a
+versioned =plan.json= after =cabal build --only-dependencies=. John
+announced this project there on 2026-11-26. Andrea Bedini's comment of
+2026-11-30, from haskell.nix's experience: =plan.json= doesn't have
+enough to repeat cabal-install's build (=PROG-options=), it has install
+paths that another backend can't use, and it guarantees nothing unless
+cabal-install builds from the same data. How this backend stands on
+the three:
+- It gets the =ElaboratedInstallPlan= and the =ElaboratedSharedConfig=
+  in =BuildUnitsRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::238][BuildBackend.hs:238]]) and renders a unit's
+  flags with cabal-install's =setupHsConfigureFlags= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::562][Project.hs:562]]),
+  so it doesn't read =plan.json=.
+- The elaborated plan has the host's paths too. =projectRelativePlan=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::265][BuildBackend.hs:265]]) and =configureArguments= take them out.
+- The host builder doesn't go through the backend interface yet
+  ([[#every-build-through-backend][every build through a backend]]), and the request's format is the
+  fork's types with a =Structured= hash, not a documented one. A backend
+  that doesn't link the same cabal-install can't read it.
+
+** Two external backends from one build spec
+:PROPERTIES:
+:CUSTOM_ID: common-build-spec
+:END:
+
+Later, after [[#backend-follow-ups][the follow-up refactorings]] that make cabal itself follow
+[[#backend-ideals][the ideals]]. The external protocol is still =BuildUnitsRequest= with a
+=Structured= encoding ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::238][BuildBackend.hs:238]]), so an independent backend has to link the same
+cabal-install types. A second external consumer would test the boundary
+instead of extending it for cabal-sandstone alone.
+
+Use John's [[#component-level-plan][component-level plan]] as this common spec: a versioned,
+backend-neutral component graph between the solver's package-level plan
+and =ElaboratedInstallPlan=, informed by cabal-buck2's =BuildSpec=
+([[https://github.com/simonmar/cabal-buck2/blob/master/src/Distribution/Client/Buck2/Spec.hs][Spec.hs]]), which Simon offered as Buck2's required information in
+[[https://github.com/haskell/cabal/issues/12456][cabal#12456]]. The toolchain is a separate input value, and the graph has
+no installation paths or Nix and Buck2 concepts. Buck2 and cabal-sandstone
+then build [[file:test/fixtures/two-packages][two-packages]], one =hsc2hs= case and one =build-tool-depends= case
+from the same representation. Missing or wrongly rendered fields change
+the common spec, not a backend-specific side channel.
+
+Done when two external backends build the same fixtures from the same
+data. Then the host backend consumes it too, which answers Andrea
+Bedini's objection to =plan.json=: cabal-install doesn't consume that
+projection either. The higher-order module graph stays out of this
+step; Buck2's dynamic actions and Nix's dynamic derivations remain
+backend-specific.
 
 ** A component-level plan between the solver and the backend
 :PROPERTIES:
@@ -4090,24 +4127,67 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::948371f4cee010b39f8d58e26a58e11724e33853][948371f]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::447b651eff97cd0e350839e2cfa3875174976688][447b651]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ea70314908781f46ae9cd4dbc133de345047de28][ea70314]]; [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::506a4fd985c96819b07f00c3cd3050d39f893a05][506a4fd]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::043a286ccb09f37d8bd494358615b8fa223cc760][043a286]]).
   =BuildBackendOperations= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::57][Operations.hs:57]]) has the status, build,
   environment and executable operations, with =hostBuildBackend= and
-  =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::123][Operations.hs:123]]); the toolchain stays outside
+  =programBuildBackend= ([[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs::134][Operations.hs:134]]); the toolchain stays outside
   it ([[#backend-questions-for-john][the questions for John]]).
   - Our build operation runs =build-units= on every =cabal build=, with
-    every configured unit of the plan except those with a =repl= or
-    =haddock= target. =nix build --out-link= makes
-    =dist-newstyle/build-backend/result= the build's only root, which has
-    a link to each unit's installed files. A plan for our backend is made
-    without a store, so no unit is =Installed=, and =rebuildTargets=
-    runs for the host backend only.
-  - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::479][ProjectBuilding.hs:479]]) runs the tests,
-    benchmarks, repls and haddocks on the host, one unit after the other:
-    =runBuildBackendUnitTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::786][UnpackedPackage.hs:786]]) configures the
-    unit in its build directory with the environment operation's package
-    database as the inplace database, and reads the installed packages
-    from it with =ghc-pkg dump=. Nothing is built or registered on the
-    host. =unit-environment= builds that database from the dependencies'
+    every configured unit of the plan. =nix build --out-link= makes
+    =dist-newstyle/build-backend/result= the build's only root, which has a
+    link to each unit's installed files. A plan for our backend is made
+    without a store, so no unit is =Installed=, and =rebuildTargets= runs for
+    the host backend only.
+  - Then =runBuildBackendTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding.hs::482][ProjectBuilding.hs:482]]) runs the tests,
+    benchmarks and repls and presents the returned haddocks on the host, one
+    unit after the other. Tests and benchmarks use the backend's
+    =configuration/setup-config= and executable paths, without a second
+    configure. The install derivation
+    returns that configuration in each unit's result, and the environment
+    operation names it. =runBuildBackendUnitTargets= relocates its working
+    and dist directories, replaces its package databases with the environment
+    operation's database, and restores the plan's program paths and variables.
+    The existing =Setup test= and =Setup bench= runners keep test selection,
+    options, wrappers, =detailed-0.9= logs, coverage, summaries and exit
+    statuses. A Setup with an older Cabal keeps its raw configuration and
+    copies the returned executables to its own =dist/build=; it doesn't
+    reconfigure either.
+  - Repl uses the returned configuration and built =dist= tree too. The tree
+    contains generated sources and the objects that C sources and internal
+    libraries need; linking only the configure derivation's tree would make
+    Cabal compile those on the host. A current configuration moves to the
+    unit's writable dist-newstyle directory. An older external Setup reads its
+    raw configuration from that directory and its artifacts from the package's
+    =dist=, the directory recorded in that configuration. Cabal keeps target
+    selection, preprocessing, =--with-repl=, REPL options and GHCi invocation;
+    the backend does not get a repl operation. =unit-environment= builds the
+    dependency database from the dependencies'
     outputs in the result (=dependencyPackageDatabase=,
-    [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::125][BuildUnits.hs:125]]) and links it in the unit's environment directory.
+    [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::180][BuildUnits.hs:180]]) and links it in the unit's environment directory.
+    [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks test and benchmark selection,
+    options, wrappers, working directories, success and failure, and repl for
+    a library, an executable's internal library, test and benchmark targets,
+    an older custom Setup, a generated =.hsc= source, C objects and
+    =build-tool-depends=. A second repl builds nothing, and its wrapper gets
+    the backend's programs before the user's =PATH=.
+    [[file:test/cabal-build-backend-ld-on-path.sh][cabal-build-backend-ld-on-path.sh]] checks that tests,
+    benchmarks and repl don't run a compiler on the host's =PATH=, and that
+    the host backend's repl still configures and starts.
+  - Haddock runs in the unit's install derivation after =Setup build=. Done
+    on 2026-11-30 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::d123e5290558521b0716d2ad0adf21692fcf6401][d123e52]]).
+    =haddockArguments= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::397][Project.hs:397]])
+    renders =setupHsHaddockFlags= and the exact =elabHaddockTargets=, with
+    Cabal-version filtering for a custom =Setup.hs=. Stylesheets and resource
+    directories are store inputs. Per-module units use their full sources for
+    haddock instead of the skeleton whose modules are empty. The returned
+    =build/doc/html= tree keeps Cabal's main and named library, executable,
+    test and benchmark paths. =unit-environment= returns that root
+    independently of the REPL and test purpose, so combined targets use the
+    same artifacts. Cabal returns =DocsOk= without a host configure or
+    haddock, copies a requested output directory, opens the component's
+    returned index, and merges a package's units before creating its
+    for-hackage tarball. [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks those paths and behaviors,
+    including a custom =Setup.hs=, a no-op second haddock and haddock flags.
+    [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]] checks backend haddock with failing host
+    compilers and ordinary host-backend haddock. The targeted build and all
+    the backend integration checks passed.
   - The executable operation answers with the store path of a unit's
     executable in the result. =cabal run= uses it, and =list-bin= builds
     its target first.
@@ -4127,9 +4207,48 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     derivation" otherwise, which says whether anything is left to build
     but not which units.
   - Not done yet, or not tested:
-    - =haddock= with our backend configures the unit and runs =Setup
-      haddock= without a build on the host. Before, the host built the
-      unit itself. Not tested.
+    - Coverage doesn't reach test execution. =cabal test --enable-coverage=
+      instruments the test and the libraries selected by =--coverage-for= with
+      HPC. Compilation writes =.mix= files, the test writes a =.tix= file to
+      =HPCTIXFILE= on the host ([[file:cabal/Cabal/src/Distribution/Simple/Test/ExeV10.hs::92][ExeV10.hs:92]]), and
+      =hpc markup= writes =hpc_index.html= ([[file:cabal/Cabal/src/Distribution/Simple/Hpc.hs::122][Hpc.hs:122]]). The backend should build the
+      instrumented units and return the =.mix= artifacts; Cabal keeps test
+      execution and report generation. This doesn't require tests in
+      derivations.
+      The configure derivation currently fails because
+      =dist/build/extra-compilation-artifacts/hpc/dyn/mix= doesn't exist. In
+      =buildHaskellModules=, =WriteHaskellModuleCommands= only records the
+      =GhcCall= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::167][Modules.hs:167]]), but the dynamic-too branch then copies that
+      unexecuted call's dynamic =.mix= directory to the vanilla directory
+      ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::351][Modules.hs:351]]). Make that copy a real-compile side effect and expose the
+      HPC directories and duplication between ways as build data for the
+      backend. A compile derivation currently returns only objects and
+      interfaces ([[file:sandstone/src/Sandstone/CompileModules.hs::214][CompileModules.hs:214]]), so extend =ModuleCompileCall= and the module
+      tree to preserve the =.mix= files under each component's
+      =extra-compilation-artifacts/hpc/WAY/mix=. Return the relevant built HPC
+      layout for tests too; =unitEnvironmentCommand= currently returns the
+      build tree only for repls ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::162][BuildUnits.hs:162]]). The existing install and test
+      paths do the rest: =Setup copy= installs a library's extra compilation
+      artifacts ([[file:cabal/Cabal/src/Distribution/Simple/GHC.hs::972][GHC.hs:972]]), and =Setup test= finds covered libraries through their
+      package database entries ([[file:cabal/Cabal/src/Distribution/Simple/Test.hs::151][Test.hs:151]]). Test with a local library covered by a test
+      suite, and check the =.tix= file and a report containing the library's
+      modules.
+    - Multi-repl loads several components into one GHCi session as home units.
+      Planning adds the local dependency closure that GHC requires and marks
+      those units =InMemory= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3462][ProjectPlanning.hs:3462]]). =targetedRepl= makes each
+      =Setup repl= write a unit response file to a shared =multi-out= directory,
+      combines their program paths and starts one GHCi with all the response
+      files ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::514][CmdRepl.hs:514]]). The backend doesn't need a multi-repl operation: it
+      supplies each unit's configuration, generated sources, build artifacts
+      and environment, and Cabal combines them. Those artifacts must coexist
+      for the whole session, and local =InMemory= dependencies must not be
+      treated as ordinary installed dependencies. Test targets with a
+      dependency between the loaded components.
+      This doesn't serialize builds. =buildUnitsWithBackend= already sends the
+      whole plan and all result units in one request ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::93][BuildBackend.hs:93]]), so Nix schedules the build graph. The per-unit loop in
+      =runBuildBackendTargets= prepares host environments only after that
+      build; it must not become a per-unit build loop. Multi-repl isn't
+      supported or tested yet.
     - Every unit's environment directory has links of its own
       (=pkg-config=, the library outputs, the package database), which are
       roots next to the result link.
@@ -4156,30 +4275,14 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     the executable would be, but with our backend that store path isn't
     known before the build. The host backend's =list-bin= keeps cabal's
     behavior.
-  - Tests and =repl= keep the configure on the host, in the unit's build
-    directory (=runBuildBackendUnitTargets=). The environment operation
-    gives it the package database of the unit's dependencies, built on
-    the host with =packageDatabaseBuilder=
-    ([[file:cabal-sandstone/src/CabalSandstone/PackageDatabase.hs::35][PackageDatabase.hs:35]]), instead of the store's =package.db= and
-    =dist-newstyle/packagedb=. *For John to check.*
-    - What it keeps: =Setup test= with =--test-show-details=, the test
-      logs and =detailed-0.9= suites, and =Setup repl=, which reads the
-      =LocalBuildInfo=.
-    - What it costs: a second configure of each unit with tests or a
-      =repl=, on the host, with GHC and =ghc-pkg= realised there, and a
-      configure that can differ from the one in the derivation (another
-      =PATH=, other programs), so a test can see another configuration
-      than the build had.
-    - Reasons to revert: the second configure is slow, or its result
-      differs from the derivation's. The alternatives: cabal runs the
-      test executable from the executable operation in the environment
-      operation's variables, without a configure, which drops
-      =detailed-0.9= and needs cabal's own runner for the logs and the
-      summary; or tests run in derivations ([[#backend-questions-for-john][the questions for John]]).
-    - What would make it better: Cabal writes the =LocalBuildInfo= that
-      the configure derivation made, so that the host reads it instead of
-      configuring again. Its paths name the derivation's build
-      directory, so it needs relocating.
+  - Tests and benchmarks run on the host, in the backend's environment.
+    Cabal keeps their invocation, flags, working directories, logs and
+    summaries; the backend does not get a test or benchmark invocation
+    operation. Running them in derivations remains a separate optional
+    capability ([[#backend-questions-for-john][the questions for John]]). Repl keeps its host configure
+    for now because it needs source and generated files, built libraries,
+    package databases and GHCi flags. Haddock output is build work and should
+    eventually move into the backend.
 - *Change detection in the backend.* Later, and only if a build with
   nothing to do is too slow once the sources stream to the daemon (the
   step above about copies); John weighs in first. Every build call
@@ -4205,38 +4308,67 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   changes, a stat cache of our own, and a cabal-side project monitor
   that decides whether to call the backend (which contradicts that
   cabal keeps no state about builds).
-- *The toolchain as one value.* Half done: the global packages come from
-  the compiler description (=buildBackendGlobalPackages=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4b509872df6f97b9d583148964b39c6fc6925ea9][4b50987]]),
-  and the pkg-config modules still come from a call of their own. Then
-  planning is =solveProjectPlan= and =elaborateProjectPlan= over that
-  value, as in the tool's own planner ([[file:cabal-sandstone/src/CabalSandstone/ProjectPlan.hs][ProjectPlan.hs]]). Small to
-  medium, after [[#backend-questions-for-john][the toolchain's order]] is settled. Moving
-  =readPkgConfigDb='s run of =pkg-config= ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]) out of
-  =cabal-install-solver= into the host backend is also a piece of
-  [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax) that can go
-  upstream.
-- *The environment operation.* Today Cabal derives the =PATH= of the
-  programs it runs from the program search path, the value that also
-  says where cabal looks for programs (=programSearchPathAsPATHVar=,
-  [[file:cabal/Cabal/src/Distribution/Simple/Program/Find.hs::181][Find.hs:181]], used by =updatePathProgDb=, [[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::709][SetupWrapper.hs:709]]). The
-  backend's program database has an empty search path so that cabal
-  doesn't look for programs on the host, which gave =repl= an empty
-  =PATH= until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]] appended the inherited one;
-  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks it with an editor's repl wrapper.
-  Doing it properly:
-  - Cabal keeps the two apart: the search path only says where cabal
-    looks for programs, and a program invocation gets its =PATH= from a
-    value of its own. Can go upstream: a search path with the default
-    works as before.
-  - The backend gives the whole environment: the toolchain, the unit's
-    =build-tool-depends= and the library map's programs, so that Template
-    Haskell that runs =ghc=, =pkg-config= or a build tool finds the
-    backend's program before the host's, and the =ghc= to run, which a
-    program realises only then. With a compiler description that names
-    GHC by deriving path, GHC becomes lazy too.
-  - =repl= keeps the user's =PATH= after the backend's: it's interactive,
-    and editors' wrappers expect it. Tests and benchmarks: [[#backend-questions-for-john][a question
-    for John]].
+- *The toolchain as one value.* Done on 2026-12-01.
+  =BuildBackendToolchain= carries the compiler, platform, programs, global
+  packages and pkg-config modules through =solveProjectPlan= and
+  =elaborateProjectPlan= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::890][ProjectPlanning.hs:890]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::945][ProjectPlanning.hs:945]]). =phaseAcquireToolchain= builds it outside the
+  solver cache ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::655][ProjectPlanning.hs:655]]); the cache stores the solver plan,
+  index state and repositories, and its key includes the toolchain's
+  compiler, platform, program signature, package-database hashes, backend
+  identity and compiler-description input. Program backends decode the
+  compiler description once in =readBuildBackendCompilerDescription=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::216][ProjectBuilding/BuildBackend.hs:216]]), and planning monitors the description's
+  contents. Moving =readPkgConfigDb='s run of =pkg-config=
+  ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/PkgConfigDb.hs::59][PkgConfigDb.hs:59]]) out of =cabal-install-solver= remains a separate
+  piece of [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax).
+- *Host layouts out of shared planning data.* Done on 2026-12-01, as
+  [[file:CABAL_UPSTREAMING_PLAN.org::#proper-design][the upstreaming plan]] describes. The four store and install-layout
+  fields are gone from =ElaboratedSharedConfig=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::195][ProjectPlanning/Types.hs:195]]). =elabPackageDBStack= and =elabInstallDirs=
+  take layouts explicitly ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::395][ProjectPlanning/Types.hs:395]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::428][ProjectPlanning/Types.hs:428]]), and =PackageFileMonitor= receives the
+  package database stack and install directories from its callers
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs::98][PackageFileMonitor.hs:98]]). Left: =elaborateProjectPlan= and
+  =elaborateInstallPlan= still take =Maybe StoreDirLayout= because
+  =plannedBinDirectoryFor= resolves =build-tool-depends= of store-built
+  packages during elaboration ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4540][ProjectPlanning.hs:4540]]). Moving executable-path resolution to the
+  backends belongs to the environment and executable operations below.
+- *The environment operation.* Partly done on 2026-11-30. Cabal derives
+  a program invocation's =PATH= from the program search path, the value
+  that also says where cabal looks for programs
+  (=programSearchPathAsPATHVar=,
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Find.hs::181][Find.hs:181]]). A program backend's search
+  path is empty so that cabal doesn't look for programs on the host,
+  which gave =repl= an empty =PATH= until
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]] appended the inherited one. The
+  split:
+  - =programSearchPathAsPATHVarWith= and =updatePathProgDbWith= take the
+    value to use in place of the inherited =PATH=; the old names pass
+    'Nothing' and behave as before, so the host backend is unchanged and
+    this can go upstream.
+  - =BuildBackendEnvironment= has =buildBackendInheritedPath=, and
+    =SetupScriptOptions= has =useInheritedPathEnv=
+    ([[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::352][SetupWrapper.hs:352]]), which
+    =invoke= and the in-library configure pass to those functions.
+  - =setupInteractive= now takes the backend environment too
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::514][UnpackedPackage.hs:514]]), where before only the
+    non-interactive phases got it.
+  - The backend answers the plan's program directories, its bash,
+    coreutils and configure-script tools (linked in the unit's
+    environment directory), and the user's =PATH= last
+    (=toolchainProgramDirectories=, [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::130][BuildUnits.hs:130]]).
+  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks that a repl wrapper sees the
+  user's =PATH= after the backend's and that =ghc= resolves to the
+  backend's compiler. Left:
+  - The unit's =build-tool-depends= aren't in the answer yet, since they
+    come from the configure on the host rather than from the plan's
+    program database.
+  - The environment operation doesn't name the =ghc= to run; it comes
+    from the compiler description, which names GHC by output path. With
+    GHC by deriving path it becomes lazy too.
+  - Tests and benchmarks get the user's =PATH= after the backend's, the
+    same as the repl, for now ([[#backend-questions-for-john][a question for John]]).
 - *A backend for every command.* Only =establishProjectBaseContext= reads
   =CABAL_BUILD_BACKEND= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::281][ProjectOrchestration.hs:281]]), so =cabal install=
   outside a project and its temporary project use the host backend and
@@ -4276,6 +4408,137 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   them: Cabal describes its steps as rules. Large; the long-term
   direction.
 
+*** Review fixes and follow-ups
+:PROPERTIES:
+:CUSTOM_ID: backend-review-fixes
+:END:
+
+A review of the cabal fork against its master branch on 2026-11-30 split
+these findings into small correctness fixes and work that belongs to the
+refactorings above.
+
+Immediate fixes, kept small so that they do not pre-empt the refactorings:
+- The solver cache must not provide elaboration's program database.
+  =phaseRunSolver= in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]] cached the whole
+  =BuildBackendToolchain=, but =ProgramDb='s =Binary= instance in
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Db.hs][Program/Db.hs]] drops unconfigured programs. A solver-cache hit
+  followed by an elaboration-cache miss lost GHC-relative tools such as
+  haddock, hsc2hs, ar and ld. Return only the solver plan, pkg-config
+  database, index state and active repositories from the cache, and pass
+  the fresh compiler triple and program database to elaboration as master
+  did. Keep =BuildBackendToolchain= as the value used while solving; the
+  unified toolchain above replaces this temporary split.
+- Moving the package database stacks and install directories out of
+  =ElaboratedConfiguredPackage= left them out of
+  =packageFileMonitorKeyValues= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs][PackageFileMonitor.hs]]. Changing the store directory, prefix or
+  data directory therefore did not reconfigure an inplace package.
+  Include =elabPackageDBStack= and =elabInstallDirs=, derived from
+  =ElaboratedSharedConfig= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs][ProjectPlanning/Types.hs]], in the configure key. This is a host
+  regression and does not wait for the store fields to become
+  host-backend state.
+- Restoring an old Custom Setup's REPL configuration called
+  =restoreBuildTree= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]] on the package's source-tree =dist=, deleting an
+  existing directory without checking its owner. Only replace that path
+  when it contains cabal's marker from an earlier restore, and mark each
+  restored tree. The older-Setup test and benchmark path
+  marks =dist= only when it creates the directory, so a later REPL can
+  replace that cabal-owned tree too. Write the marker before copying so
+  an interrupted restore can be retried. An existing file, directory or
+  symlink without the marker is an error. Restoration into the unit's
+  dist-newstyle directory is unchanged.
+- =getBuildBackend= in
+  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs][BuildBackend.hs]] stored a relative executable path, while the
+  compiler-description, build, environment and install subprocesses used
+  different working directories. Make values containing a path separator
+  absolute when reading =CABAL_BUILD_BACKEND=; keep bare program names
+  for PATH lookup.
+- The unused =updatePathProgs= and =updatePathProgsWith= wrappers in
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Db.hs][Program/Db.hs]] caused unused-binding and shadowing warnings, which
+  validation turns into errors. Fold over the configured programs in
+  =updatePathProgDbWith= instead.
+- Independent cleanup: use one =GhcOptions=-to-object-path helper in
+  [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Utils.hs][GHC/Build/Utils.hs]] for module inputs and extra sources; remove the
+  =elab = elab1= and =elab = elab2= aliases in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]]; remove unused exports of
+  =renderGhcOptionsWith=, =packageDbArgsDbWith= and
+  =writeRegistrationFileDirectly=; remove cabal-install-solver's unused
+  =text= dependency; describe the written Haskell-module commands as
+  binary =GhcCall= records; and name =libraryInstalledPackageInfo= in
+  its error message.
+
+Work deliberately left to the refactorings above:
+- *Solver-cache regression tests.* The unified toolchain, backend identity,
+  compiler-description input and content monitoring are implemented in
+  [[#backend-follow-ups][the toolchain as one value]]. Test switching between backends that expose
+  the same compiler and configured programs but different global packages or
+  pkg-config modules, and changing elaboration-only options after a
+  solver-cache hit. The fallback in =programBackendCompilerDescriptionPath=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::239][ProjectBuilding/BuildBackend.hs:239]]) remains for contexts that configure a compiler without
+  acquiring the whole toolchain.
+- *The environment and executable operations.* The environment answer
+  must cover store-style as well as inplace =build-tool-depends=:
+  =plannedBinDirectoryFor= currently returns =Nothing= for a store-style
+  unit when a program backend has no store. =cabal exec= and
+  =--write-ghc-environment-files= also need the backend's package
+  databases instead of the unfilled conventional inplace database
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]]). The operation replaces the unreachable
+  host-configure fallback, its installed-package read and the
+  include/lib configure fields in =BuildBackendEnvironment=. A
+  per-component executable answer replaces the duplicate test/benchmark
+  directory assignments in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]] and the
+  =takeDirectory=-of-the-first-executable override. Keep
+  =BuildBackendResult= and the environment operation in
+  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs][BuildBackend/Operations.hs]]: their current single-path implementation
+  is incomplete, but the result is the intended ownership value passed
+  between operations, not redundant abstraction.
+- *Every command and result ownership.* Selecting the global backend
+  must not create =dist-newstyle= before project discovery or invoke the
+  backend again for a temporary install/script project. Test that a
+  global command leaves no such directory and selects the backend once.
+  Installation must canonicalize the built source before deciding that
+  an existing symlink is cabal's own: comparing the canonical target
+  with a path through the per-run result link rejects an unchanged
+  reinstall ([[file:cabal/cabal-install/src/Distribution/Client/CmdInstall.hs][CmdInstall.hs]] and
+  [[file:cabal/cabal-install/src/Distribution/Client/InstallSymlink.hs][InstallSymlink.hs]]). Cover unchanged reinstall, copy and symlink in
+  addition to the existing overwrite tests.
+- *Parallel host targets.* Preserve the host scheduler's fail-fast
+  behavior as well as adding parallelism. The current loop in
+  =runBuildBackendTargets= runs every unit's tests after a failure when
+  =--keep-going= is off; only deferred benchmarks consult the setting.
+  Test both settings with failures in more than one unit.
+- *Request execution and the later protocol.* The two
+  =rawSystemProcAction= request paths and the =rawSystemStdInOut= path in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][ProjectBuilding/BuildBackend.hs]] need one error policy. A backend that
+  exits before reading a large request can currently report broken pipe
+  instead of its exit code, and =unit-environment= uses
+  =RawSystemStdout= where build and install use =BuildBackendFailed=.
+  This belongs with the process-per-command question, not with making
+  the Structured encoding a stable specification.
+- *Foreign-library parity and the graph.* Pass the built-module action
+  to =linkFLib= in
+  [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs][GHC/Build/Link.hs]] so that it links the same object files as an
+  executable instead of invoking GHC with =--make= and the module names.
+  Make the executable operation component-aware: program-backend
+  =list-bin flib:foo= currently looks for =bin/foo= with an executable
+  extension, while plan output names =libfoo= with the dynamic-library
+  extension. Include both cases in the graph and per-component
+  executable acceptance tests.
+- *Coverage.* The coverage item above already describes the missing mix
+  artifacts and test report. The same guard is needed for
+  =UseBuiltHaskellModules= as for =WriteHaskellModuleCommands=: neither
+  action runs GHC, so neither can copy a newly generated mix directory.
+- *State that disappears in the end design.* When program options move
+  into backend configuration, remove the unused
+  =projectConfigBuildBackend= lens. When the store values become
+  host-backend state, remove the single-reader =pkgConfigBuildBackend=
+  field and the relativization of store fields that are always =Nothing=
+  in program-backend requests. Do not remove the result or environment
+  operations as part of that cleanup.
+
 *** Questions for John
 :PROPERTIES:
 :CUSTOM_ID: backend-questions-for-john
@@ -4301,8 +4564,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   results repeatable and cached but fails tests that read the working
   tree or the network. With the host, whether they get the user's =PATH=
   after the backend's directories. [[https://github.com/haskell/cabal/issues/5411][cabal#5411]] (=run-tool-depends=)
-  would say which tools a test needs to run. The user picked the host
-  with its configure for now ([[#backend-follow-ups][our backend without a cabal store]]).
+  would say which tools a test needs to run. The user picked host execution
+  from the backend's artifacts, without a host configure
+  ([[#backend-follow-ups][our backend without a cabal store]]).
 - What the status operation answers, so that the dry run and "the
   following will be built" mean the same with every backend. Ours
   marks every unit as one the backend decides on, since Nix's dry run
@@ -4832,6 +5096,85 @@ secp256k1). Nothing checks completeness. Once the map comes from
 haskell.nix ([[#haskell-nix-maps][System dependencies from haskell.nix]]), these gaps don't reach
 us; fixing them in nixpkgs is still worth it.
 
+** cabal-buck2 next to this backend
+:PROPERTIES:
+:CUSTOM_ID: cabal-buck2-comparison
+:END:
+
+Read on 2026-11-30 from Michael Peyton Jones's post of 2026-11-29
+([[https://www.michaelpj.com/blog/2026/11/29/cabal-buck2.html][cabal-buck2: buck2 build support for general Haskell packages]]), not
+from the code. [[https://github.com/simonmar/cabal-buck2][cabal-buck2]] is Simon Marlow's external command
+=cabal buck2=, which writes Buck2 build files from cabal's plan;
+[[https://github.com/simonmar/haskell-buck2][haskell-buck2]] has the rules. Their ideas come from Mercury's
+[[https://github.com/MercuryTechnologies/buck2-haskell][buck2-haskell]], which needs a patched GHC and doesn't generate from a
+cabal project. The upstream discussion is [[https://github.com/haskell/cabal/issues/12456][cabal#12456]] ([[#build-graph-feedback][Cabal issues a
+build graph]]).
+
+The same as here: cabal plans and another system builds, each module
+is a one-shot GHC compile, and the module graph comes from GHC during
+the build (Buck2's dynamic action graphs, our dynamic derivations). His
+component-level Buck2 build is slower than cabal on amazonka's clean
+build (182 s against 140 s) and the module-level one is faster
+everywhere, so the gain is in the modules. A splice waits for its
+dependency's linked shared library there too ([[#upstream-bugs][the upstream bugs]],
+[[https://github.com/simonmar/haskell-buck2/issues/72][haskell-buck2#72]]).
+
+Different: cabal-buck2 doesn't build =build-type: Custom= packages, and
+this backend builds them whole. It supports GHC 9.6 to 9.14 without
+patches; this backend rejects GHC older than 9.14. He doesn't trust
+Buck2's cache across different developer machines, since it takes a
+program with the same name for the same program; Nix's derivations name
+their inputs by hash. Buck2 keeps its cache in the daemon's memory
+unless a cache daemon such as =bazel-remote= runs.
+
+What it has and this backend doesn't:
+- *A persistent GHC worker.* One process per build compiles the
+  modules and shares the loaded interfaces and libraries between its
+  sessions, so a module doesn't pay for GHC's start and for loading its
+  imports' interfaces again. That cost is one of the two causes of our
+  slower =-O0= builds ([[#measurements-cabal-repository][the Cabal repository against cabal]]). A derivation
+  per module in a sandbox can't share a process. Open: several modules
+  per derivation, a worker outside the sandbox, or keeping the cost. Not
+  designed.
+- *Dep-files.* An action writes which of its inputs it read, and Buck2
+  runs it again only when one of those changes. Our compile derivations
+  compare whole interface files, the other cause in the same
+  measurement (an edit compiles 385 modules, cabal 326 to 333). Nix
+  fixes a derivation's inputs before it builds, so the same effect
+  needs narrower inputs up front, such as the part of an interface that
+  a module uses. Not designed.
+- *A target that stops before linking*, =[interfaces]=, for
+  typechecking. With it his edits are about as fast as =:reload= in a
+  multi-repl. Here =-fno-code= fails, as it does in plain cabal ([[#known-gaps][the
+  known gaps]]), and no target builds the interfaces only. Not designed.
+- *Cache hits in a new worktree and after switching flags back.* His
+  post lists both as free with Buck2. Content-addressed derivations
+  should give both here; not tested and not measured.
+- *A field for splice dependencies.* cabal doesn't say which
+  =build-depends= a component's splices use, so cabal-buck2 reads an
+  extension field, =x-buck2-splice-depends=, and another,
+  =x-buck2-run-tool-depends=, for the tools of [[https://github.com/haskell/cabal/issues/5411][cabal#5411]]
+  (=run-tool-depends=). The post links [[https://github.com/haskell/cabal/issues/12583][cabal#12583]] for the first; the
+  issue wasn't read. This backend takes a module's need for objects from
+  GHC instead ([[#import-splice][import splice]]), which needs no field. If Cabal gets one,
+  it could say which units a component with splices waits for.
+
+His measurements (his laptop, GHC 9.12, 8 jobs), for cabal, Buck2 per
+component, Buck2 per module and a multi-repl's =:reload=, on a part of
+amazonka, on haskell-language-server and on Cabal:
+- =generate=: writing the build files (2.7 to 15 s).
+- =clean= and =noop=. Buck2's no-op build takes 0.0 s, cabal's 2.8 to
+  16 s.
+- =hub-comment=: a comment in a module that many import. =hub-abi=: an
+  edit there that changes the ABI. =leaf=: an edit of a module that
+  nothing imports. Each also with =[interfaces]=.
+On Cabal, per module: clean 70.0 s against cabal's 108.6 s, hub-comment
+2.4 s against 22.7 s, hub-abi 20.2 s against 47.3 s, leaf 0.3 s against
+5.9 s. Our measurements have a clean build and one edit of the Cabal
+repository only ([[#measurements-cabal-repository][the Cabal repository against cabal]]). Not done yet:
+the same cases on the same three projects, with the multi-repl, so
+that the two backends' numbers compare.
+
 ** Import splice
 :PROPERTIES:
 :CUSTOM_ID: import-splice
@@ -4842,6 +5185,9 @@ its =import splice= imports. Open: =ghc -M= drops the import level
 ([[https://gitlab.haskell.org/ghc/ghc/-/blob/ghc-9.14.1-release/compiler/GHC/Driver/MakeFile.hs#L285][MakeFile.hs:285]]), so we'd need a small GHC patch or to read import lines
 from the source; and sandstone's =runsImportedCode= is one flag per
 module.
+cabal-buck2 uses the import level already, to start a module once the
+libraries that its own splices use are built ([[#cabal-buck2-comparison][cabal-buck2 next to this
+backend]]).
 
 ** Using the tool with repkgs
 :PROPERTIES:

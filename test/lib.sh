@@ -15,6 +15,15 @@ expect_compiled() {
   echo "ok: compiled '$actual'"
 }
 
+expect_no_host_configure() {
+  if grep -q '^Configuring ' "$1"; then
+    cat "$1"
+    echo "FAIL: cabal configured a unit on the host" >&2
+    exit 1
+  fi
+  echo "ok: cabal didn't configure a unit on the host"
+}
+
 # Fails when the log shows a build of a derivation whose name ends in the
 # given suffix.
 expect_not_built() {

@@ -12,6 +12,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Traversable (for)
+import Distribution.Client.BuildBackend.Types (BuildBackendToolchain (..))
 import Distribution.Client.Types.SourceRepo (SourceRepositoryPackage (..))
 import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
@@ -21,8 +22,7 @@ import Distribution.Client.ProjectConfig.Types (defaultProjectFileParser)
 import Distribution.Client.ProjectPlanning (ElaboratedInstallPlan, ElaboratedSharedConfig, elaborateProjectPlan, solveProjectPlan)
 import Distribution.Client.RebuildMonad (runRebuild)
 import Distribution.Client.Types.SourcePackageDb (SourcePackageDb (..))
-import Distribution.Simple.Compiler (compilerFlavor, compilerInfo)
-import Distribution.Simple.InstallDirs (defaultInstallDirs)
+import Distribution.Simple.Compiler (compilerInfo)
 import Distribution.Simple.Utils (debugNoWrap)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
@@ -108,6 +108,15 @@ projectPlanBuilder = do
       (projectConfigBuildOnly projectConfig)
       locations
 
+  let toolchain =
+        BuildBackendToolchain
+          { toolchainCompiler = compiler description
+          , toolchainPlatform = platform description
+          , toolchainProgramDb = programDb description
+          , toolchainGlobalPackages = installedPackages description
+          , toolchainPkgConfigDb = pkgConfigDb
+          }
+
   solverPlan <-
     foldProgress
       (\message rest -> debugNoWrap verbosity message >> rest)
@@ -115,15 +124,12 @@ projectPlanBuilder = do
       pure
       $ solveProjectPlan
         verbosity
-        (compiler description)
-        (platform description)
-        (installedPackages description)
+        toolchain
+        mempty
         (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
-        pkgConfigDb
         projectConfig
         localPackages
 
-  installDirTemplates <- defaultInstallDirs (compilerFlavor (compiler description)) True False
   (elaboratedPlan, elaboratedShared) <-
     runLogProgress verbosity $
       elaborateProjectPlan
@@ -132,11 +138,7 @@ projectPlanBuilder = do
         -- The plan is not for cabal's store: the derivations that build
         -- its units choose their own install directories.
         Nothing
-        installDirTemplates
-        (compiler description)
-        (platform description)
-        (programDb description)
-        pkgConfigDb
+        toolchain
         (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan

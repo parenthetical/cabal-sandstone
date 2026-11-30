@@ -6,11 +6,13 @@
 module CabalSandstone.BuildUnits
   ( buildUnitsCommand
   , compilerDescriptionCommand
+  , installExecutableCommand
   , pkgConfigModulesCommand
   , unitEnvironmentCommand
   ) where
 
-import Control.Monad (forM, mfilter)
+import Control.Monad (forM, forM_, mfilter)
+import Control.Monad.IO.Class (liftIO)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import Sandstone.StringContext (contextText, textWithoutContext)
@@ -18,10 +20,10 @@ import Data.List qualified as List
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, createDirectoryIfMissing, getSymbolicLinkTarget)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, getSymbolicLinkTarget, makeAbsolute, removeFile, removePathForcibly)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
-import System.FilePath (dropTrailingPathSeparator, normalise, takeDirectory, takeFileName, (</>))
+import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (stderr)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
@@ -29,7 +31,9 @@ import System.Process (readProcess)
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildUnitsRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.Types.InstallMethod (InstallMethod (..))
+import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
@@ -37,6 +41,7 @@ import Distribution.Package (UnitId)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
+import Distribution.Simple.Program.Db (configuredPrograms)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -51,6 +56,34 @@ import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPk
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
 import CabalSandstone.Tools
 
+-- | Keep an installed executable's store object alive. A symlink is its own
+-- root. A copied executable has a root beside it because the copy can't link
+-- to the store.
+installExecutableCommand :: IO ()
+installExecutableCommand = do
+  InstallExecutableRequest
+    { installExecutableSource = requestedSource
+    , installExecutableDestination = requestedDestination
+    , installExecutableMethod = installMethod
+    } <- readRequest
+  source <- canonicalizePath requestedSource
+  destination <- makeAbsolute requestedDestination
+  let rootLink = case installMethod of
+        InstallMethodSymlink -> destination
+        InstallMethodCopy -> takeDirectory destination </> ".cabal-sandstone" </> takeFileName destination
+  createDirectoryIfMissing True (takeDirectory rootLink)
+  case installMethod of
+    InstallMethodSymlink -> pure ()
+    InstallMethodCopy -> removePathForcibly rootLink
+  _ <- readProcess "nix-store" ["--realise", source, "--add-root", rootLink] ""
+  case installMethod of
+    InstallMethodSymlink -> do
+      -- nix-store links the whole store object. Point its root at the
+      -- executable instead; the indirect root follows the new link.
+      removeFile destination
+      createFileLink source destination
+    InstallMethodCopy -> pure ()
+
 -- | Print the modules of the pkg-config map, and the map's file, which
 -- cabal monitors. The map is a deriving path, so this builds the map, but
 -- none of the libraries.
@@ -62,10 +95,10 @@ pkgConfigModulesCommand = do
     Just (mapFile, PkgConfigMap{pkgConfigModules}) ->
       BuildBackendPkgConfigModules (map (mkPkgconfigName . T.unpack) (Map.keys pkgConfigModules)) [mapFile]
 
--- | Print the PATH entries for pkg-config and the programs of the unit's
--- rules, the PKG_CONFIG_PATH and the directories of the unit's
--- extra-libraries with which cabal configures a unit on the host. Links in
--- the request's directory keep them alive.
+-- | Print the unit's configuration and the environment for its host targets:
+-- PATH entries for pkg-config and the programs of the unit's rules,
+-- PKG_CONFIG_PATH, the directories of its extra-libraries and its dependency
+-- package database. Links in the request's directory keep them alive.
 unitEnvironmentCommand :: IO ()
 unitEnvironmentCommand = do
   UnitEnvironmentRequest
@@ -74,6 +107,7 @@ unitEnvironmentCommand = do
     , unitEnvironmentResultLink = resultLink
     , unitEnvironmentUnit = requestedUnit
     , unitEnvironmentLinksDirectory = environmentDirectory
+    , unitEnvironmentPurpose = purpose
     } <- readRequest
   let unitIdText = prettyShow requestedUnit
   unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
@@ -118,7 +152,38 @@ unitEnvironmentCommand = do
       , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
       }
   databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit (environmentDirectory </> "package-db")
-  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment))
+  toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
+  let configurationEnvironment = mempty
+        { buildBackendConfigurationFile = Just (resultLink </> unitIdText </> "configuration" </> "setup-config")
+        , buildBackendConfiguredBuildTree = case purpose of
+            BuildBackendRepl -> Just (resultLink </> unitIdText </> "build")
+            BuildBackendTestBenchmark -> Nothing
+        , buildBackendHaddockDirectory =
+            if null (elabHaddockTargets unit)
+              then Nothing
+              else Just (resultLink </> unitIdText </> "build" </> "doc" </> "html")
+        }
+  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
+
+-- | The directories of the plan's programs and the tools that the
+-- derivations use, with the user's PATH last. A repl wrapper uses the system's
+-- programs, and an editor's wrapper uses the user's. Each backend directory is
+-- linked in the environment directory, so that a program that only a test or a
+-- repl runs stays alive.
+toolchainProgramDirectories :: ElaboratedSharedConfig -> FilePath -> IO BuildBackendEnvironment
+toolchainProgramDirectories sharedConfig environmentDirectory = do
+  let plannedDirectories =
+        List.nub
+          [ takeDirectory (programPath program)
+          | program <- configuredPrograms (pkgConfigCompilerProgs sharedConfig)
+          ]
+  tools <- toolsOfWrapper
+  let toolPaths = [bash tools, coreutils tools, configureScriptTools tools]
+  builtToolDirectories <- forM (zip [0 :: Int ..] toolPaths) $ \(index, path) ->
+    (</> "bin") <$> buildLinked (environmentDirectory </> "tool-" <> show index) (opaque path)
+  userPath <- maybe [] id <$> lookupEnv "PATH"
+  let inherited = List.intercalate ":" (plannedDirectories <> builtToolDirectories <> [userPath])
+  pure mempty{buildBackendInheritedPath = Just inherited}
 
 -- | The package database of a unit's library dependencies in the build
 -- that the result link keeps, built and linked at the given path.
@@ -217,6 +282,45 @@ buildPrinted linkArguments derivingPath = do
     [path] -> pure path
     _ -> fail $ "nix build didn't print one path for " <> T.unpack (renderDerivingPath derivingPath) <> ": " <> printedOutPaths
 
+-- | Cabal's script package has an absolute main-is. Stage those sources and
+-- make main-is relative so the package doesn't refer to a host path.
+stageAbsoluteMainIsSources :: FilePath -> FilePath -> [FilePath] -> IO (FilePath, [FilePath])
+stageAbsoluteMainIsSources stagingDirectory sourceDirectory sourceFiles = do
+  cabalSources <- forM (filter ((== ".cabal") . takeExtension) sourceFiles) $ \relativePath -> do
+    contents <- T.readFile (sourceDirectory </> relativePath)
+    let (normalizedLines, mainIsSources) = unzip (map normalizeMainIs (T.lines contents))
+        sourceLines = if null mainIsSources then normalizedLines else dropOutputOptions normalizedLines
+    pure (relativePath, sourceLines, concat mainIsSources)
+  if all (\(_, _, mainIsSources) -> null mainIsSources) cabalSources
+    then pure (sourceDirectory, sourceFiles)
+    else do
+      forM_ sourceFiles $ \relativePath -> do
+        createDirectoryIfMissing True (takeDirectory (stagingDirectory </> relativePath))
+        copyFile (sourceDirectory </> relativePath) (stagingDirectory </> relativePath)
+      forM_ cabalSources $ \(relativePath, normalizedLines, _) ->
+        T.writeFile (stagingDirectory </> relativePath) (T.unlines normalizedLines)
+      let mainIsSources = concat [sources | (_, _, sources) <- cabalSources]
+      forM_ mainIsSources $ \(absolutePath, relativePath) ->
+        copyFile absolutePath (stagingDirectory </> relativePath)
+      pure (stagingDirectory, List.nub (sourceFiles <> map snd mainIsSources))
+  where
+    -- Cabal's script package directs GHC to cabal's host build directory.
+    -- Sandstone's install derivation chooses the executable's output path.
+    dropOutputOptions (option : _outputPath : rest)
+      | T.strip option == "-o" = dropOutputOptions rest
+    dropOutputOptions (line : rest) = line : dropOutputOptions rest
+    dropOutputOptions [] = []
+
+    normalizeMainIs line = case T.words line of
+      [field, absolutePathText]
+        | field == "main-is:"
+        , let absolutePath = T.unpack absolutePathText
+        , isAbsolute absolutePath ->
+            let relativePath = takeFileName absolutePath
+                indentation = T.takeWhile (== ' ') line
+             in (indentation <> field <> " " <> T.pack relativePath, [(absolutePath, relativePath)])
+      _ -> (line, [])
+
 buildUnitsCommand :: IO ()
 buildUnitsCommand = do
   BuildUnitsRequest
@@ -263,17 +367,27 @@ buildUnitsCommand = do
         [ (dropTrailingPathSeparator (normalise directory), sourcePackage)
         | (sourcePackage, LocalUnpackedPackage directory) <- sourceLocations
         ]
-      -- The sdist tarballs that cabal writes for source-repository-packages.
-      repositoryTarballs = List.nub
-        [normalise tarball | (_, RemoteSourceRepoPackage _ (Just tarball)) <- sourceLocations]
+      -- The source tarballs that cabal writes or fetches.
+      packageTarballs = List.nub
+        [ normalise tarball
+        | (_, location) <- sourceLocations
+        , Just tarball <-
+            [ case location of
+                LocalTarballPackage path -> Just path
+                RemoteTarballPackage _ path -> path
+                RemoteSourceRepoPackage _ path -> path
+                _ -> Nothing
+            ]
+        ]
 
   projectDerivation <- withSystemTempDirectory "cabal-sandstone" $ \temporaryDirectory -> do
     let planFile = temporaryDirectory </> "cabal-plan"
-    LBS.writeFile planFile (Binary.encode (installPlan, sharedConfig))
     packageSources <- forM packageDirectories $ \(directory, sourcePackage) -> do
       files <- projectFiles directory
       sourceFiles <- packageSourceFiles directory files "."
-      pure (directory, sourcePackage, sourceFiles)
+      (stagedDirectory, stagedSourceFiles) <-
+        stageAbsoluteMainIsSources (temporaryDirectory </> "source-" <> prettyShow sourcePackage) directory sourceFiles
+      pure (directory, sourcePackage, stagedDirectory, stagedSourceFiles)
 
     projectDerivationOrError <- runStoreRpc daemon $ do
       let insert path name = do
@@ -282,15 +396,33 @@ buildUnitsCommand = do
           insertBuilder derivation = do
             Right inserted <- insertDerivation declaredStoreOps derivation
             pure inserted
+          stageHaddockPath path = do
+            inserted <- insert path (storeNameify (T.pack ("haddock-" <> takeFileName (dropTrailingPathSeparator (normalise path)))))
+            pure (T.unpack (contextText (renderStorePath inserted)))
+          stageHaddockPaths unit = do
+            css <- traverse stageHaddockPath (elabHaddockCss unit)
+            hscolourCss <- traverse stageHaddockPath (elabHaddockHscolourCss unit)
+            resourcesDirectory <- traverse stageHaddockPath (elabHaddockResourcesDir unit)
+            pure unit
+              { elabHaddockCss = css
+              , elabHaddockHscolourCss = hscolourCss
+              , elabHaddockResourcesDir = resourcesDirectory
+              }
 
+      stagedPlanPackages <- forM (InstallPlan.toList installPlan) $ \case
+        InstallPlan.Configured unit -> InstallPlan.Configured <$> stageHaddockPaths unit
+        InstallPlan.Installed unit -> InstallPlan.Installed <$> stageHaddockPaths unit
+        InstallPlan.PreExisting installed -> pure (InstallPlan.PreExisting installed)
+      let stagedInstallPlan = InstallPlan.new (InstallPlan.planIndepGoals installPlan) (Graph.fromDistinctList stagedPlanPackages)
+      liftIO $ LBS.writeFile planFile (Binary.encode (stagedInstallPlan, sharedConfig))
       plan <- insert planFile "cabal-plan"
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.
-      directorySources <- forM packageSources $ \(directory, sourcePackage, sourceFiles) -> do
-        Right inserted <- insertDirectoryWithListedFiles declaredStoreOps directory sourceFiles
+      directorySources <- forM packageSources $ \(sourceKey, sourcePackage, sourceDirectory, sourceFiles) -> do
+        Right inserted <- insertDirectoryWithListedFiles declaredStoreOps sourceDirectory sourceFiles
           (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
-        pure (directory, inserted)
-      tarballSources <- forM repositoryTarballs $ \tarball ->
+        pure (sourceKey, inserted)
+      tarballSources <- forM packageTarballs $ \tarball ->
         (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
       let sources = directorySources <> tarballSources
 

@@ -68,8 +68,10 @@ changed exported functions in eight modules: =ProjectPlanning=,
 =ProjectPlanning.Types=, =ProjectBuilding=, =ProjectBuilding.UnpackedPackage=,
 =InLibrary=, =ProjectPlanOutput=, =ProjectOrchestration= and =CmdExec=.
 
-What the branch does instead: =ElaboratedSharedConfig= carries the store's
-values, since every reader already has the shared config.
+The first implementation put the store's values in
+=ElaboratedSharedConfig=, since every reader already had the shared config.
+[[#proper-design][Doing it properly]] removed them on 2026-12-01; this section records why
+that interim design existed.
 
 - =pkgConfigStorePackageDB :: Maybe PackageDBCWD=
 - =pkgConfigInplacePackageDB :: PackageDBCWD=
@@ -126,30 +128,49 @@ runs cabal's build plan): John asked there for =Setup= flags, pkg-config
 dependencies and Hackage hashes as data in =plan.json=, and ezyang's
 condition was that =plan.json= becomes a stable, documented format.
 
-- Take the four fields out of =ElaboratedSharedConfig= again.
-- Make the readers take the layouts: =elabPackageDBStack= and
-  =elabInstallDirs= get a =DistDirLayout= and a =StoreDirLayout= as
-  arguments, and use =storePackageDirectory= and =storePackageDBStack=.
-- Pass the =StoreDirLayout= to the functions that lack it today:
-  =buildAndRegisterUnpackedPackage= and =buildInplaceUnpackedPackage= in
-  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]], =libraryConfigureInputsFromElabPackage= in
-  [[file:cabal/cabal-install/src/Distribution/Client/InLibrary.hs][InLibrary.hs]], the GHC environment file functions in
-  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]], and =showConfigureFlags= in
-  [[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs][ProjectOrchestration.hs]].
-- =setupHsConfigureFlags= and =setupHsScriptOptions= take the database stack
-  and the install directories as arguments, so a caller without a store
-  passes its own.
-- Elaboration then takes neither a store layout nor install directory
-  templates, and the plan cache does not depend on the store.
+Implemented on 2026-12-01:
+- The four fields are out of =ElaboratedSharedConfig=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::195][ProjectPlanning/Types.hs:195]]), and =projectRelativePlan= no longer
+  relativises them ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::319][ProjectBuilding/BuildBackend.hs:319]]).
+- =elabPackageDBStack=, =elabInstallDirs=, =storeInstallDirs= and
+  =elabInstallDirsInStore= take layouts explicitly
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::395][ProjectPlanning/Types.hs:395]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::428][ProjectPlanning/Types.hs:428]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::462][ProjectPlanning/Types.hs:462]],
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::492][ProjectPlanning/Types.hs:492]]). =storeInstallDirs= now uses
+  =StoreDirLayout='s =storePackageDirectory= instead of duplicating its path
+  calculation. =elabPackageDBStackWithInplaceDB= handles a program backend's
+  own package database ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::411][ProjectPlanning/Types.hs:411]]).
+- The builders, command handlers, =plan.json= and GHC environment output pass
+  their layouts through. =PackageFileMonitor= takes the package database
+  stack and install directories explicitly
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs::98][PackageFileMonitor.hs:98]]). =setupHsConfigureFlags= and
+  =setupHsScriptOptions= take those values rather than reading them from the
+  shared config ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3981][ProjectPlanning.hs:3981]]).
+
+One deliberate store dependency remains: =elaborateProjectPlan= and
+=elaborateInstallPlan= still take =Maybe StoreDirLayout=
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::945][ProjectPlanning.hs:945]],
+[[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::1605][ProjectPlanning.hs:1605]]). =plannedBinDirectoryFor= needs it for
+=build-tool-depends= of =BuildAndInstall= packages
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4540][ProjectPlanning.hs:4540]]). Removing it means moving executable-path
+resolution out of elaboration: the host backend can resolve store paths at
+configure or run time, and program backends can use their result and
+executable/environment operations. That belongs to the paths-before-build
+refactor, not this layout cleanup.
 
 * Not done on the branch
 :PROPERTIES:
 :CUSTOM_ID: not-done
 :END:
 
-- cabal's test suite was not run. The branch was checked by building and
-  running projects with its own =cabal=: in-place libraries, a library and
-  an executable installed in the store, =list-bin= and =plan.json=.
+- cabal's full test suite was not run. The 2026-12-01 planning changes passed
+  =nix-build -A cabal-fork --no-out-link=,
+  =nix-build -A cabal-sandstone --no-out-link= and
+  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]]. A host-backend fixture also passed
+  =build=, =plan.json=, =list-bin=, =run=, =exec= and GHC environment output
+  checks. Earlier checks covered in-place libraries and a library and
+  executable installed in the store.
 - Backpack: =instantiateInstallPlan= no longer computes install
   directories, because they are derived now. Instantiated packages were not
   tested.

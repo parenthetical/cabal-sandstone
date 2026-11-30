@@ -225,7 +225,7 @@ rec {
 
   # The fork's Nix, built from the submodule. packages.<system>.nix is
   # nix-everything, which has bin/nix and the daemon.
-  nix = (builtins.getFlake (toString nixForkSource)).packages.${system}.nix;
+  nix = (import nixForkSource).packages.${system}.nix;
 
   # The package index that the tests pass to cabal-sandstone, and the
   # default of the cabal-sandstone package. The pinned
