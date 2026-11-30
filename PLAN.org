@@ -3993,28 +3993,41 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   =cabal-install-solver= into the host backend is also a piece of
   [[https://github.com/haskell/cabal/issues/12659][cabal#12659]] (solving should depend only on Cabal-syntax) that can go
   upstream.
-- *The environment operation.* Today Cabal derives the =PATH= of the
-  programs it runs from the program search path, the value that also
-  says where cabal looks for programs (=programSearchPathAsPATHVar=,
-  [[file:cabal/Cabal/src/Distribution/Simple/Program/Find.hs::181][Find.hs:181]], used by =updatePathProgDb=, [[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::709][SetupWrapper.hs:709]]). The
-  backend's program database has an empty search path so that cabal
-  doesn't look for programs on the host, which gave =repl= an empty
-  =PATH= until [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]] appended the inherited one;
-  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks it with an editor's repl wrapper.
-  Doing it properly:
-  - Cabal keeps the two apart: the search path only says where cabal
-    looks for programs, and a program invocation gets its =PATH= from a
-    value of its own. Can go upstream: a search path with the default
-    works as before.
-  - The backend gives the whole environment: the toolchain, the unit's
-    =build-tool-depends= and the library map's programs, so that Template
-    Haskell that runs =ghc=, =pkg-config= or a build tool finds the
-    backend's program before the host's, and the =ghc= to run, which a
-    program realises only then. With a compiler description that names
-    GHC by deriving path, GHC becomes lazy too.
-  - =repl= keeps the user's =PATH= after the backend's: it's interactive,
-    and editors' wrappers expect it. Tests and benchmarks: [[#backend-questions-for-john][a question
-    for John]].
+- *The environment operation.* Partly done on 2026-11-30. Cabal derives
+  a program invocation's =PATH= from the program search path, the value
+  that also says where cabal looks for programs
+  (=programSearchPathAsPATHVar=,
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Find.hs::181][Find.hs:181]]). A program backend's search
+  path is empty so that cabal doesn't look for programs on the host,
+  which gave =repl= an empty =PATH= until
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::8932ebbd17d8269585a5fd7dc0bfc5d0a39b0592][8932ebb]] appended the inherited one. The
+  split:
+  - =programSearchPathAsPATHVarWith= and =updatePathProgDbWith= take the
+    value to use in place of the inherited =PATH=; the old names pass
+    'Nothing' and behave as before, so the host backend is unchanged and
+    this can go upstream.
+  - =BuildBackendEnvironment= has =buildBackendInheritedPath=, and
+    =SetupScriptOptions= has =useInheritedPathEnv=
+    ([[file:cabal/cabal-install/src/Distribution/Client/SetupWrapper.hs::352][SetupWrapper.hs:352]]), which
+    =invoke= and the in-library configure pass to those functions.
+  - =setupInteractive= now takes the backend environment too
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::514][UnpackedPackage.hs:514]]), where before only the
+    non-interactive phases got it.
+  - The backend answers the plan's program directories, its bash,
+    coreutils and configure-script tools (linked in the unit's
+    environment directory), and the user's =PATH= last
+    (=toolchainProgramDirectories=, [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::130][BuildUnits.hs:130]]).
+  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks that a repl wrapper sees the
+  user's =PATH= after the backend's and that =ghc= resolves to the
+  backend's compiler. Left:
+  - The unit's =build-tool-depends= aren't in the answer yet, since they
+    come from the configure on the host rather than from the plan's
+    program database.
+  - The environment operation doesn't name the =ghc= to run; it comes
+    from the compiler description, which names GHC by output path. With
+    GHC by deriving path it becomes lazy too.
+  - Tests and benchmarks get the user's =PATH= after the backend's, the
+    same as the repl, for now ([[#backend-questions-for-john][a question for John]]).
 - *A backend for every command.* Only =establishProjectBaseContext= reads
   =CABAL_BUILD_BACKEND= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::281][ProjectOrchestration.hs:281]]), so =cabal install=
   outside a project and its temporary project use the host backend and

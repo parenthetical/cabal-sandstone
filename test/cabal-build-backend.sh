@@ -110,20 +110,28 @@ if ! grep -q "modules\? loaded" "$scratch/repl.log"; then
 fi
 echo "ok: cabal repl loaded report's library against the backend's shapes"
 
-# The backend's program database has an empty search path, so that cabal
-# doesn't look for programs on the host. Programs that cabal runs still
-# get the PATH it was started with: haskell-language-server's repl
-# wrapper starts with #!/usr/bin/env bash.
+# Programs that cabal runs get the backend's programs first, then cabal's
+# own PATH: a repl wrapper starts with #!/usr/bin/env bash, and an editor's
+# wrapper may use programs from the user's environment. The wrapper below
+# records PATH and where ghc resolves.
 cat > "$scratch/repl-wrapper" <<'EOF'
 #!/usr/bin/env bash
 echo "$PATH" > "${0%/*}/repl-path"
+command -v ghc > "${0%/*}/repl-ghc"
 EOF
 chmod +x "$scratch/repl-wrapper"
 run_cabal "$scratch/project" "$scratch/repl-wrapper.log" repl report --with-repl "$scratch/repl-wrapper"
 case ":$(cat "$scratch/repl-path"):" in
-  *":$PATH:"*) echo "ok: the repl program got cabal's PATH" ;;
+  *":$PATH:"*) echo "ok: the repl program got cabal's PATH after the backend's" ;;
   *) echo "FAIL: the repl program got PATH '$(cat "$scratch/repl-path")'" >&2; exit 1 ;;
 esac
+expected_ghc=$(nix-store --realise "$ghc" 2>/dev/null | head -n 1)/bin/ghc
+if [ "$(cat "$scratch/repl-ghc")" = "$expected_ghc" ]; then
+  echo "ok: ghc resolves to the backend's compiler"
+else
+  echo "FAIL: ghc resolves to '$(cat "$scratch/repl-ghc")', expected '$expected_ghc'" >&2
+  exit 1
+fi
 
 echo "-- an edit that does not change the interface of Shapes.Area" >> "$scratch/project/shapes/src/Shapes/Area.hs"
 run_cabal "$scratch/project" "$scratch/edited.log" build all

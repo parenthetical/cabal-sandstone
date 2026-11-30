@@ -37,6 +37,7 @@ import Distribution.Package (UnitId)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
+import Distribution.Simple.Program.Db (configuredPrograms)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -118,7 +119,28 @@ unitEnvironmentCommand = do
       , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
       }
   databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit (environmentDirectory </> "package-db")
-  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment))
+  toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
+  LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment))
+
+-- | The directories of the plan's programs and the tools that the
+-- derivations use, with the user's PATH last. A repl wrapper uses the system's
+-- programs, and an editor's wrapper uses the user's. Each backend directory is
+-- linked in the environment directory, so that a program that only a test or a
+-- repl runs stays alive.
+toolchainProgramDirectories :: ElaboratedSharedConfig -> FilePath -> IO BuildBackendEnvironment
+toolchainProgramDirectories sharedConfig environmentDirectory = do
+  let plannedDirectories =
+        List.nub
+          [ takeDirectory (programPath program)
+          | program <- configuredPrograms (pkgConfigCompilerProgs sharedConfig)
+          ]
+  tools <- toolsOfWrapper
+  let toolPaths = [bash tools, coreutils tools, configureScriptTools tools]
+  builtToolDirectories <- forM (zip [0 :: Int ..] toolPaths) $ \(index, path) ->
+    (</> "bin") <$> buildLinked (environmentDirectory </> "tool-" <> show index) (opaque path)
+  userPath <- maybe [] id <$> lookupEnv "PATH"
+  let inherited = List.intercalate ":" (plannedDirectories <> builtToolDirectories <> [userPath])
+  pure mempty{buildBackendInheritedPath = Just inherited}
 
 -- | The package database of a unit's library dependencies in the build
 -- that the result link keeps, built and linked at the given path.
