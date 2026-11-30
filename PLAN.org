@@ -632,6 +632,12 @@ Steps:
   went from 2.6 s to 1.87 s ([[#measurements-no-op-build][a build with nothing to do]]). Still left:
   2,716 rewrite passes for 862 resolutions, the resolving goals' 0.53 s,
   which the cache didn't change, and a 226 ms step; not traced yet.
+- Second fix: a =DerivationGoal= for a floating content-addressed
+  derivation checks its output through the resolved derivation before it
+  makes goals for its inputs. Done 2026-11-30 in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953][a3661ae]] ([[#upstream-bugs][the upstream
+  bugs]] entry has the cause). The daemon's part of the no-op build went
+  from 2.07 s to 1.32 s. Still left: the client's walk after the build,
+  1.39 s, and the daemon's two closure resolutions.
 - Later, if the memo isn't enough: an unresolved derivation's build trace
   entry records the input realisations it depends on, and a build checks
   those instead of resolving. A schema and semantics change, to discuss
@@ -2764,6 +2770,21 @@ preferred over a workaround (the user, 2026-11-28).
   step 226 ms. Both daemons return the same output path. Not done yet:
   =readInvalidDerivation= memoized behind the cache, and the cause of
   the remaining passes and of the resolving goals' time.
+  Cause of the resolving goals, found 2026-11-30:
+  =DerivationGoal::checkPathValidity=
+  ([[file:nix-fork/src/libstore/build/derivation-goal.cc::425][derivation-goal.cc]]) looks up the wanted output's realisation under
+  the unresolved derivation path only, so for a floating
+  content-addressed derivation it always misses. The goal then makes a
+  =DerivationResolutionGoal=, which waits for goals on all inputs, and so
+  on through the closure. This affects every floating content-addressed
+  derivation, not only ours: an upstream candidate. Fixed in our fork by
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953][a3661ae]]: in =bmNormal=, a goal whose lookup misses resolves the
+  derivation through the =Worker='s resolution cache and returns
+  =ResolvesToAlreadyValid= when the resolved output has a realisation and
+  a valid path. The daemon then makes three goal steps instead of about
+  12,000, and still resolves two closures: the trampoline goal's (414 ms)
+  and the inner unit derivation's in that one goal (998 ms, 2,196 rewrite
+  passes in all). Times in [[#measurements-no-op-build][a build with nothing to do]].
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -3406,13 +3427,21 @@ slowest step goes from 591 ms to 226 ms.
 The fork's no-op build splits into three parts: the client before the
 build, the daemon's =BuildPathsWithResults= (op 46), and the client's
 walk after it, which resolves =project.drv.drv^out= again with 1,739
-=QueryRealisation= (op 43) requests. Timed on 2026-11-30 with the fork
-at 04de7b8, when the same build took 2.75–3.58 s over five runs instead
-of the 1.87 s above. At the default verbosity, under =strace
---seccomp-bpf= tracing only the client's writes, the parts take 0.08 s,
-1.98 s and 1.72 s of 3.80 s. With =-vvvvv= they take 0.05 s, 2.86 s and
-1.73 s of 4.66 s. The client's walk is between a third and almost half
-of the no-op build, about 1 ms for each =QueryRealisation= round trip.
+=QueryRealisation= (op 43) requests. Timed on 2026-11-30 with every core
+fixed at 2.5 GHz (=cpu-limit on=), so slower than the 1.87 s above, at
+the default verbosity, and split by the times of the client's writes of
+op 46 and op 43 under =strace --seccomp-bpf= tracing only writes:
+
+| fork                       | five runs     | client before | daemon build | client walk |
+|----------------------------+---------------+---------------+--------------+-------------|
+| [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]] (resolution cache) | 3.31–3.96 s   | 0.05 s        | 2.07 s       | 1.32 s      |
+| [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953][a3661ae]] (resolved check)   | 2.55–2.66 s   | 0.06 s        | 1.32 s       | 1.39 s      |
+
+After [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953][a3661ae]], the client's walk is half of the no-op build, about
+0.8 ms for each =QueryRealisation= round trip. A =-vvvvv= run with
+a3661ae has three goal steps: the top trampoline goal's two (414 ms) and
+the =DerivationGoal= of the unit derivation (998 ms), 2,196 rewrite
+passes and no =DerivationResolutionGoal=.
 
 * Things to know
 :PROPERTIES:

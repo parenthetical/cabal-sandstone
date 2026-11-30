@@ -59,10 +59,10 @@
     "nix-fork-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1796003811,
-        "narHash": "sha256-mLPCHXzTNMh1Ja2uK+yVVncyibAUHdjaiaBGR5ehE10=",
+        "lastModified": 1796023705,
+        "narHash": "sha256-/PbgAXKSTvGf3kAQH6G1tCFgcAez9NRtpzQLnu8Hvkg=",
         "ref": "cabal-sandstone",
-        "rev": "04de7b81051ddd049f973af89e29a99563453e35",
+        "rev": "a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/parenthetical/nix"
