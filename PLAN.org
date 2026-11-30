@@ -3618,15 +3618,15 @@ Later, after [[#backend-follow-ups][the follow-up refactorings]] that make cabal
 cabal-install types. A second external consumer would test the boundary
 instead of extending it for cabal-sandstone alone.
 
-Start with a versioned, backend-neutral component spec based on
-cabal-buck2's =BuildSpec= ([[https://github.com/simonmar/cabal-buck2/blob/master/src/Distribution/Client/Buck2/Spec.hs][Spec.hs]]), which Simon offered as Buck2's required information in
-[[https://github.com/haskell/cabal/issues/12456][cabal#12456]]. Generate it from the fork's =ElaboratedInstallPlan= and
-=ElaboratedSharedConfig=, with the toolchain as a separate input value
-and without installation paths or Nix and Buck2 concepts. Buck2 and
-cabal-sandstone then build [[file:test/fixtures/two-packages][two-packages]], one =hsc2hs= case and one
-=build-tool-depends= case from the same representation. Missing or
-wrongly rendered fields change the common spec, not a backend-specific
-side channel.
+Use John's [[#component-level-plan][component-level plan]] as this common spec: a versioned,
+backend-neutral component graph between the solver's package-level plan
+and =ElaboratedInstallPlan=, informed by cabal-buck2's =BuildSpec=
+([[https://github.com/simonmar/cabal-buck2/blob/master/src/Distribution/Client/Buck2/Spec.hs][Spec.hs]]), which Simon offered as Buck2's required information in
+[[https://github.com/haskell/cabal/issues/12456][cabal#12456]]. The toolchain is a separate input value, and the graph has
+no installation paths or Nix and Buck2 concepts. Buck2 and cabal-sandstone
+then build [[file:test/fixtures/two-packages][two-packages]], one =hsc2hs= case and one =build-tool-depends= case
+from the same representation. Missing or wrongly rendered fields change
+the common spec, not a backend-specific side channel.
 
 Done when two external backends build the same fixtures from the same
 data. Then the host backend consumes it too, which answers Andrea
