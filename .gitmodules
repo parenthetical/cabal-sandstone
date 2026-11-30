@@ -10,3 +10,7 @@
 [submodule "hnix-store"]
 	path = hnix-store
 	url = git@github.com:parenthetical/hnix-store.git
+[submodule "nix-fork"]
+	path = nix-fork
+	url = git@github.com:parenthetical/nix.git
+	branch = cabal-sandstone
