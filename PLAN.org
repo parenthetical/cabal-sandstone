@@ -589,7 +589,9 @@ depend on.
 
 What's left: make Nix's resolution cheaper ([[#upstream-bugs][the upstream bugs]]: it resolves
 with memoization per top-level call, about eleven rewrite passes per
-resolved derivation, and one 611 ms step for reflex's unit derivation),
+resolved derivation, and one 611 ms step for reflex's unit derivation;
+the fork memoizes for the whole build since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]], which leaves
+about three passes per resolution and a 226 ms step),
 or record unresolved entries with their input realisations in Nix and
 validate those. Both are Nix changes, in [[#next-nix-no-op-build][the Nix fork]].
 
@@ -623,6 +625,13 @@ Steps:
   after its inputs' goals finished, so an entry doesn't change during the
   build. Callers outside a build keep =resolveDerivation='s memo per call
   ([[file:hnix-store/upstream-nix/src/libstore/outputs-query.cc::67][outputs-query.cc:67-108]]).
+  Done 2026-11-30 in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]]: the =Worker= owns a =ResolutionCache=
+  that both =resolveDerivedPath= calls of the trampoline goal use, and it
+  doesn't record a missing realisation, so the lookup before a build
+  doesn't hide the realisation the build writes. reflex's no-op build
+  went from 2.6 s to 1.87 s ([[#measurements-no-op-build][a build with nothing to do]]). Still left:
+  2,716 rewrite passes for 862 resolutions, the resolving goals' 0.53 s,
+  which the cache didn't change, and a 226 ms step; not traced yet.
 - Later, if the memo isn't enough: an unresolved derivation's build trace
   entry records the input realisations it depends on, and a build checks
   those instead of resolving. A schema and semantics change, to discuss
@@ -2719,7 +2728,8 @@ preferred over a workaround (the user, 2026-11-28).
   ideal: resolutions are memoized for the whole build, so a no-op build
   costs time in the number of derivations, or an unresolved derivation's
   entry records the input realisations it depends on, so a no-op build
-  checks those instead of resolving. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
+  checks those instead of resolving. Partly fixed in our Nix fork
+  [[file:nix-fork][nix-fork]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]], see the end of this entry.
   Traced 2026-11-30 in the fork, which is at 88907193, from a =-vvvvv=
   log of the no-op build of reflex in a test store (2.6 s, 10,655
   rewrite passes, 862 resolutions, and =strace= on the daemon: 13,076
@@ -2743,6 +2753,17 @@ preferred over a workaround (the user, 2026-11-28).
   each (2.63, 2.65, 2.61, 2.57, 2.60), and one =-vvvvv= run: 10,655
   rewrite passes, 862 resolutions, 3,896 obtaining steps 1.36 s, 1,724
   resolving steps 0.54 s, 6,370 output steps 0.18 s, slowest step 591 ms.
+  Fixed in part by [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]], which shares one resolution cache for a
+  =Worker='s lifetime. The cache doesn't record missing realisations or
+  resolutions that failed for lack of one: the trampoline goal looks up
+  its derivation before and after obtaining it, and the build in between
+  writes the realisation. Measured the same day with the fork's daemon on
+  the baseline's test store, at a second socket: five runs 1.85-1.88 s
+  and one of 2.14 s, 2,716 rewrite passes, 862 resolutions, obtaining
+  steps 0.56 s, resolving steps 0.53 s, output steps 0.18 s, slowest
+  step 226 ms. Both daemons return the same output path. Not done yet:
+  =readInvalidDerivation= memoized behind the cache, and the cause of
+  the remaining passes and of the resolving goals' time.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -3373,6 +3394,14 @@ takes 611 ms, during which nothing else runs; the next slowest takes
 53 ms. This confirms what [[#measurements-rebuild-after-edit][a rebuild after an edit]] couldn't prove: the
 daemon resolves the project's whole graph on every build ([[#upstream-bugs][a Nix
 deficiency]]).
+
+With our Nix fork at [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::04de7b81051ddd049f973af89e29a99563453e35][04de7b8]], which memoizes resolutions for the
+whole build, the same no-op build of reflex's unit derivation takes
+1.87 s instead of 2.6 s (five runs each, the fork's daemon serving the
+baseline's test store at a second socket). Rewrite passes go from 10,655
+to 2,716 and the obtaining steps from 1.36 s to 0.56 s; the 862
+resolutions and the resolving steps' 0.53 s stay the same, and the
+slowest step goes from 591 ms to 226 ms.
 
 * Things to know
 :PROPERTIES:
