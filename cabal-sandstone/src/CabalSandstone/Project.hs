@@ -239,8 +239,15 @@ projectBuilder = do
             tarballDerivation (T.pack (prettyShow tarballPackageId) <> ".tar.gz") (T.pack (hackageTarballUrl tarballPackageId)) sha256
           Right fetchTarballDerivation <- insertDerivation remoteStoreOps tarball
           unpackTarball unit (built (opaque fetchTarballDerivation))
-        -- cabal fetches a source-repository-package and writes its sdist
-        -- tarball, which the build backend adds to the store.
+        -- cabal writes an sdist for install and source-repository-package
+        -- targets, and fetches remote tarballs. The backend adds them to the
+        -- store.
+        LocalTarballPackage tarballPath
+          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+              unpackTarball unit (opaque tarball)
+        RemoteTarballPackage _ (Just tarballPath)
+          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+              unpackTarball unit (opaque tarball)
         RemoteSourceRepoPackage _ (Just tarballPath)
           | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
               unpackTarball unit (opaque tarball)
