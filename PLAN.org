@@ -3622,6 +3622,34 @@ the three:
   fork's types with a =Structured= hash, not a documented one. A backend
   that doesn't link the same cabal-install can't read it.
 
+** Two external backends from one build spec
+:PROPERTIES:
+:CUSTOM_ID: common-build-spec
+:END:
+
+Later, after [[#backend-follow-ups][the follow-up refactorings]] that make cabal itself follow
+[[#backend-ideals][the ideals]]. The external protocol is still =BuildUnitsRequest= with a
+=Structured= encoding ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::238][BuildBackend.hs:238]]), so an independent backend has to link the same
+cabal-install types. A second external consumer would test the boundary
+instead of extending it for cabal-sandstone alone.
+
+Start with a versioned, backend-neutral component spec based on
+cabal-buck2's =BuildSpec= ([[https://github.com/simonmar/cabal-buck2/blob/master/src/Distribution/Client/Buck2/Spec.hs][Spec.hs]]), which Simon offered as Buck2's required information in
+[[https://github.com/haskell/cabal/issues/12456][cabal#12456]]. Generate it from the fork's =ElaboratedInstallPlan= and
+=ElaboratedSharedConfig=, with the toolchain as a separate input value
+and without installation paths or Nix and Buck2 concepts. Buck2 and
+cabal-sandstone then build [[file:test/fixtures/two-packages][two-packages]], one =hsc2hs= case and one
+=build-tool-depends= case from the same representation. Missing or
+wrongly rendered fields change the common spec, not a backend-specific
+side channel.
+
+Done when two external backends build the same fixtures from the same
+data. Then the host backend consumes it too, which answers Andrea
+Bedini's objection to =plan.json=: cabal-install doesn't consume that
+projection either. The higher-order module graph stays out of this
+step; Buck2's dynamic actions and Nix's dynamic derivations remain
+backend-specific.
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
