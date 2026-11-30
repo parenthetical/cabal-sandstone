@@ -3598,6 +3598,32 @@ pkg-config dependencies and Hackage hashes as data in =plan.json=, on
 the condition that =plan.json= becomes a stable, documented format
 ([[#next-fork-changes][the Cabal changes]]).
 
+** A component-level plan between the solver and the backend
+:PROPERTIES:
+:CUSTOM_ID: component-level-plan
+:END:
+
+John's comment on [[https://github.com/haskell/cabal/issues/4087#issuecomment-7285821508][cabal#4087]] (per-component dependency solving,
+2026-11-30):
+- Cabal should have a component-level plan: one node per library,
+  executable, test suite and so on, still independent of the backend.
+  =ElaboratedInstallPlan= is not that: it has exact paths inside
+  =dist-newstyle= and other details of one machine and one backend.
+  Elaboration would go through it, in two conversions: the solver's
+  package-level plan to the component-level plan, then that to a
+  backend's own plan (=ElaboratedInstallPlan= for cabal's own builds).
+- It is Cargo's [[https://github.com/rust-lang/cargo/issues/8002][unit graph]], which relates to =Cargo.lock= as this would
+  to the solver's output. Obsidian's Nix backend for Cargo
+  ([[https://blog.obsidian.systems/cargo-dyndrv-a-beginning/][cargo-dyndrv]]) is built on that, and this backend would be simpler with
+  the same here: it would read the component-level plan instead of
+  cabal's =ElaboratedInstallPlan= in =Data.Binary=.
+- It would lift cabal-buck2's limits ([[https://github.com/haskell/cabal/issues/12456][cabal#12456]]) such as one
+  version per package name, as its rules could use the plan's unique
+  identifiers.
+- Component-level solving isn't needed for this. Once the plan exists, a
+  solver that outputs it directly, instead of a package-level plan that
+  is then lowered, is cheap to try.
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
