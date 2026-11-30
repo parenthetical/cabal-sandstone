@@ -56,11 +56,30 @@
         "url": "https://github.com/parenthetical/hnix-store"
       }
     },
+    "nix-fork-source": {
+      "flake": false,
+      "locked": {
+        "lastModified": 1795040766,
+        "narHash": "sha256-dAZ9r19Uly7v21BFV4oZvHo3cLCXIRlkDCzVhQJ+M+A=",
+        "ref": "cabal-sandstone",
+        "rev": "88907193c54fcd5184cf59d14b693188e2875168",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/parenthetical/nix"
+      },
+      "original": {
+        "ref": "cabal-sandstone",
+        "shallow": true,
+        "type": "git",
+        "url": "https://github.com/parenthetical/nix"
+      }
+    },
     "root": {
       "inputs": {
         "cabal-source": "cabal-source",
         "haskell-nix-source": "haskell-nix-source",
         "hnix-store-source": "hnix-store-source",
+        "nix-fork-source": "nix-fork-source",
         "sandstone-source": "sandstone-source"
       }
     },

@@ -24,9 +24,14 @@
       url = "git+https://github.com/parenthetical/hnix-store?ref=cabal-sandstone-to-upstream&submodules=1&shallow=1";
       flake = false;
     };
+    # Our Nix fork, the daemon that the tests run.
+    nix-fork-source = {
+      url = "git+https://github.com/parenthetical/nix?ref=cabal-sandstone&shallow=1";
+      flake = false;
+    };
   };
 
-  outputs = { self, sandstone-source, cabal-source, haskell-nix-source, hnix-store-source }:
+  outputs = { self, sandstone-source, cabal-source, haskell-nix-source, hnix-store-source, nix-fork-source }:
     let
       # The derivations that the tool writes are for x86_64-linux.
       system = "x86_64-linux";
@@ -38,6 +43,7 @@
         cabalSource = cabal-source.outPath;
         haskellNixSource = haskell-nix-source.outPath;
         hnixStoreSource = hnix-store-source.outPath;
+        nixForkSource = nix-fork-source.outPath;
       };
     in {
       packages.${system} = {

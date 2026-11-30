@@ -10,6 +10,10 @@
     if builtins.pathExists ./hnix-store/upstream-nix/src
     then ./hnix-store
     else throw "hnix-store/upstream-nix is empty: run git submodule update --init --recursive",
+  nixForkSource ?
+    if builtins.pathExists ./nix-fork/src
+    then ./nix-fork
+    else throw "nix-fork is empty: run git submodule update --init nix-fork",
   pkgsFunc ? import (sandstoneSource + "/dep/nixpkgs"),
   system ? builtins.currentSystem,
 }:
@@ -219,7 +223,9 @@ rec {
     packages = p: [ p.cabal-sandstone-unwrapped ];
   };
 
-  nix = (builtins.getFlake "github:NixOS/nix/88907193c54fcd5184cf59d14b693188e2875168").packages.${system}.nix;
+  # The fork's Nix, built from the submodule. packages.<system>.nix is
+  # nix-everything, which has bin/nix and the daemon.
+  nix = (builtins.getFlake (toString nixForkSource)).packages.${system}.nix;
 
   # The package index that the tests pass to cabal-sandstone, and the
   # default of the cabal-sandstone package. The pinned

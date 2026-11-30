@@ -2720,6 +2720,29 @@ preferred over a workaround (the user, 2026-11-28).
   costs time in the number of derivations, or an unresolved derivation's
   entry records the input realisations it depends on, so a no-op build
   checks those instead of resolving. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
+  Traced 2026-11-30 in the fork, which is at 88907193, from a =-vvvvv=
+  log of the no-op build of reflex in a test store (2.6 s, 10,655
+  rewrite passes, 862 resolutions, and =strace= on the daemon: 13,076
+  =open= calls for 1,530 distinct =.drv= files). =resolveDerivation='s
+  cache is per top-level call, and every trampoline goal calls
+  =resolveDerivedPath= at least twice (before and after obtaining the
+  derivation, =loadDerivation= in
+  [[file:nix-fork/src/libstore/build/derivation-trampoline-goal.cc::100][derivation-trampoline-goal.cc]]), and each Hackage unit's
+  =PACKAGE.drv.drv^out= trampoline goal resolves the closure of its
+  =configured.drv= again under its own cache: the top trampoline goal
+  alone accounts for 2,781 rewrite passes, and the 20 slowest steps are
+  all trampoline goals of units (12-33 ms each). The 591 ms step is the
+  top trampoline goal's second =resolveDerivedPath=: it resolves the
+  whole unit graph at once, rewriting 2,000+ placeholders in the goal's
+  single step, so the goal loop does nothing else meanwhile. The fix
+  candidates, in order: share the resolution cache for a =Worker='s
+  lifetime, and memoize =readInvalidDerivation= behind it.
+  The fork's own baseline, 2026-11-30, same reflex worktree and installable
+  (=w3ka0q…-reflex-0.10.0.0-inplace.drv.drv^out^out=, the unit derivation that
+  =build-fixture.sh= leaves) in a test store of its own: five runs 2.6 s
+  each (2.63, 2.65, 2.61, 2.57, 2.60), and one =-vvvvv= run: 10,655
+  rewrite passes, 862 resolutions, 3,896 obtaining steps 1.36 s, 1,724
+  resolving steps 0.54 s, 6,370 output steps 0.18 s, slowest step 591 ms.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
