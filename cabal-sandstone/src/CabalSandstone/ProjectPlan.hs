@@ -12,6 +12,7 @@ import Data.ByteString.Lazy qualified as LBS
 import Data.Map qualified as Map
 import Data.Text qualified as T
 import Data.Traversable (for)
+import Distribution.Client.BuildBackend.Types (BuildBackendToolchain (..))
 import Distribution.Client.Types.SourceRepo (SourceRepositoryPackage (..))
 import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
@@ -108,6 +109,15 @@ projectPlanBuilder = do
       (projectConfigBuildOnly projectConfig)
       locations
 
+  let toolchain =
+        BuildBackendToolchain
+          { toolchainCompiler = compiler description
+          , toolchainPlatform = platform description
+          , toolchainProgramDb = programDb description
+          , toolchainGlobalPackages = installedPackages description
+          , toolchainPkgConfigDb = pkgConfigDb
+          }
+
   solverPlan <-
     foldProgress
       (\message rest -> debugNoWrap verbosity message >> rest)
@@ -115,15 +125,15 @@ projectPlanBuilder = do
       pure
       $ solveProjectPlan
         verbosity
-        (compiler description)
-        (platform description)
-        (installedPackages description)
+        (toolchainCompiler toolchain)
+        (toolchainPlatform toolchain)
+        (toolchainGlobalPackages toolchain)
         (maybe SourcePackageDb{packageIndex = mempty, packagePreferences = mempty} sourcePackages index)
-        pkgConfigDb
+        (toolchainPkgConfigDb toolchain)
         projectConfig
         localPackages
 
-  installDirTemplates <- defaultInstallDirs (compilerFlavor (compiler description)) True False
+  installDirTemplates <- defaultInstallDirs (compilerFlavor (toolchainCompiler toolchain)) True False
   (elaboratedPlan, elaboratedShared) <-
     runLogProgress verbosity $
       elaborateProjectPlan
@@ -133,10 +143,10 @@ projectPlanBuilder = do
         -- its units choose their own install directories.
         Nothing
         installDirTemplates
-        (compiler description)
-        (platform description)
-        (programDb description)
-        pkgConfigDb
+        (toolchainCompiler toolchain)
+        (toolchainPlatform toolchain)
+        (toolchainProgramDb toolchain)
+        (toolchainPkgConfigDb toolchain)
         (maybe Map.empty sourceHashes index)
         projectConfig
         solverPlan
