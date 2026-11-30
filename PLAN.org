@@ -559,31 +559,39 @@ with a =--builddir= of its own.
 :CUSTOM_ID: next-skip-current-result
 :END:
 
-Added 2026-11-30. A build with nothing to do spends 2.04 s of its 2.3 s
-in =nix build=, which walks the whole derivation graph ([[#measurements-no-op-build][a build with
-nothing to do]]). =buildUnitsCommand= can return without it when the
-result link already points to the installable's output: between
-computing =installable= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::318][BuildUnits.hs:318]]) and running =nix build=
-([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::331][BuildUnits.hs:331]]). The cabal fork doesn't change.
+Added 2026-11-30; blocked, see below. A build with nothing to do spends
+2.04 s of its 2.3 s in =nix build=, which walks the whole derivation graph
+([[#measurements-no-op-build][a build with nothing to do]]). The idea was that =buildUnitsCommand=
+returns without it when the result link already points to the
+installable's output, between computing =installable=
+([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::318][BuildUnits.hs:318]]) and running =nix build= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::331][BuildUnits.hs:331]]), by asking
+the store with =QueryRealisation= for =project.drv.drv^out= and then for
+the generated =project.drv='s =out=, with validity checks on both paths.
+Rejected (the user, 2026-11-30): a file that records which installable
+the link came from, since it can go stale; the check has to be correct
+whatever happened to the link or the store.
 
-The check asks the store, so it holds whatever happened to the link or
-the store in between:
-- Query the realisation of =project.drv.drv^out=, the generated
-  =project.drv=, and check that the path is valid.
-- Query the realisation of that derivation's =out=, check that the path
-  is valid, and compare it with the result link's target.
-- Any missing realisation, invalid path or mismatch runs =nix build= as
-  now.
-The validity checks are needed because Nix 2.36 keeps build trace
-entries of outputs that garbage collection deleted ([[#upstream-bugs][the upstream bugs]]).
-A valid output's closure is valid, so the units it links are there.
+Why it doesn't work: Nix records build trace entries under the resolved
+derivation only. After a resolved derivation builds, the derivation goal
+returns its realisation for the unresolved derivation but registers
+nothing under the unresolved path ([[file:hnix-store/upstream-nix/src/libstore/build/derivation-goal.cc::157][derivation-goal.cc:157-213]], Nix at
+f8ea121). Checked in the daemon's database (=BuildTraceV3=, read-only,
+with an empty WAL) for reflex: the unresolved =project.drv.drv= has no
+entry, its resolved form does, and so does the resolved form of the
+generated =project.drv=, whose output is the result link's target, while
+the generated =project.drv= itself has none. =nix realisation info= on the
+generated =project.drv^out= resolves it on the client first and took
+6.9 s. So the backend can't learn the output without resolving the inner
+derivation over every unit, which is the walk that costs the time.
+Recording entries under unresolved derivations would go stale when an
+input's output changes, unless they recorded the input realisations they
+depend on.
 
-hnix-store doesn't implement =QueryRealisation= (=notYet= in
-[[file:hnix-store/hnix-store-remote/src/System/Nix/Store/Remote/Serializer.hs::1215][Serializer.hs:1215]]), so the first step is adding it to our hnix-store
-fork; =isValidPath= exists ([[file:hnix-store/hnix-store-remote/src/System/Nix/Store/Remote/Client.hs::297][Client.hs:297]]). Expected: a build with
-nothing to do in about 0.3 s instead of 2.3 s, not measured. Rejected
-(the user, 2026-11-30): a file that records which installable the link
-came from, since it can go stale.
+What's left: make Nix's resolution cheaper ([[#upstream-bugs][the upstream bugs]]: it resolves
+with memoization per top-level call, about eleven rewrite passes per
+resolved derivation, and one 611 ms step for reflex's unit derivation),
+or record unresolved entries with their input realisations in Nix and
+validate those. Both are Nix changes, and there is no Nix fork here.
 
 ** GHC: which modules need their imports' objects
 :PROPERTIES:
@@ -2645,10 +2653,14 @@ preferred over a workaround (the user, 2026-11-28).
   that queries outputs probably resolves its input closure again, which
   would explain eleven rewrite passes per resolved derivation; not traced
   to the caller. Read in Nix at f8ea121; the daemon runs 88907193, not
-  checked there. The ideal: a build whose top-level realisation is
-  recorded costs a lookup, and resolutions are memoized for the whole
-  build, so a no-op build costs time in the number of derivations. Not
-  fixed: there is no Nix fork here.
+  checked there. Nix records build trace entries under resolved
+  derivations only, so a build has to resolve to find its outputs and the
+  tool can't skip it ([[#next-skip-current-result][skip nix build when the result is current]]). The
+  ideal: resolutions are memoized for the whole build, so a no-op build
+  costs time in the number of derivations, or an unresolved derivation's
+  entry records the input realisations it depends on, so a no-op build
+  checks those instead of resolving. Not fixed: there is no Nix fork
+  here.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
