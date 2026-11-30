@@ -3969,10 +3969,32 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     derivation" otherwise, which says whether anything is left to build
     but not which units.
   - Not done yet, or not tested:
-    - Coverage doesn't reach test execution: the configure derivation fails
-      because =dist/build/extra-compilation-artifacts/hpc/dyn/mix= doesn't
-      exist. The runners receive the configuration's coverage fields, but
-      coverage output isn't verified.
+    - Coverage doesn't reach test execution. =cabal test --enable-coverage=
+      instruments the test and the libraries selected by =--coverage-for= with
+      HPC. Compilation writes =.mix= files, the test writes a =.tix= file to
+      =HPCTIXFILE= on the host ([[file:cabal/Cabal/src/Distribution/Simple/Test/ExeV10.hs::92][ExeV10.hs:92]]), and
+      =hpc markup= writes =hpc_index.html= ([[file:cabal/Cabal/src/Distribution/Simple/Hpc.hs::122][Hpc.hs:122]]). The backend should build the
+      instrumented units and return the =.mix= artifacts; Cabal keeps test
+      execution and report generation. This doesn't require tests in
+      derivations.
+      The configure derivation currently fails because
+      =dist/build/extra-compilation-artifacts/hpc/dyn/mix= doesn't exist. In
+      =buildHaskellModules=, =WriteHaskellModuleCommands= only records the
+      =GhcCall= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::167][Modules.hs:167]]), but the dynamic-too branch then copies that
+      unexecuted call's dynamic =.mix= directory to the vanilla directory
+      ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::351][Modules.hs:351]]). Make that copy a real-compile side effect and expose the
+      HPC directories and duplication between ways as build data for the
+      backend. A compile derivation currently returns only objects and
+      interfaces ([[file:sandstone/src/Sandstone/CompileModules.hs::214][CompileModules.hs:214]]), so extend =ModuleCompileCall= and the module
+      tree to preserve the =.mix= files under each component's
+      =extra-compilation-artifacts/hpc/WAY/mix=. Return the relevant built HPC
+      layout for tests too; =unitEnvironmentCommand= currently returns the
+      build tree only for repls ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::162][BuildUnits.hs:162]]). The existing install and test
+      paths do the rest: =Setup copy= installs a library's extra compilation
+      artifacts ([[file:cabal/Cabal/src/Distribution/Simple/GHC.hs::972][GHC.hs:972]]), and =Setup test= finds covered libraries through their
+      package database entries ([[file:cabal/Cabal/src/Distribution/Simple/Test.hs::151][Test.hs:151]]). Test with a local library covered by a test
+      suite, and check the =.tix= file and a report containing the library's
+      modules.
     - =haddock= with our backend configures the unit and runs =Setup
       haddock= without a build on the host. Before, the host built the
       unit itself. Not tested. Its follow-up removes the haddock exclusion,
@@ -3980,8 +4002,22 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       directories and roots, populates =buildResultDocs=, and preserves
       haddock flags and open-in-browser behavior, with integration coverage
       for the returned HTML and the absence of a host configure.
-    - Multi-repl isn't supported by the program backend's per-unit runner and
-      isn't tested.
+    - Multi-repl loads several components into one GHCi session as home units.
+      Planning adds the local dependency closure that GHC requires and marks
+      those units =InMemory= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3462][ProjectPlanning.hs:3462]]). =targetedRepl= makes each
+      =Setup repl= write a unit response file to a shared =multi-out= directory,
+      combines their program paths and starts one GHCi with all the response
+      files ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::514][CmdRepl.hs:514]]). The backend doesn't need a multi-repl operation: it
+      supplies each unit's configuration, generated sources, build artifacts
+      and environment, and Cabal combines them. Those artifacts must coexist
+      for the whole session, and local =InMemory= dependencies must not be
+      treated as ordinary installed dependencies. Test targets with a
+      dependency between the loaded components.
+      This doesn't serialize builds. =buildUnitsWithBackend= already sends the
+      whole plan and all result units in one request ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::93][BuildBackend.hs:93]]), so Nix schedules the build graph. The per-unit loop in
+      =runBuildBackendTargets= prepares host environments only after that
+      build; it must not become a per-unit build loop. Multi-repl isn't
+      supported or tested yet.
     - Every unit's environment directory has links of its own
       (=pkg-config=, the library outputs, the package database), which are
       roots next to the result link.
