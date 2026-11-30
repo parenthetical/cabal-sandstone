@@ -4170,6 +4170,139 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   them: Cabal describes its steps as rules. Large; the long-term
   direction.
 
+*** Review fixes and follow-ups
+:PROPERTIES:
+:CUSTOM_ID: backend-review-fixes
+:END:
+
+A review of the cabal fork against its master branch on 2026-11-30 split
+these findings into small correctness fixes and work that belongs to the
+refactorings above.
+
+Immediate fixes, kept small so that they do not pre-empt the refactorings:
+- The solver cache must not provide elaboration's program database.
+  =phaseRunSolver= in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]] cached the whole
+  =BuildBackendToolchain=, but =ProgramDb='s =Binary= instance in
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Db.hs][Program/Db.hs]] drops unconfigured programs. A solver-cache hit
+  followed by an elaboration-cache miss lost GHC-relative tools such as
+  haddock, hsc2hs, ar and ld. Return only the solver plan, pkg-config
+  database, index state and active repositories from the cache, and pass
+  the fresh compiler triple and program database to elaboration as master
+  did. Keep =BuildBackendToolchain= as the value used while solving; the
+  unified toolchain above replaces this temporary split.
+- Moving the package database stacks and install directories out of
+  =ElaboratedConfiguredPackage= left them out of
+  =packageFileMonitorKeyValues= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/PackageFileMonitor.hs][PackageFileMonitor.hs]]. Changing the store directory, prefix or
+  data directory therefore did not reconfigure an inplace package.
+  Include =elabPackageDBStack= and =elabInstallDirs=, derived from
+  =ElaboratedSharedConfig= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs][ProjectPlanning/Types.hs]], in the configure key. This is a host
+  regression and does not wait for the store fields to become
+  host-backend state.
+- Restoring an old Custom Setup's REPL configuration called
+  =restoreBuildTree= in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]] on the package's source-tree =dist=, deleting an
+  existing directory without checking its owner. Only replace that path
+  when it contains cabal's marker from an earlier restore, and mark each
+  restored tree. The older-Setup test and benchmark path
+  marks =dist= only when it creates the directory, so a later REPL can
+  replace that cabal-owned tree too. Write the marker before copying so
+  an interrupted restore can be retried. An existing file, directory or
+  symlink without the marker is an error. Restoration into the unit's
+  dist-newstyle directory is unchanged.
+- =getBuildBackend= in
+  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs][BuildBackend.hs]] stored a relative executable path, while the
+  compiler-description, build, environment and install subprocesses used
+  different working directories. Make values containing a path separator
+  absolute when reading =CABAL_BUILD_BACKEND=; keep bare program names
+  for PATH lookup.
+- The unused =updatePathProgs= and =updatePathProgsWith= wrappers in
+  [[file:cabal/Cabal/src/Distribution/Simple/Program/Db.hs][Program/Db.hs]] caused unused-binding and shadowing warnings, which
+  validation turns into errors. Fold over the configured programs in
+  =updatePathProgDbWith= instead.
+- Independent cleanup: use one =GhcOptions=-to-object-path helper in
+  [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Utils.hs][GHC/Build/Utils.hs]] for module inputs and extra sources; remove the
+  =elab = elab1= and =elab = elab2= aliases in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]]; remove unused exports of
+  =renderGhcOptionsWith=, =packageDbArgsDbWith= and
+  =writeRegistrationFileDirectly=; remove cabal-install-solver's unused
+  =text= dependency; describe the written Haskell-module commands as
+  binary =GhcCall= records; and name =libraryInstalledPackageInfo= in
+  its error message.
+
+Work deliberately left to the refactorings above:
+- *The toolchain as one value.* Besides unifying the value and decoding
+  the compiler description once, include the selected backend and the
+  compiler-description path in the solver-cache key. Two backends can
+  expose the same compiler and configured programs but different global
+  packages or pkg-config modules. Monitor the description's contents if
+  the protocol permits rewriting it in place. Remove the unreachable
+  =NoFlag= fallback in =programBackendCompilerDescriptionPath=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][ProjectBuilding/BuildBackend.hs]]) once every context has acquired the
+  toolchain. Test switching between such backends and changing
+  elaboration-only options after a solver-cache hit.
+- *The environment and executable operations.* The environment answer
+  must cover store-style as well as inplace =build-tool-depends=:
+  =plannedBinDirectoryFor= currently returns =Nothing= for a store-style
+  unit when a program backend has no store. =cabal exec= and
+  =--write-ghc-environment-files= also need the backend's package
+  databases instead of the unfilled conventional inplace database
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]]). The operation replaces the unreachable
+  host-configure fallback, its installed-package read and the
+  include/lib configure fields in =BuildBackendEnvironment=. A
+  per-component executable answer replaces the duplicate test/benchmark
+  directory assignments in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]] and the
+  =takeDirectory=-of-the-first-executable override. Keep
+  =BuildBackendResult= and the environment operation in
+  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs][BuildBackend/Operations.hs]]: their current single-path implementation
+  is incomplete, but the result is the intended ownership value passed
+  between operations, not redundant abstraction.
+- *Every command and result ownership.* Selecting the global backend
+  must not create =dist-newstyle= before project discovery or invoke the
+  backend again for a temporary install/script project. Test that a
+  global command leaves no such directory and selects the backend once.
+  Installation must canonicalize the built source before deciding that
+  an existing symlink is cabal's own: comparing the canonical target
+  with a path through the per-run result link rejects an unchanged
+  reinstall ([[file:cabal/cabal-install/src/Distribution/Client/CmdInstall.hs][CmdInstall.hs]] and
+  [[file:cabal/cabal-install/src/Distribution/Client/InstallSymlink.hs][InstallSymlink.hs]]). Cover unchanged reinstall, copy and symlink in
+  addition to the existing overwrite tests.
+- *Parallel host targets.* Preserve the host scheduler's fail-fast
+  behavior as well as adding parallelism. The current loop in
+  =runBuildBackendTargets= runs every unit's tests after a failure when
+  =--keep-going= is off; only deferred benchmarks consult the setting.
+  Test both settings with failures in more than one unit.
+- *Request execution and the later protocol.* The two
+  =rawSystemProcAction= request paths and the =rawSystemStdInOut= path in
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs][ProjectBuilding/BuildBackend.hs]] need one error policy. A backend that
+  exits before reading a large request can currently report broken pipe
+  instead of its exit code, and =unit-environment= uses
+  =RawSystemStdout= where build and install use =BuildBackendFailed=.
+  This belongs with the process-per-command question, not with making
+  the Structured encoding a stable specification.
+- *Foreign-library parity and the graph.* Pass the built-module action
+  to =linkFLib= in
+  [[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs][GHC/Build/Link.hs]] so that it links the same object files as an
+  executable instead of invoking GHC with =--make= and the module names.
+  Make the executable operation component-aware: program-backend
+  =list-bin flib:foo= currently looks for =bin/foo= with an executable
+  extension, while plan output names =libfoo= with the dynamic-library
+  extension. Include both cases in the graph and per-component
+  executable acceptance tests.
+- *Coverage.* The coverage item above already describes the missing mix
+  artifacts and test report. The same guard is needed for
+  =UseBuiltHaskellModules= as for =WriteHaskellModuleCommands=: neither
+  action runs GHC, so neither can copy a newly generated mix directory.
+- *State that disappears in the end design.* When program options move
+  into backend configuration, remove the unused
+  =projectConfigBuildBackend= lens. When the store values become
+  host-backend state, remove the single-reader =pkgConfigBuildBackend=
+  field and the relativization of store fields that are always =Nothing=
+  in program-backend requests. Do not remove the result or environment
+  operations as part of that cleanup.
+
 *** Questions for John
 :PROPERTIES:
 :CUSTOM_ID: backend-questions-for-john

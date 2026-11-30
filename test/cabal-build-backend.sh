@@ -145,6 +145,19 @@ run_cabal "$scratch/project" "$scratch/second.log" build all
 expect_nix_built_nothing "$scratch/second.log"
 expect_compiled "$scratch/second.log" ""
 
+cat > "$scratch/backend" <<'EOF'
+#!/bin/sh
+exec "$ABSOLUTE_BUILD_BACKEND" "$@"
+EOF
+chmod +x "$scratch/backend"
+(
+  export CABAL_BUILD_BACKEND=../../backend
+  export ABSOLUTE_BUILD_BACKEND=$tool/bin/cabal-sandstone-build-backend
+  run_cabal "$scratch/project/shapes" "$scratch/relative-backend.log" build all
+)
+expect_compiled "$scratch/relative-backend.log" ""
+echo "ok: a relative backend path works across the subprocess working directories"
+
 cat > "$scratch/project/haddock.css" <<'EOF'
 .backend-haddock-css-marker { color: red; }
 EOF
@@ -296,6 +309,7 @@ if ! grep -q "1 of 1 test suites (1 of 1 test cases) passed" "$scratch/detailed-
 fi
 echo "ok: cabal test ran the detailed-0.9 suite"
 
+[ -f "$scratch/project/detailed/dist/.cabal-restored-build-tree" ] || { echo "FAIL: cabal test did not mark the source dist it created" >&2; exit 1; }
 printf 'main\n:quit\n' | run_cabal "$scratch/project" "$scratch/detailed-repl.log" repl detailed-tests:exe:detailed-repl
 expect_no_host_configure "$scratch/detailed-repl.log"
 expect_in_log() {
@@ -308,6 +322,22 @@ expect_in_log() {
   echo "ok: $description"
 }
 expect_in_log "$scratch/detailed-repl.log" 'ghci> detailed repl' "cabal repl used an older custom Setup's raw configuration and dist tree"
+
+rm -rf "$scratch/project/detailed/dist"
+mkdir -p "$scratch/project/detailed/dist"
+printf 'keep\n' > "$scratch/project/detailed/dist/user-file"
+if printf 'main\n:quit\n' | (cd "$scratch/project" && "$cabal" repl detailed-tests:exe:detailed-repl) > "$scratch/existing-dist.log" 2>&1; then
+  echo "FAIL: cabal repl replaced an existing source dist directory" >&2
+  exit 1
+fi
+if ! grep -q 'Refusing to replace' "$scratch/existing-dist.log" || [ "$(cat "$scratch/project/detailed/dist/user-file")" != keep ]; then
+  cat "$scratch/existing-dist.log"
+  echo "FAIL: cabal repl did not preserve an unowned source dist directory" >&2
+  exit 1
+fi
+rm "$scratch/project/detailed/dist/user-file"
+rmdir "$scratch/project/detailed/dist"
+echo "ok: cabal repl preserves an existing source dist directory"
 run_cabal "$scratch/project" "$scratch/custom-haddock.log" haddock detailed-tests:exe:detailed-repl
 expect_no_host_configure "$scratch/custom-haddock.log"
 expect_backend_documentation "$scratch/project" detailed-tests/detailed-repl/index.html "Detailed executable documentation marker."
