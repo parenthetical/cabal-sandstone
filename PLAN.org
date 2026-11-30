@@ -638,10 +638,53 @@ Steps:
   bugs]] entry has the cause). The daemon's part of the no-op build went
   from 2.07 s to 1.32 s. Still left: the client's walk after the build,
   1.39 s, and the daemon's two closure resolutions.
-- Later, if the memo isn't enough: an unresolved derivation's build trace
-  entry records the input realisations it depends on, and a build checks
-  those instead of resolving. A schema and semantics change, to discuss
-  upstream first.
+- Decide whether to go on, and with which of the next three steps. After
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/nix-fork/::a3661aeabdc8530ea9c47ae3f8edfaa47ffd5953][a3661ae]] the goal holds: the daemon's two walks and the client's walk
+  each resolve every derivation about once. What's left is about
+  0.6-0.8 ms per derivation in each walk. Recommended: drop the client's
+  walk first, then decide on recording realisations under the unresolved
+  derivation, which would make the other two steps mostly unnecessary but
+  can't land in the fork alone without diverging from upstream's store
+  format.
+- Drop the client's walk after the build (1.39 s of 2.6 s).
+  =Installable::build2= ([[file:nix-fork/src/libcmd/installables.cc::635][installables.cc:635]]) calls =toBuiltPath=, which
+  resolves =…drv.drv^out= on the client, 1,739 =QueryRealisation= requests,
+  only to fill in the =BuiltPath='s =drvPath=; the outputs come from the
+  build result. Find which callers use that =drvPath=: for =nix build=
+  =--json= and maybe the result links ([[file:nix-fork/src/nix/build.cc][build.cc]]). The backend calls
+  =nix build --print-out-paths= with =--no-link= or an out link
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::210][BuildUnits.hs:210]]); if those only need the outputs, computing =drvPath=
+  on demand removes the walk for the backend. A =ResolutionCache= for the
+  whole =build2= call doesn't help: the requests are one walk already, not
+  repeated work. Returning the resolved derivation path in
+  =KeyedBuildResult= is a worker protocol change, to discuss upstream
+  first. Check that =nix build --json= and =--print-out-paths= print the
+  same as before.
+- Make each resolution cheaper in the daemon (1.32 s over two walks).
+  A resolution reads and parses a =.drv= (=readInvalidDerivation=), queries
+  one realisation per input in SQLite, rewrites placeholders and hashes
+  the result (=computeStorePath=); which of these dominates isn't known.
+  =perf= doesn't work on this machine (=perf_event_paranoid=2=, no root):
+  profile a daemon started under =valgrind --tool=callgrind=, or time the
+  four calls in a local build. Memoizing =readInvalidDerivation=, a
+  candidate in [[#upstream-bugs][the upstream bugs]] entry, helps only if a walk reads a
+  =.drv= more than once: count the reads per =.drv= first.
+- Record realisations under the unresolved derivation: an unresolved
+  derivation's build trace entry records the input realisations it was
+  resolved with, so a no-op build checks the top-level entry in one query
+  on the daemon and on the client, instead of resolving. A schema and
+  semantics change, to discuss upstream first, and only with the user's
+  go-ahead. Questions to answer before any code:
+  - Why upstream moved from keying realisations by the unresolved
+    derivation's hash modulo to keying them by derivation path: the
+    build trace design notes, issues and pull requests around that
+    change.
+  - When an unresolved entry is stale: garbage collection can delete an
+    input's realisation, and a rebuild of the input can then give another
+    output. An output built from the older resolution is still a correct
+    build, but the entry and the input's new realisation disagree.
+  - Whether the check needs the input entries at all, or whether a valid
+    recorded output is enough.
 - Each finding and fork commit goes into [[#upstream-bugs][the upstream bugs]] entry; the
   measurements before and after go next to [[#measurements-no-op-build][a build with nothing to do]].
 
