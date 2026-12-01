@@ -3689,8 +3689,11 @@ into =cabal-build-backend= conflicted there ([[#component-plan-merge][merging it
 :END:
 
 On 2026-11-30 John asked to merge =per-component-plan= (=c68480eb6=) into
-=cabal-build-backend= (=634aed37a=) now, before it lands upstream. Seven
-files conflicted. Two ideas met, and the merge keeps both:
+=cabal-build-backend= now, before it lands upstream. Done in the fork's
+=1e46c427d=, on =2b11ff1=. Twelve files conflicted: the seven below, and
+five where Adriaan's fork commits and cabal#12669 (in the PR) both moved
+reading pkg-config into =Distribution.Client.PkgConfigDb= (the PR's
+version is kept). Two ideas met, and the merge keeps both:
 - The PR makes the data structure that planning hands a backend (the
   component plan). The fork makes the backend interface that takes a
   plan ([[#every-build-through-backend][every build through a backend]]). They are two halves of one
@@ -3713,6 +3716,17 @@ files conflicted. Two ideas met, and the merge keeps both:
   takes the =LibraryName= that the PR added, since components are now
   anonymous. The main repository needs =Cabal-syntax-backpack= in
   =cabal.project= and =default.nix=.
+- cabal-sandstone follows the PR's split of =PackageDescription= into
+  =packageHeader= and =packageComponents=: the package-level fields
+  (=dataDir=, =extraSrcFiles=, =buildType=, ...) come from the header,
+  components are looked up in maps by name, and =CLib= carries its
+  =LibraryName=.
+- Checked: the fork, cabal-sandstone and its builders compile;
+  =cabal-install-solver='s unit tests (with the component plan's) and
+  =cabal-install='s =integration-tests2= pass. Not checked: the
+  test/ scripts, which can't run on John's machine, whose system Nix
+  daemon doesn't enable =ca-derivations= (evaluating the =cabal-sandstone=
+  wrapper writes a content-addressed derivation to the system store).
 
 *** cabal-sandstone on the component plan
 :PROPERTIES:
