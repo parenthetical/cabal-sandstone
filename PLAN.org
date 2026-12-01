@@ -3628,6 +3628,23 @@ then build [[file:test/fixtures/two-packages][two-packages]], one =hsc2hs= case 
 from the same representation. Missing or wrongly rendered fields change
 the common spec, not a backend-specific side channel.
 
+The Sandstone side is implemented on 2026-12-01.
+=CabalSandstone.BuildSpec= matches the component nodes to the elaborated
+source units in each request, translating Backpack's plan-level unit IDs
+through canonical units and =Graph.revTopSort=. Dependency closures and
+memoization use =PlanNodeKey=; elaborated unit IDs remain only for roots,
+output names and Setup/configuration data. Whole-package self-edges are
+removed, and pre-existing packages supply IDs but not derivations. The full
+component graph is filtered to the source units present in the improved,
+target-pruned request rather than being rebuilt. The 25 solver tests,
+[[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]],
+[[file:test/two-packages.sh][test/two-packages.sh]],
+[[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]],
+[[file:test/build-tool.sh][test/build-tool.sh]] and
+[[file:test/backpack.sh][test/backpack.sh]] pass. The two-packages expectation now includes
+=report-internals= from the start, matching the identical old and new
+=cabal build all --dry-run= output.
+
 Done when two external backends build the same fixtures from the same
 data. Then the host backend consumes it too, which answers Andrea
 Bedini's objection to =plan.json=: cabal-install doesn't consume that
@@ -3660,6 +3677,15 @@ John's comment on [[https://github.com/haskell/cabal/issues/4087#issuecomment-72
 - Component-level solving isn't needed for this. Once the plan exists, a
   solver that outputs it directly, instead of a package-level plan that
   is then lowered, is cheap to try.
+
+Implemented on 2026-12-01 by merging the full stack of
+[[https://github.com/haskell/cabal/pull/12679][cabal#12679]]. =elaborateProjectPlan= returns the
+=ComponentPlan= it constructs once, beside the elaborated plan and shared
+configuration, and =rebuildInstallPlan= carries that same value through
+=ProjectBuildContext= to =BuildUnitsRequest=. Instantiation elaboration takes
+only the component and elaborated plans; it doesn't recompute store or install
+layouts. The graph and its Backpack records have the fork's =Binary= and
+=Structured= instances for this protocol, not a stable external encoding.
 
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:

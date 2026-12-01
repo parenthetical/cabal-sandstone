@@ -159,6 +159,15 @@ configure or run time, and program backends can use their result and
 executable/environment operations. That belongs to the paths-before-build
 refactor, not this layout cleanup.
 
+The merged component-plan work preserves that property.
+=elaboratePlanInstantiations= takes the component plan and elaborated plan,
+without the store or install-directory arguments that John's version has.
+=elaborateProjectPlan= returns the constructed =ComponentPlan= alongside those
+two values, and the backend request carries the same graph. Its node and
+Backpack records have =Binary= and =Structured= instances for the fork's
+protocol. [[file:test/backpack.sh][test/backpack.sh]] passes, as do John's 12
+component-plan tests and the 13 other solver unit tests.
+
 * Not done on the branch
 :PROPERTIES:
 :CUSTOM_ID: not-done
@@ -171,9 +180,6 @@ refactor, not this layout cleanup.
   =build=, =plan.json=, =list-bin=, =run=, =exec= and GHC environment output
   checks. Earlier checks covered in-place libraries and a library and
   executable installed in the store.
-- Backpack: =instantiateInstallPlan= no longer computes install
-  directories, because they are derived now. Instantiated packages were not
-  tested.
 - A caller cannot give the planner a =source-repository-package= that it
   fetched itself, other than by rewriting it to a directory, which makes
   the planner treat its packages as local ones.

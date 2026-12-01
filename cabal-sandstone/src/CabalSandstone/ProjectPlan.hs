@@ -14,7 +14,7 @@ import Data.Text qualified as T
 import Data.Traversable (for)
 import Distribution.Client.BuildBackend.Types (BuildBackendToolchain (..))
 import Distribution.Client.Types.SourceRepo (SourceRepositoryPackage (..))
-import Distribution.Client.DistDirLayout (ProjectRoot (..), defaultDistDirLayout)
+import Distribution.Client.DistDirLayout (ProjectRoot (ProjectRootImplicit), defaultDistDirLayout)
 import Distribution.Client.HttpUtils (configureTransport)
 import Distribution.Client.ProjectConfig
 import Distribution.Client.ProjectConfig.Legacy (instantiateProjectConfigSkeletonWithCompiler)
@@ -24,6 +24,7 @@ import Distribution.Client.RebuildMonad (runRebuild)
 import Distribution.Client.Types.SourcePackageDb (SourcePackageDb (..))
 import Distribution.Simple.Compiler (compilerInfo)
 import Distribution.Simple.Utils (debugNoWrap)
+import Distribution.Solver.Types.ComponentPlan (ComponentPlan)
 import Distribution.Solver.Types.PkgConfigDb (PkgConfigDb (..))
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Solver.Types.Progress (foldProgress)
@@ -38,12 +39,13 @@ import CabalSandstone.PackageIndex
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), readPkgConfigMap)
 
 data ProjectPlan = ProjectPlan
-  { installPlan :: ElaboratedInstallPlan
+  { componentPlan :: ComponentPlan
+  , installPlan :: ElaboratedInstallPlan
   , sharedConfig :: ElaboratedSharedConfig
   }
 
 readProjectPlan :: FilePath -> IO ProjectPlan
-readProjectPlan path = uncurry ProjectPlan . Binary.decode <$> LBS.readFile path
+readProjectPlan path = (\(componentPlan, installPlan, sharedConfig) -> ProjectPlan componentPlan installPlan sharedConfig) . Binary.decode <$> LBS.readFile path
 
 projectPlanBuilder :: IO ()
 projectPlanBuilder = do
@@ -130,7 +132,7 @@ projectPlanBuilder = do
         projectConfig
         localPackages
 
-  (elaboratedPlan, elaboratedShared) <-
+  (elaboratedPlan, componentPlan, elaboratedShared) <-
     runLogProgress verbosity $
       elaborateProjectPlan
         verbosity
@@ -144,4 +146,4 @@ projectPlanBuilder = do
         solverPlan
         localPackages
 
-  LBS.writeFile outputPath $ Binary.encode (elaboratedPlan, elaboratedShared)
+  LBS.writeFile outputPath $ Binary.encode (componentPlan, elaboratedPlan, elaboratedShared)

@@ -31,7 +31,7 @@ import Distribution.Client.ProjectConfig.Types (defaultProjectFileParser)
 import Distribution.Client.RebuildMonad (runRebuild)
 import Distribution.Client.SrcDist (allPackageSourceFiles)
 import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
-import Distribution.PackageDescription (BuildType (Simple), buildType)
+import Distribution.PackageDescription (BuildType (Simple), buildType, packageHeader)
 import Distribution.PackageDescription.Configuration (flattenPackageDescription)
 import Distribution.Solver.Types.ProjectConfigPath (currentProjectConfigPath)
 import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
@@ -167,7 +167,7 @@ packageSourceFiles root files directory = do
   description <-
     flattenPackageDescription
       <$> tryReadAddSourcePackageDesc verbosity packageDirectory "cannot read the package's cabal file"
-  if buildType description == Simple
+  if buildType (packageHeader description) == Simple
     then map (normalise . (directory </>)) <$> allPackageSourceFiles verbosity packageDirectory
     else pure [file | file <- files, directory == "." || (directory <> "/") `List.isPrefixOf` file]
 
