@@ -33,7 +33,7 @@ import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.InstalledPackageInfo (showInstalledPackageInfo)
-import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageDescription (dataDir, dataFiles, extraSrcFiles, specVersion), packageDescription)
+import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageHeader (dataDir, dataFiles, extraSrcFiles, specVersion), gpdPackageHeader)
 import Distribution.Simple.Configure (getPersistBuildConfig)
 import Distribution.Simple.Install (installIncludeFiles)
 import Distribution.Simple.InstallDirs (CopyDest (NoCopyDest))
@@ -267,7 +267,7 @@ writeConfiguredRegistration :: String -> FilePath -> FilePath -> IO ()
 writeConfiguredRegistration unitName registrationPath headersPath = do
   configuration <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
   let package = localPkgDescr configuration
-  (library, component) <- case [(library, targetCLBI target) | target <- allTargetsInBuildOrder' package configuration, CLib library <- [targetComponent target]] of
+  (libraryName, library, component) <- case [(name, library, targetCLBI target) | target <- allTargetsInBuildOrder' package configuration, CLib name library <- [targetComponent target]] of
     [libraryAndComponent] -> pure libraryAndComponent
     _ -> fail $ "the configuration of " <> unitName <> " doesn't have one library"
   let buildInfo = libBuildInfo library
@@ -279,6 +279,7 @@ writeConfiguredRegistration unitName registrationPath headersPath = do
           (const [headersPath | not (null (installIncludes buildInfo))])
           package
           (mkAbiHash "")
+          libraryName
           library
           configuration
           component
@@ -731,7 +732,7 @@ packageExtraFiles packageDirectory = do
 
   let verbosity = mkVerbosity defaultVerbosityHandles silent
   description <-
-    packageDescription
+    gpdPackageHeader
       <$> readGenericPackageDescription verbosity (Just (makeSymbolicPath packageDirectory)) (makeSymbolicPath cabalFile)
 
   let dataDirectory = getSymbolicPath (dataDir description)

@@ -30,7 +30,9 @@ import Data.Text.IO qualified as T
 import Sandstone.StringContext (ContextText, textWithoutContext)
 import Distribution.Pretty (prettyShow)
 import Distribution.Client.SetupHooks.CallHooksExe (buildTypeSetupHooks)
-import Distribution.PackageDescription (Benchmark (benchmarkName), TestSuite (testName), benchmarks, testSuites)
+import Distribution.PackageDescription (benchmarks, packageComponents, testSuites)
+import Distribution.Types.ComponentNameOf (unComponentNameOf)
+import Data.Map qualified as Map
 import Distribution.PackageDescription.Configuration (flattenPackageDescription)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Parsec (eitherParsec)
@@ -342,10 +344,10 @@ copyTestAndBenchmarkExecutables outputPath = do
       executableNames =
         concat
           [ [name, name <> "Stub"]
-          | suite <- testSuites packageDescription
-          , let name = prettyShow (testName suite)
+          | suiteName <- Map.keys (testSuites (packageComponents packageDescription))
+          , let name = unComponentNameOf suiteName
           ]
-          ++ [prettyShow (benchmarkName benchmark) | benchmark <- benchmarks packageDescription]
+          ++ [unComponentNameOf benchmarkName | benchmarkName <- Map.keys (benchmarks (packageComponents packageDescription))]
   forM_ executableNames $ \name -> do
     let built = "dist" </> "build" </> name </> name
     exists <- doesFileExist built

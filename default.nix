@@ -54,6 +54,7 @@ rec {
         # The compiler comes with an older version.
         semaphore-compat = pkgs.haskell.lib.dontCheck (self.callHackageDirect { pkg = "semaphore-compat"; ver = "2.0.1"; sha256 = "0zm0gbj5g1mnnf2090ryq1rpkf84hhjm32xhvf865bnfnya6bgfp"; } {});
         Cabal-syntax = forkPackage "Cabal-syntax";
+        Cabal-syntax-backpack = forkPackage "Cabal-syntax-backpack";
         Cabal = forkPackage "Cabal";
         Cabal-hooks = forkPackage "Cabal-hooks";
         hooks-exe = forkPackage "hooks-exe";

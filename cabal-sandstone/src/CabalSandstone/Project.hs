@@ -45,6 +45,7 @@ import Distribution.PackageDescription
   , enabledBuildInfos
   , enabledComponents
   , lookupComponent
+  , packageComponents
   )
 import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
@@ -692,14 +693,14 @@ libraryOutputsFor libraryMap unit =
 extraLibraryNamesOf :: ElaboratedConfiguredPackage -> [Text]
 extraLibraryNamesOf unit = List.nub $ concatMap extraLibs $ case elabPkgOrComp unit of
   ElabComponent component -> case compComponentName component of
-    Just name | Just component' <- lookupComponent (elabPkgDescription unit) name -> [componentBuildInfo component']
+    Just name | Just component' <- lookupComponent (packageComponents (elabPkgDescription unit)) name -> [componentBuildInfo component']
     _ -> []
-  ElabPackage _ -> enabledBuildInfos (elabPkgDescription unit) (elabEnabledSpec unit)
+  ElabPackage _ -> enabledBuildInfos (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit)
 
 componentNamesOf :: ElaboratedConfiguredPackage -> [ComponentName]
 componentNamesOf unit = case elabPkgOrComp unit of
   ElabComponent component -> maybe [] pure (compComponentName component)
-  ElabPackage _ -> map componentName (enabledComponents (elabPkgDescription unit) (elabEnabledSpec unit))
+  ElabPackage _ -> map componentName (enabledComponents (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit))
 
 -- | The include and lib directories of the unit's library outputs.
 libraryOutputDirectories :: LibraryOutputs -> ([ContextText], [ContextText])
@@ -737,6 +738,7 @@ plannedRegistrationEntry shared outputs unit = do
             (const [])
             packageWithIncludeDirectories
             (mkAbiHash "")
+            (libraryNameOf unit)
             library
             compiler
             (pkgConfigPlatform shared)
@@ -801,8 +803,8 @@ libraryOf :: ElaboratedConfiguredPackage -> Maybe Library
 libraryOf unit = libraryIn (elabPkgDescription unit) (libraryNameOf unit)
 
 libraryIn :: PackageDescription -> LibraryName -> Maybe Library
-libraryIn description name = case lookupComponent description (CLibName name) of
-  Just (CLib library) -> Just library
+libraryIn description name = case lookupComponent (packageComponents description) (CLibName name) of
+  Just (CLib _ library) -> Just library
   _ -> Nothing
 
 libraryNameOf :: ElaboratedConfiguredPackage -> LibraryName

@@ -6,6 +6,7 @@ packages:
   sandstone
   cabal/Cabal
   cabal/Cabal-syntax
+  cabal/Cabal-syntax-backpack
   cabal/Cabal-hooks
   cabal/hooks-exe
   cabal/cabal-install

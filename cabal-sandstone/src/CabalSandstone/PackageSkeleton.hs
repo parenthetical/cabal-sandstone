@@ -17,9 +17,9 @@ import System.FilePath (normalise, takeExtension, (</>))
 
 import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
 import Distribution.PackageDescription
-  ( PackageDescription (dataDir, dataFiles, extraDocFiles, extraFiles, extraSrcFiles, specVersion)
+  ( PackageHeader (dataDir, dataFiles, extraDocFiles, extraFiles, extraSrcFiles, specVersion)
   )
-import Distribution.PackageDescription.Configuration (flattenPackageDescription)
+import Distribution.Types.GenericPackageDescription (gpdPackageHeader)
 import Distribution.Simple.Glob (matchDirFileGlobWithDie)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Utils.Path qualified as Path
@@ -64,7 +64,7 @@ nonModuleFiles packageDirectory = do
   let verbosity = mkVerbosity defaultVerbosityHandles silent
       workingDirectory = Just (makeSymbolicPath packageDirectory)
   description <-
-    flattenPackageDescription
+    gpdPackageHeader
       <$> tryReadAddSourcePackageDesc verbosity packageDirectory "cannot read the package's cabal file"
   let matching glob =
         map (normalise . getSymbolicPath)
