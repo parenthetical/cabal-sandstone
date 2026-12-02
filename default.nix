@@ -41,9 +41,9 @@ rec {
           expression = import "${self.haskellSrc2nix { inherit name; src = cabalSource + "/${name}"; }}/default.nix";
         in
           with pkgs.haskell.lib;
-          doJailbreak (dontHaddock (dontCheck
+          disableLibraryProfiling (doJailbreak (dontHaddock (dontCheck
             (self.callPackage expression
-              (builtins.intersectAttrs (builtins.functionArgs expression) (forkPackages // testOnly)))));
+              (builtins.intersectAttrs (builtins.functionArgs expression) (forkPackages // testOnly))))));
       testOnly = {
         Cabal-described = null;
         Cabal-QuickCheck = null;
@@ -60,14 +60,14 @@ rec {
         hooks-exe = forkPackage "hooks-exe";
         # Its bounds exclude the fork's Cabal-syntax, and it would be
         # configured against the compiler's own.
-        hackage-security = with pkgs.haskell.lib; dontCheck
+        hackage-security = with pkgs.haskell.lib; disableLibraryProfiling (dontHaddock (dontCheck
           (overrideCabal
             (self.hackage-security.override { inherit (forkPackages) Cabal Cabal-syntax; })
             (old: {
               postPatch = (old.postPatch or "") + ''
                 sed -i -E 's/(Cabal(-syntax)?[^,]*)<[ ]*3\.[0-9]+/\1< 4/' hackage-security.cabal
               '';
-            }));
+            }))));
         cabal-install-solver = forkPackage "cabal-install-solver";
         cabal-install = forkPackage "cabal-install";
       };

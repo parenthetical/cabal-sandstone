@@ -31,7 +31,6 @@ import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Vector qualified as V
-import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags, filterHaddockArgs, filterHaddockFlags)
@@ -42,12 +41,14 @@ import Distribution.PackageDescription
   , BuildType (Configure, Simple)
   , Library (libBuildInfo)
   , PackageDescription
+  , packageComponents
   , enabledBuildInfos
   , enabledComponents
   , lookupComponent
   , packageComponents
   )
 import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName)
+import Distribution.Solver.Types.ComponentPlan (PlanNodeKey)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -84,6 +85,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, bashBuilderScript, out, outputsFromList)
 import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 
+import CabalSandstone.BuildSpec
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap
@@ -137,7 +139,7 @@ unitDerivationPath = \case
   UnitPlanDerivation plan _ -> plan
   InstallDerivation install -> install
 
-type UnitDerivations = Map UnitId UnitDerivation
+type UnitDerivations = Map PlanNodeKey UnitDerivation
 
 -- | Simple or Configure for a component that cabal-install configures
 -- in-process, so that its modules can be built separately. 'Nothing' for a
@@ -159,7 +161,8 @@ isBuiltWhole = isNothing . perModuleBuildType
 
 projectBuilder :: IO ()
 projectBuilder = do
-  ProjectPlan{installPlan, sharedConfig} <- readProjectPlan =<< getEnv "plan"
+  ProjectPlan{componentPlan, installPlan, sharedConfig} <- readProjectPlan =<< getEnv "plan"
+  BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} <- either fail pure $ makeBuildPlan componentPlan installPlan
   description <- readCompilerDescription =<< getEnv "compilerDescription"
   -- Empty for a plan that cabal made outside a derivation. Its local
   -- packages are in directories outside the store.
@@ -195,27 +198,23 @@ projectBuilder = do
 
   -- A plan from cabal marks the units that it finds installed. Their
   -- derivations are written all the same, and Nix finds them built.
-  let configuredUnits = Map.fromList
-        [ (elabUnitId unit, unit)
-        | planUnit <- InstallPlan.toList installPlan
-        , unit <- case planUnit of
-            InstallPlan.Configured unit -> [unit]
-            InstallPlan.Installed unit -> [unit]
-            InstallPlan.PreExisting _ -> []
-        ]
+  let configuredNodes = buildPlanSpecs
 
-      -- Every configured unit that the given unit needs installed,
-      -- directly or not. The lazy map keeps each unit's closure, built
+      unitIdOf nodeKey = buildSpecUnitId (configuredNodes Map.! nodeKey)
+      nodeKeyOf unitId = Map.findWithDefault (error ("not a source unit of the plan: " ++ prettyShow unitId)) unitId buildPlanKeysByUnitId
+
+      -- Every configured node that the given node needs installed,
+      -- directly or not. The lazy map keeps each node's closure, built
       -- from those of its dependencies; a plain recursion takes time in
       -- the number of paths through the plan.
-      dependencyClosures :: Map UnitId [UnitId]
-      dependencyClosures = Map.map closureOf configuredUnits
+      dependencyClosures :: Map PlanNodeKey [PlanNodeKey]
+      dependencyClosures = Map.map closureOf configuredNodes
         where
-          closureOf unit = List.nub $ concatMap withDependencies $
-            filter (`Map.member` configuredUnits) (elabOrderLibDependencies unit <> elabOrderExeDependencies unit)
+          closureOf spec = List.nub $ concatMap withDependencies $
+            filter (`Map.member` configuredNodes) (buildSpecDependencies spec)
           withDependencies dependency = dependency : dependencyClosure dependency
-      dependencyClosure :: UnitId -> [UnitId]
-      dependencyClosure unitId = Map.findWithDefault [] unitId dependencyClosures
+      dependencyClosure :: PlanNodeKey -> [PlanNodeKey]
+      dependencyClosure nodeKey = Map.findWithDefault [] nodeKey dependencyClosures
 
       -- A unit's source directory, with the store object or derivation
       -- output that it is in as context, and its skeleton.
@@ -321,37 +320,40 @@ projectBuilder = do
 
       libraryOutputsOfUnit unit = foldMap (`libraryOutputsFor` unit) maybeLibraryMap
 
-      unitDerivation :: UnitId -> StateT UnitDerivations BuilderRpcM UnitDerivation
-      unitDerivation unitId = do
-        known <- gets (Map.lookup unitId)
-        case (known, Map.lookup unitId configuredUnits) of
+      unitDerivation :: PlanNodeKey -> StateT UnitDerivations BuilderRpcM UnitDerivation
+      unitDerivation nodeKey = do
+        known <- gets (Map.lookup nodeKey)
+        case (known, Map.lookup nodeKey configuredNodes) of
           (Just derivation, _) -> pure derivation
-          (Nothing, Nothing) -> fail $ "not a configured unit of the plan: " <> prettyShow unitId
-          (Nothing, Just unit) -> do
-            let libraryDependencies =
-                  [ dependency
-                  | dependency <- dependencyClosure unitId
-                  , Just dependencyUnit <- [Map.lookup dependency configuredUnits]
-                  , elabRequiresRegistration dependencyUnit
+          (Nothing, Nothing) -> fail $ "not a configured node of the plan: " <> show nodeKey
+          (Nothing, Just spec) -> do
+            let unit = buildSpecUnit spec
+                unitId = buildSpecUnitId spec
+                libraryDependencies =
+                  [ unitIdOf dependency
+                  | dependency <- dependencyClosure nodeKey
+                  , Just dependencySpec <- [Map.lookup dependency configuredNodes]
+                  , elabRequiresRegistration (buildSpecUnit dependencySpec)
                   ]
-            dependencyDerivations <- traverse unitDerivation libraryDependencies
+            dependencyDerivations <- traverse (unitDerivation . nodeKeyOf) libraryDependencies
             -- The unit's plan derivation runs these tools too, so it has
             -- to wait for them.
             buildToolDerivations <- traverse unitDerivation
-              (filter (`Map.member` configuredUnits) (elabOrderExeDependencies unit))
+              (filter (`Map.member` configuredNodes) (buildSpecExeDependencies spec))
             -- The packages of a custom Setup.hs's setup-depends, and what
             -- they depend on, are installed before it is compiled.
-            let setupUnitIds = [newSimpleUnitId (confInstId dependency) | (dependency, _) <- elabSetupDependencies unit]
+            let setupDependencies = buildSpecSetupDependencies spec
+                setupPackageIds = map (unitText . newSimpleUnitId . confInstId . setupDependencyConfiguredId) setupDependencies
                 setupUnits = List.nub
                   [ needed
-                  | direct <- filter (`Map.member` configuredUnits) setupUnitIds
+                  | direct <- filter (`Map.member` configuredNodes) (map setupDependencyKey setupDependencies)
                   , needed <- direct : dependencyClosure direct
-                  , Just neededUnit <- [Map.lookup needed configuredUnits]
-                  , elabRequiresRegistration neededUnit
+                  , Just neededSpec <- [Map.lookup needed configuredNodes]
+                  , elabRequiresRegistration (buildSpecUnit neededSpec)
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
             setupDatabase <-
-              if null setupUnitIds
+              if null setupDependencies
                 then pure Nothing
                 else do
                   Right database <- lift $ insertDerivation remoteStoreOps $
@@ -377,9 +379,10 @@ projectBuilder = do
                 librariesToWaitFor = List.nub
                   [ needed
                   | awaited <- libraryDependencies
-                  , Just awaitedUnit <- [Map.lookup awaited configuredUnits]
-                  , isBuiltWhole awaitedUnit
-                  , needed <- awaited : dependencyClosure awaited
+                  , let awaitedKey = nodeKeyOf awaited
+                  , Just awaitedSpec <- [Map.lookup awaitedKey configuredNodes]
+                  , isBuiltWhole (buildSpecUnit awaitedSpec)
+                  , needed <- awaited : map unitIdOf (dependencyClosure awaitedKey)
                   ]
                 dependenciesWithPlannedOutputs =
                   [ ( dependency
@@ -441,7 +444,7 @@ projectBuilder = do
                           , installCompiledSources = Nothing
                           , installInLibraryBuildType = inLibraryBuildTypeOf unit
                           , installSetupDependencies = SetupDependencies
-                              { setupPackageIds = map unitText setupUnitIds
+                              { setupPackageIds
                               , setupPackageDatabase = setupDatabase
                               }
                           , installBuildTools = map rendered buildTools
@@ -526,18 +529,19 @@ projectBuilder = do
                       )
                   pure (UnitPlanDerivation plan plannedRegistration)
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> contextText (renderStorePath (unitDerivationPath derivation))
-            modify $ Map.insert unitId derivation
+            modify $ Map.insert nodeKey derivation
             pure derivation
 
   connection <- builderStoreConnection
   linksDerivationOrError <- runBuilderRpc connection $ do
-    let projectUnits
-          | null requestedUnits = [unitId | (unitId, unit) <- Map.toList configuredUnits, isProjectTarget unit]
-          | otherwise = requestedUnits
+    projectUnits <- if null requestedUnits
+      then pure [nodeKey | (nodeKey, spec) <- Map.toList configuredNodes, isProjectTarget (buildSpecUnit spec)]
+      else for requestedUnits $ \unitId ->
+        maybe (fail ("not a source unit of the plan: " <> prettyShow unitId)) pure (Map.lookup unitId buildPlanKeysByUnitId)
     unitDerivations <- flip evalStateT Map.empty $
-      traverse (\unitId -> (,) unitId <$> unitDerivation unitId) projectUnits
+      traverse (\nodeKey -> (,) nodeKey <$> unitDerivation nodeKey) projectUnits
 
-    let installedUnits = [(unitId, installedUnit derivation) | (unitId, derivation) <- unitDerivations]
+    let installedUnits = [(unitIdOf nodeKey, installedUnit derivation) | (nodeKey, derivation) <- unitDerivations]
     Right linksDerivation <- insertDerivation remoteStoreOps $ ContextDerivation
       { contextDerivationName = bad linksName
       , contextDerivationOutputs = outputsFromList [out]

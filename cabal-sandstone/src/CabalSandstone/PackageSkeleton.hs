@@ -17,9 +17,10 @@ import System.FilePath (normalise, takeExtension, (</>))
 
 import Distribution.Client.Utils (tryReadAddSourcePackageDesc)
 import Distribution.PackageDescription
-  ( PackageHeader (dataDir, dataFiles, extraDocFiles, extraFiles, extraSrcFiles, specVersion)
+  ( PackageHeader (..)
+  , packageHeader
   )
-import Distribution.Types.GenericPackageDescription (gpdPackageHeader)
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
 import Distribution.Simple.Glob (matchDirFileGlobWithDie)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Utils.Path qualified as Path
@@ -64,17 +65,18 @@ nonModuleFiles packageDirectory = do
   let verbosity = mkVerbosity defaultVerbosityHandles silent
       workingDirectory = Just (makeSymbolicPath packageDirectory)
   description <-
-    gpdPackageHeader
+    flattenPackageDescription
       <$> tryReadAddSourcePackageDesc verbosity packageDirectory "cannot read the package's cabal file"
-  let matching glob =
+  let header = packageHeader description
+      matching glob =
         map (normalise . getSymbolicPath)
-          <$> matchDirFileGlobWithDie verbosity (\_ _ -> pure []) (specVersion description) workingDirectory glob
-      dataDirectory = dataDir description
+          <$> matchDirFileGlobWithDie verbosity (\_ _ -> pure []) (specVersion header) workingDirectory glob
+      dataDirectory = dataDir header
       inDataDirectory file
         | null (getSymbolicPath dataDirectory) = Path.sameDirectory Path.</> file
         | otherwise = dataDirectory Path.</> file
-  dataFilePaths <- forM (dataFiles description) (matching . inDataDirectory)
+  dataFilePaths <- forM (dataFiles header) (matching . inDataDirectory)
   otherFilePaths <- forM
-    (extraSrcFiles description <> extraDocFiles description <> extraFiles description)
+    (extraSrcFiles header <> extraDocFiles header <> extraFiles header)
     (matching . Path.relativeSymbolicPath)
   pure (Set.fromList (concat (dataFilePaths <> otherFilePaths)))

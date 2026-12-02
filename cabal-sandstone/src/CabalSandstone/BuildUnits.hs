@@ -324,7 +324,8 @@ stageAbsoluteMainIsSources stagingDirectory sourceDirectory sourceFiles = do
 buildUnitsCommand :: IO ()
 buildUnitsCommand = do
   BuildUnitsRequest
-    { buildUnitsPlan = installPlan
+    { buildUnitsComponentPlan = componentPlan
+    , buildUnitsPlan = installPlan
     , buildUnitsSharedConfig = sharedConfig
     , buildUnitsResultUnits = resultUnits
     , buildUnitsResultLink = resultLink
@@ -414,7 +415,7 @@ buildUnitsCommand = do
         InstallPlan.Installed unit -> InstallPlan.Installed <$> stageHaddockPaths unit
         InstallPlan.PreExisting installed -> pure (InstallPlan.PreExisting installed)
       let stagedInstallPlan = InstallPlan.new (InstallPlan.planIndepGoals installPlan) (Graph.fromDistinctList stagedPlanPackages)
-      liftIO $ LBS.writeFile planFile (Binary.encode (stagedInstallPlan, sharedConfig))
+      liftIO $ LBS.writeFile planFile (Binary.encode (componentPlan, stagedInstallPlan, sharedConfig))
       plan <- insert planFile "cabal-plan"
       -- Named after the package, since a package at the project root
       -- doesn't have a directory name of its own.

@@ -33,7 +33,8 @@ import Data.Text.IO qualified as T
 import Data.Traversable (for)
 import Data.Validation (Validation (..))
 import Distribution.InstalledPackageInfo (showInstalledPackageInfo)
-import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageHeader (dataDir, dataFiles, extraSrcFiles, specVersion), gpdPackageHeader)
+import Distribution.PackageDescription (BuildInfo (installIncludes), Library (libBuildInfo), PackageHeader (..), packageHeader)
+import Distribution.PackageDescription.Configuration (flattenPackageDescription)
 import Distribution.Simple.Configure (getPersistBuildConfig)
 import Distribution.Simple.Install (installIncludeFiles)
 import Distribution.Simple.InstallDirs (CopyDest (NoCopyDest))
@@ -267,7 +268,7 @@ writeConfiguredRegistration :: String -> FilePath -> FilePath -> IO ()
 writeConfiguredRegistration unitName registrationPath headersPath = do
   configuration <- getPersistBuildConfig Nothing (makeSymbolicPath "dist")
   let package = localPkgDescr configuration
-  (libraryName, library, component) <- case [(name, library, targetCLBI target) | target <- allTargetsInBuildOrder' package configuration, CLib name library <- [targetComponent target]] of
+  (libraryName, library, component) <- case [(libraryName, library, targetCLBI target) | target <- allTargetsInBuildOrder' package configuration, CLib libraryName library <- [targetComponent target]] of
     [libraryAndComponent] -> pure libraryAndComponent
     _ -> fail $ "the configuration of " <> unitName <> " doesn't have one library"
   let buildInfo = libBuildInfo library
@@ -732,17 +733,18 @@ packageExtraFiles packageDirectory = do
 
   let verbosity = mkVerbosity defaultVerbosityHandles silent
   description <-
-    gpdPackageHeader
+    flattenPackageDescription
       <$> readGenericPackageDescription verbosity (Just (makeSymbolicPath packageDirectory)) (makeSymbolicPath cabalFile)
 
-  let dataDirectory = getSymbolicPath (dataDir description)
+  let header = packageHeader description
+      dataDirectory = getSymbolicPath (dataDir header)
       matching directory glob =
         map getSymbolicPath
-          <$> matchDirFileGlob verbosity (specVersion description) (Just (makeSymbolicPath directory)) glob
+          <$> matchDirFileGlob verbosity (specVersion header) (Just (makeSymbolicPath directory)) glob
 
-  stated <- concat <$> traverse (matching packageDirectory) (extraSrcFiles description)
+  stated <- concat <$> traverse (matching packageDirectory) (extraSrcFiles header)
   dataFilePaths <-
     map (dataDirectory </>) . concat
-      <$> traverse (matching (packageDirectory </> dataDirectory)) (dataFiles description)
+      <$> traverse (matching (packageDirectory </> dataDirectory)) (dataFiles header)
 
   pure $ List.nub $ map normalise $ stated <> dataFilePaths

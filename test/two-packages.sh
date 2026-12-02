@@ -20,7 +20,7 @@ for module in shapes/src/Shapes.hs shapes/src/Shapes/Area.hs report/src/Report.h
 done
 
 build_logged "$scratch/project" "$scratch/first.log"
-expect_compiled "$scratch/first.log" "Main Report Shapes Shapes.Area "
+expect_compiled "$scratch/first.log" "Main Report Report.Internal Shapes Shapes.Area "
 expect_only_linking "$scratch/first.log"
 
 project=$(tail -1 "$scratch/first.log")
@@ -35,7 +35,7 @@ expect_compiled "$scratch/edited.log" "Shapes.Area "
 # stay built.
 printf 'package report\n  ghc-options: -Wno-unused-imports\n' >> "$scratch/project/cabal.project"
 build_logged "$scratch/project" "$scratch/replanned.log"
-expect_compiled "$scratch/replanned.log" "Main Report "
+expect_compiled "$scratch/replanned.log" "Main Report Report.Internal "
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace-configured.drv" "configuring shapes"
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace.drv.drv" "planning shapes"
 expect_not_built "$scratch/replanned.log" "shapes-0.1-inplace.drv" "linking and installing shapes"
