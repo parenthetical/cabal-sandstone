@@ -82,16 +82,17 @@ rec {
         # nothing to filter.
         # It and the tool depend on hnix-store, whose profiling build is
         # off.
+        # The sandstone repository has the package in a directory of its own.
         sandstone = pkgs.haskell.lib.disableLibraryProfiling (self.callCabal2nix "sandstone"
           (if builtins.isPath sandstoneSource
-            then haskellSource sandstoneSource [
-              (sandstoneSource + "/CHANGELOG.md")
-              (sandstoneSource + "/LICENSE")
-              (sandstoneSource + "/sandstone.cabal")
-              (sandstoneSource + "/src")
-              (sandstoneSource + "/src-bin")
+            then haskellSource (sandstoneSource + "/sandstone") [
+              (sandstoneSource + "/sandstone/CHANGELOG.md")
+              (sandstoneSource + "/sandstone/LICENSE")
+              (sandstoneSource + "/sandstone/sandstone.cabal")
+              (sandstoneSource + "/sandstone/src")
+              (sandstoneSource + "/sandstone/src-bin")
             ]
-            else sandstoneSource)
+            else sandstoneSource + "/sandstone")
           {});
 
         cabal-sandstone-unwrapped = pkgs.haskell.lib.disableLibraryProfiling (pkgs.haskell.lib.dontHaddock (self.callCabal2nix "cabal-sandstone"

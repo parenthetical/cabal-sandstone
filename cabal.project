@@ -3,7 +3,7 @@
 -- tool with the tool.
 packages:
   cabal-sandstone
-  sandstone
+  sandstone/sandstone
   cabal/Cabal
   cabal/Cabal-syntax
   cabal/Cabal-syntax-backpack
