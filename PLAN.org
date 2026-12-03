@@ -5167,8 +5167,11 @@ everywhere, so the gain is in the modules. A splice waits for its
 dependency's linked shared library there too ([[#upstream-bugs][the upstream bugs]],
 [[https://github.com/simonmar/haskell-buck2/issues/72][haskell-buck2#72]]).
 
-Different: cabal-buck2 doesn't build =build-type: Custom= packages, and
-this backend builds them whole. It supports GHC 9.6 to 9.14 without
+Different: cabal-buck2 doesn't run a custom =Setup.hs=. It stops on a
+=build-type: Custom= package, or with =--enable-custom-setup= builds it
+as Simple (or Configure), and the project provides the modules that
+=Setup.hs= would generate ([[https://github.com/simonmar/cabal-buck2#custom-build-type][its README]]). This backend builds such
+packages whole, with their =Setup.hs=. It supports GHC 9.6 to 9.14 without
 patches; this backend rejects GHC older than 9.14. He doesn't trust
 Buck2's cache across different developer machines, since it takes a
 program with the same name for the same program; Nix's derivations name
