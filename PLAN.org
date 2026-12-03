@@ -3748,7 +3748,9 @@ target-pruned request rather than being rebuilt. The 25 solver tests,
 [[file:test/build-tool.sh][test/build-tool.sh]] and
 [[file:test/backpack.sh][test/backpack.sh]] pass. The two-packages expectation now includes
 =report-internals= from the start, matching the identical old and new
-=cabal build all --dry-run= output.
+=cabal build all --dry-run= output. The whole suite and the self-build
+pass since 2026-12-03, after =Cabal-syntax-backpack= went into the root
+[[file:cabal.project][cabal.project]] and three tests expect =report-internals=.
 
 cabal-buck2 as the second backend, from [[#cabal-buck2-code][its code]] (2026-12-02):
 =BuildUnitsRequest= carries what its configure, generate and write steps
