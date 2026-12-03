@@ -3588,24 +3588,91 @@ the condition that =plan.json= becomes a stable, documented format
 ([[#next-fork-changes][the Cabal changes]]).
 
 [[https://github.com/haskell/cabal/issues/12456][cabal#12456]] (RFC: Buck2 backend, Simon Marlow, opened 2026-10-14) is
-where upstream discusses the backend interface now. Simon proposes a
-versioned =plan.json= after =cabal build --only-dependencies=. John
-announced this project there on 2026-11-26. Andrea Bedini's comment of
+where upstream discusses the backend interface now. Simon proposed a
+versioned =plan.json= after =cabal build --only-dependencies= on
+2026-11-26; since 2026-12-02 his route is =plan.json= and
+=build-info.json= after =--only-configure= ([[#plan-json-build-info][Simon's plan.json and
+build-info.json]]). John announced this project there on 2026-11-26. Andrea Bedini's comment of
 2026-11-30, from haskell.nix's experience: =plan.json= doesn't have
 enough to repeat cabal-install's build (=PROG-options=), it has install
 paths that another backend can't use, and it guarantees nothing unless
 cabal-install builds from the same data. How this backend stands on
 the three:
 - It gets the =ElaboratedInstallPlan= and the =ElaboratedSharedConfig=
-  in =BuildUnitsRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::238][BuildBackend.hs:238]]) and renders a unit's
-  flags with cabal-install's =setupHsConfigureFlags= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::562][Project.hs:562]]),
+  in =BuildUnitsRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::284][BuildBackend.hs:284]]) and renders a unit's
+  flags with cabal-install's =setupHsConfigureFlags= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::615][Project.hs:615]]),
   so it doesn't read =plan.json=.
 - The elaborated plan has the host's paths too. =projectRelativePlan=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::265][BuildBackend.hs:265]]) and =configureArguments= take them out.
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::324][BuildBackend.hs:324]]) and =configureArguments= take them out.
 - The host builder doesn't go through the backend interface yet
   ([[#every-build-through-backend][every build through a backend]]), and the request's format is the
   fork's types with a =Structured= hash, not a documented one. A backend
   that doesn't link the same cabal-install can't read it.
+
+*** Simon's plan.json and build-info.json
+:PROPERTIES:
+:CUSTOM_ID: plan-json-build-info
+:END:
+
+Since 2026-12-02 ([[https://github.com/haskell/cabal/issues/12456#issuecomment-7343495652][his comment]]), Simon is moving cabal-buck2 off
+cabal-install's internal types. =cabal build all --only-configure
+--enable-build-info= plans, builds the packages that go into the store,
+configures every in-place component without building it, and writes
+=plan.json= and a =build-info.json= per package; cabal-buck2 is to read
+those two files instead. His pull requests, open on 2026-12-03:
+- [[https://github.com/haskell/cabal/pull/12672][cabal#12672]]: =--only-dependencies= leaves out the packages that
+  depend on a target, instead of failing.
+- [[https://github.com/haskell/cabal/pull/12674][cabal#12674]]: =plan.json= lists the package dbs.
+- [[https://github.com/haskell/cabal/pull/12675][cabal#12675]]: =plan.json= lists the configured programs, with path,
+  arguments and version.
+- [[https://github.com/haskell/cabal/pull/12676][cabal#12676]]: =plan.json= gets each unit's build settings, build type
+  and source directory.
+- [[https://github.com/haskell/cabal/pull/12690][cabal#12690]]: =plan.json= gets the test and benchmark options.
+- [[https://github.com/haskell/cabal/pull/12681][cabal#12681]]: Setup writes =build-info.json= at configure, with the
+  modules by kind, the dependencies' unit ids and the configured build
+  info.
+- [[https://github.com/haskell/cabal/pull/12689][cabal#12689]]: =build-info.json= gets =build-depends=,
+  =build-tool-depends=, the =x-= fields, =main-is= and the rest of what a
+  tool needs instead of the =.cabal= file.
+- [[https://github.com/haskell/cabal/pull/12682][cabal#12682]]: =--only-configure= configures every in-place component
+  without building it, and registers each library with the files check
+  off, so its dependents can configure.
+- [[https://github.com/haskell/cabal/pull/12686][cabal#12686]]: Setup writes the autogen files (=Paths_=,
+  =cabal_macros.h=) at configure.
+- [[https://github.com/haskell/cabal/pull/12691][cabal#12691]]: =plan-targets.json= lists the units that a command
+  needs.
+
+The two files:
+- =plan.json= is cabal-install's JSON projection of the elaborated plan
+  (=encodePlanAsJson=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs::106][ProjectPlanOutput.hs:106]]), written after planning:
+  one object per unit, keyed by its elaborated unit id, with its paths
+  (=dist-dir=, =pkg-src=) and its dependencies' unit ids.
+- =build-info.json= is Cabal's projection of one package's
+  =LocalBuildInfo= (=mkBuildInfo=, [[file:cabal/Cabal/src/Distribution/Simple/ShowBuildInfo.hs::95][ShowBuildInfo.hs:95]]), written by
+  Setup, made for HLS: each component's unit id, GHC's arguments, modules
+  and source files. Before cabal#12681 only a build writes it.
+In this backend's terms the first is =ElaboratedInstallPlan= and the
+second is the =LocalBuildInfo= of a configure derivation. The
+[[#component-level-plan][component-level plan]] comes before both.
+
+How it relates to this backend:
+- The boundary is after configure: cabal configures on the host and
+  hands over files. Ours is before configure, which is a derivation per
+  unit inside the build.
+- Some of the pull requests do what the fork does. cabal#12682 registers
+  a configured library without building it, as [[#next-registration-from-configure][planned registrations
+  from the configure derivation]] do. =plan-targets.json= is
+  =buildUnitsResultUnits=. cabal#12674 and cabal#12675 report the package
+  dbs and programs that cabal found on the host, which [[#next-backend-toolchain][the toolchain
+  from the backend]] passes the other way.
+- Andrea Bedini's objection applies to these files too: cabal-install
+  doesn't read them for its own builds.
+- None of them touch the component plan. =plan.json= stays keyed by
+  elaborated unit ids, with paths.
+- cabal#12676, cabal#12682, cabal#12686 and cabal#12691 change
+  =ProjectPlanning=, =ProjectBuilding=, =ProjectPlanOutput= and Cabal's
+  =Configure=, which the fork changes too. Merging master into the fork
+  after they land will conflict there.
 
 ** Two external backends from one build spec
 :PROPERTIES:
@@ -3614,7 +3681,7 @@ the three:
 
 Later, after [[#backend-follow-ups][the follow-up refactorings]] that make cabal itself follow
 [[#backend-ideals][the ideals]]. The external protocol is still =BuildUnitsRequest= with a
-=Structured= encoding ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::238][BuildBackend.hs:238]]), so an independent backend has to link the same
+=Structured= encoding ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::284][BuildBackend.hs:284]]), so an independent backend has to link the same
 cabal-install types. A second external consumer would test the boundary
 instead of extending it for cabal-sandstone alone.
 
