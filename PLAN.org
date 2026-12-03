@@ -3712,6 +3712,27 @@ target-pruned request rather than being rebuilt. The 25 solver tests,
 =report-internals= from the start, matching the identical old and new
 =cabal build all --dry-run= output.
 
+cabal-buck2 as the second backend, from [[#cabal-buck2-code][its code]] (2026-12-02):
+=BuildUnitsRequest= carries what its configure, generate and write steps
+take (=ElaboratedInstallPlan=, =ElaboratedSharedConfig=, the dist
+directory layout), so a =build-units= program could run those steps and
+then =buck2 build=. The work:
+- Port it to the fork's Cabal API: =packageHeader=, =packageComponents=
+  and =CLib= with a name, the changes that cabal-sandstone needed in
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0b5d3ecd9cec13843bec2a167a8eba8cee21fc99][0b5d3ec]]. Its =Generate.hs= has about 960 lines on these types.
+- Use its =--source-deps= mode, since a program backend doesn't use a
+  cabal store. That mode stops on a Custom dependency unless
+  =--enable-custom-setup= is given.
+- Answer the result's questions from =buck-out= (=buck2 build
+  --show-output=): the unit directories behind the result link and the
+  executables for =list-bin= and =run=.
+- A toolchain operation that reports the host's GHC.
+- Name targets by =PlanNodeKey= instead of the package name, so that a
+  plan can have two versions of one package.
+Open, with John: whether the second backend reads =BuildUnitsRequest=,
+the fork's types, or Simon's files ([[#plan-json-build-info][Simon's plan.json and
+build-info.json]]), which cabal-buck2 is moving to.
+
 Done when two external backends build the same fixtures from the same
 data. Then the host backend consumes it too, which answers Andrea
 Bedini's objection to =plan.json=: cabal-install doesn't consume that
@@ -5074,6 +5095,68 @@ On Cabal, per module: clean 70.0 s against cabal's 108.6 s, hub-comment
 repository only ([[#measurements-cabal-repository][the Cabal repository against cabal]]). Not done yet:
 the same cases on the same three projects, with the multi-repl, so
 that the two backends' numbers compare.
+
+*** cabal-buck2's code
+:PROPERTIES:
+:CUSTOM_ID: cabal-buck2-code
+:END:
+
+Read on 2026-12-02 from master at [[https://github.com/simonmar/cabal-buck2/tree/ba19b28a3aea031363be9ff700b6b4751023d3f1][ba19b28]] (0.7.0.0) and its recent
+branches. =cabal buck2= links cabal-install 3.18.1.0's internals
+(=ProjectPlanning=, =ProjectOrchestration=, =SetupWrapper=) and runs six
+steps ([[https://github.com/simonmar/cabal-buck2/blob/ba19b28a3aea031363be9ff700b6b4751023d3f1/src/Distribution/Client/CmdBuck2.hs][CmdBuck2.hs]]): it builds the dependencies into the store, as
+=--only-dependencies= would; writes =.buckconfig=; records the prebuilt
+libraries and tools under =third-party/haskell=; configures each local
+component on the host with Setup in library mode to get its
+=LocalBuildInfo=; generates a =BuildSpec= per package ([[https://github.com/simonmar/cabal-buck2/blob/ba19b28a3aea031363be9ff700b6b4751023d3f1/src/Distribution/Client/Buck2/Spec.hs][Spec.hs]]), a pure
+function of the =PackageDescription= and the =LocalBuildInfo=; and writes
+it to each package's =BUCK.cabal.bzl=. Then the user runs =buck2=. The
+Haskell rules are Starlark in [[https://github.com/simonmar/haskell-buck2][haskell-buck2]], the =buck2= submodule:
+=ghc --make= per target, or per module with =dynamic_output= and a
+persistent GHC worker.
+
+What the code shows beyond the post:
+- Configure runs on the host when the files are generated. Buck2
+  doesn't track configure's inputs, and the user runs =cabal buck2=
+  again after changing a =.cabal= file or the project. Here the
+  configure derivation takes the package skeleton, so Nix runs it again
+  exactly when what it reads changes.
+- The Starlark rules do Cabal's build: GHC's calls, linking,
+  registration, data files and =install-includes=, and cabal-buck2
+  writes =Paths_= and =cabal_macros.h= itself. Cabal's build code doesn't
+  run. Here the install derivation runs Cabal's own build and install
+  code, and only the compiles are the tool's ([[#reimplemented-upstream][re-implemented upstream
+  knowledge]] has what the tool does itself).
+- The generated files stay in the project, and a project overrides them
+  (=OVERRIDES= in =cabal-buck2.bzl=).
+- Targets are named by package name: a dependency is a =SpecDep= of a
+  package name and a library name, and a prebuilt library's target is
+  =PKG= or =PKG--SUBLIB=. So a plan with two versions of one package, such
+  as a library and a build tool of the same package that the solver
+  resolves separately, can't be expressed.
+- Backpack isn't supported (no code handles signatures), Hooks only
+  for configure hooks, and =foreign-library= and =js-sources= not at all.
+- Dependencies come prebuilt from the store or GHC's global database by
+  default; =--source-deps= builds them with Buck2, all but GHC's own
+  packages.
+
+Recent branches:
+- Michael Peyton Jones', 2026-12-02: [[https://github.com/simonmar/cabal-buck2/tree/mpj/jj/uxqpwwoyxnym][mpj/jj/uxqpwwoyxnym]] gives each
+  prebuilt package a package db of its own, and [[https://github.com/simonmar/cabal-buck2/tree/mpj/jj/wkvrpvnpkrzm][mpj/jj/wkvrpvnpkrzm]]
+  also finds prebuilt packages in the project's =package-dbs=. His
+  motivation is a Nix-built GHC: pass an unwrapped GHC and a package db
+  instead of a wrapped GHC, which changes too often and makes Buck2
+  invalidate too much. That is Nix building the dependencies and Buck2
+  the project, with the dependencies as cabal's pre-existing packages.
+- [[https://github.com/simonmar/cabal-buck2/tree/ghc][ghc]] (Simon, October and November): =cabal buck2 --later-stage= for
+  building GHC's later stages with Buck2, with package sets, one per
+  stage, so that a package can be in more than one. It builds against
+  cabal master (3.19).
+- [[https://github.com/simonmar/cabal-buck2/tree/install-includes][install-includes]] (2026-11-26): =install_includes= for each library,
+  including headers that a =configure= script generated.
+- Not merged: [[https://github.com/simonmar/cabal-buck2/tree/mpj/jj/nryxpnplqxyy][mpj/jj/nryxpnplqxyy]] (build tools that a component only
+  runs) and [[https://github.com/simonmar/cabal-buck2/tree/mpj/jj/kossuyutnllk][mpj/jj/kossuyutnllk]] (a script comparing cabal and Buck2
+  builds).
 
 ** Import splice
 :PROPERTIES:
