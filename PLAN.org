@@ -723,6 +723,10 @@ for the module summaries instead ([[#reimplemented-ghc-cabal][GHC and Cabal know
 Not to work on: =cabal sandstone= on its own, such as its imports by URL,
 since the user works through the fork's =CABAL_BUILD_BACKEND=; and
 =-fno-code=, which plain cabal fails on too ([[#known-gaps][the known gaps]]).
+John (2026-12-03): =cabal sandstone= is the mode for production builds in
+Nix, and =cabal build= with =CABAL_BUILD_BACKEND= the one for development,
+so it stays, tested by the suite (=test/build-fixture.sh=), and the README
+describes it.
 
 * Next: a compatibility harness
 :PROPERTIES:
