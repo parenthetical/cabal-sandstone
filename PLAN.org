@@ -2358,10 +2358,11 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   the tests that cover what a change touches and name them, such as the
   backend tests (=test/cabal-build-backend*.sh=, [[file:test/older-compiler.sh][test/older-compiler.sh]])
   for the =CABAL_BUILD_BACKEND= path and [[file:test/two-packages.sh][test/two-packages.sh]] for the
-  =cabal sandstone= command. Run the whole suite and the self-build at
-  the end of a session, before fork commits go into [[file:flake.lock][flake.lock]], and
-  after a change to what every test shares, such as the compile
-  derivations' script. =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
+  =cabal sandstone= command. Run the whole suite or the self-build only
+  when the change can make them fail, such as a change to what every
+  test shares (the compile derivations' script), not because a step
+  comes next, such as fork commits going into [[file:flake.lock][flake.lock]] (the user,
+  2026-12-03). =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
   in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
   parallel]]).
 - Typecheck the tool: ghcid in =nix-shell -A shell=, with a target such
