@@ -31,46 +31,34 @@ import Data.Text.Encoding (decodeUtf8With)
 import Data.Text.Encoding.Error (lenientDecode)
 import Data.Text.IO qualified as T
 import GHC.Clock (getMonotonicTime)
-import System.Directory (findExecutable)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
-import System.IO (Handle, hFlush, hGetContents, hIsEOF, hIsTerminalDevice, hPutStr, hSetBuffering, hSetEncoding, BufferMode (..), stderr, utf8)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
+import System.IO (Handle, hFlush, hGetContents, hIsEOF, hIsTerminalDevice, hSetBuffering, hSetEncoding, BufferMode (..), stderr, utf8)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 import Text.Printf (printf)
 
 -- | @CABAL_SANDSTONE_OUTPUT@.
 data OutputStyle
-  = -- | @units@: a line when a unit starts and when it's installed, a line
-    -- per module of a local unit, and local units' compiler output.
+  = -- | @units@, the default: a line when a unit starts and when it's
+    -- installed, a line per module of a local unit, and local units'
+    -- compiler output.
     UnitLines
-  | -- | @status@: a status line that shows what runs, redrawn in place on a
-    -- terminal, a line per installed unit, and local units' compiler
-    -- output.
-    StatusLine
-  | -- | @nom@: Nix's log through nix-output-monitor, which has to be on
-    -- @PATH@.
-    NixOutputMonitor
   | -- | @nix@: Nix's own progress bar.
     NixProgressBar
-  | -- | @logs@: every build's log, as @nix build -L@ prints it.
+  | -- | @logs@: every build's log, as @nix build -L@ prints it. The tests
+    -- read its @building '…'@ lines.
     NixBuildLogs
   deriving (Eq, Show)
 
--- | The status line on a terminal. Otherwise every build's log, which
--- the tests and CI logs read.
 outputStyleFromEnvironment :: IO OutputStyle
-outputStyleFromEnvironment = do
-  terminal <- hIsTerminalDevice stderr
-  let defaultStyle = if terminal then StatusLine else NixBuildLogs
+outputStyleFromEnvironment =
   lookupEnv "CABAL_SANDSTONE_OUTPUT" >>= \case
-    Nothing -> pure defaultStyle
-    Just "" -> pure defaultStyle
+    Nothing -> pure UnitLines
+    Just "" -> pure UnitLines
     Just "units" -> pure UnitLines
-    Just "status" -> pure StatusLine
-    Just "nom" -> pure NixOutputMonitor
     Just "nix" -> pure NixProgressBar
     Just "logs" -> pure NixBuildLogs
-    Just other -> fail $ "CABAL_SANDSTONE_OUTPUT is " <> show other <> ", not one of units, status, nom, nix or logs"
+    Just other -> fail $ "CABAL_SANDSTONE_OUTPUT is " <> show other <> ", not one of units, nix or logs"
 
 data PlanUnit = PlanUnit
   { planUnitId :: Text
@@ -87,21 +75,9 @@ data PlanUnit = PlanUnit
 -- output, and exits as nix did when the build fails.
 runNixBuild :: OutputStyle -> [PlanUnit] -> [String] -> IO String
 runNixBuild style planUnits arguments = case style of
-  NixBuildLogs -> nixWithOwnOutput (arguments <> ["-L"])
+  UnitLines -> renderedBuild planUnits arguments
   NixProgressBar -> nixWithOwnOutput arguments
-  NixOutputMonitor -> do
-    nom <- findExecutable "nom" >>= maybe (fail "CABAL_SANDSTONE_OUTPUT=nom needs nom (nix-output-monitor) on PATH") pure
-    (Just nomInput, _, _, nomProcess) <- createProcess (proc nom ["--json"]){std_in = CreatePipe}
-    (_, Just nixOutput, _, nixProcess) <-
-      createProcess (proc "nix" (arguments <> ["--log-format", "internal-json", "-v"])){std_out = CreatePipe, std_err = UseHandle nomInput}
-    printedOutput <- hGetContents nixOutput
-    _ <- evaluate (length printedOutput)
-    nixExit <- waitForProcess nixProcess
-    _ <- waitForProcess nomProcess
-    exitUnlessSuccess nixExit
-    pure printedOutput
-  UnitLines -> renderedBuild style planUnits arguments
-  StatusLine -> renderedBuild style planUnits arguments
+  NixBuildLogs -> nixWithOwnOutput (arguments <> ["-L"])
 
 -- | Runs nix with its standard error on ours. Nix has reported a failed
 -- build there, so exit as nix did instead of throwing.
@@ -118,12 +94,11 @@ exitUnlessSuccess = \case
   ExitSuccess -> pure ()
   failure -> exitWith failure
 
-renderedBuild :: OutputStyle -> [PlanUnit] -> [String] -> IO String
-renderedBuild style planUnits arguments = do
+renderedBuild :: [PlanUnit] -> [String] -> IO String
+renderedBuild planUnits arguments = do
   hSetEncoding stderr utf8
   hSetBuffering stderr (BlockBuffering Nothing)
   terminal <- hIsTerminalDevice stderr
-  width <- if terminal then terminalWidth else pure 0
   (_, Just nixOutput, Just nixLog, nixProcess) <-
     createProcess (proc "nix" (arguments <> ["--log-format", "internal-json"])){std_out = CreatePipe, std_err = CreatePipe}
   printedOutputVariable <- newEmptyMVar
@@ -133,7 +108,7 @@ renderedBuild style planUnits arguments = do
     putMVar printedOutputVariable printedOutput
   started <- getMonotonicTime
   state <- newIORef (initialState started)
-  let output = Output{outputStyle = style, outputTerminal = terminal, outputWidth = width, outputUnits = unitIndex planUnits}
+  let output = Output{outputTerminal = terminal, outputUnits = unitIndex planUnits}
   readEvents nixLog (handleEvent output state)
   nixExit <- waitForProcess nixProcess
   printedOutput <- takeMVar printedOutputVariable
@@ -150,15 +125,6 @@ readEvents handle handler = loop
         line <- BS8.hGetLine handle
         handler (parseLine line)
         loop
-
--- | The columns of the terminal on standard error, or 80 when the
--- terminal doesn't say, as a pseudo-terminal without a size doesn't.
-terminalWidth :: IO Int
-terminalWidth = do
-  answer <- try (readProcessWithExitCode "stty" ["size", "-F", "/dev/tty"] "")
-  pure $ case answer :: Either SomeException (ExitCode, String, String) of
-    Right (ExitSuccess, size, _) | [_, columns] <- words size, [(parsed, "")] <- reads columns, parsed > 0 -> parsed
-    _ -> 80
 
 -- * Nix's log
 
@@ -287,9 +253,7 @@ classify units path
 -- * Rendering
 
 data Output = Output
-  { outputStyle :: OutputStyle
-  , outputTerminal :: Bool
-  , outputWidth :: Int
+  { outputTerminal :: Bool
   , outputUnits :: UnitIndex
   }
 
@@ -303,8 +267,6 @@ data State = State
   , unitsStarted :: Set Text
   , modulesCompiled :: Map Text Int
   , unitsInstalled :: Int
-  , statusDrawnAt :: Double
-  , statusShown :: Bool
   , startedAt :: Double
   }
 
@@ -318,8 +280,6 @@ initialState started =
     , unitsStarted = Set.empty
     , modulesCompiled = Map.empty
     , unitsInstalled = 0
-    , statusDrawnAt = 0
-    , statusShown = False
     , startedAt = started
     }
 
@@ -340,14 +300,12 @@ handleEvent output stateVariable event = do
       forM_ (workingUnit kind) $ \unit ->
         unless (Set.member (planUnitId unit) (unitsStarted state)) $ do
           modifyIORef' stateVariable $ \current -> current{unitsStarted = Set.insert (planUnitId unit) (unitsStarted current)}
-          when (outputStyle output == UnitLines) $
-            printLines output stateVariable ["Building " <> bold output (planUnitDisplayName unit)]
+          printLines ["Building " <> bold output (planUnitDisplayName unit)]
       case kind of
         ModuleCompile moduleName (Just unit)
-          | outputStyle output == UnitLines && planUnitLocal unit ->
-              printLines output stateVariable ["Compiling " <> moduleName <> dim output (" (" <> planUnitDisplayName unit <> ")")]
+          | planUnitLocal unit ->
+              printLines ["Compiling " <> moduleName <> dim output (" (" <> planUnitDisplayName unit <> ")")]
         _ -> pure ()
-      drawStatus output stateVariable False
     LogLine activity line ->
       modifyIORef' stateVariable $ \state ->
         state{running = Map.adjust (\build -> build{buildLog = line : take 2000 (buildLog build)}) activity (running state)}
@@ -359,9 +317,8 @@ handleEvent output stateVariable event = do
           , finishedBuilds = Map.insert (buildDerivation build) build (finishedBuilds state)
           , pendingFinished = build : pendingFinished state
           }
-        drawStatus output stateVariable False
     Message level text -> handleMessage output stateVariable level text
-    NotJson line -> printLines output stateVariable [line]
+    NotJson line -> printLines [line]
     OtherEvent -> pure ()
 
 -- | The unit whose modules this build compiles or links. Its other steps,
@@ -392,7 +349,7 @@ reportFinished output stateVariable build = case buildKind build of
         state{modulesCompiled = Map.insertWith (+) (planUnitId compiled) 1 (modulesCompiled state)}
     -- GHC's warnings, for the units of the project.
     when (maybe False planUnitLocal unit && not (null (buildLog build))) $
-      printLines output stateVariable (reverse (buildLog build))
+      printLines (reverse (buildLog build))
   UnitStep Install unit -> do
     state <- readIORef stateVariable
     writeIORef stateVariable state{unitsInstalled = unitsInstalled state + 1}
@@ -401,14 +358,14 @@ reportFinished output stateVariable build = case buildKind build of
           | compiled == 1 = ", 1 module compiled"
           | compiled > 1 = ", " <> T.pack (show compiled) <> " modules compiled"
           | otherwise = ""
-    printLines output stateVariable [green output "Completed " <> bold output (planUnitDisplayName unit) <> detail]
+    printLines [green output "Completed " <> bold output (planUnitDisplayName unit) <> detail]
   _ -> pure ()
 
 handleMessage :: Output -> IORef State -> Int -> Text -> IO ()
 handleMessage output stateVariable level text
   | level > 1 = pure ()
   | "Ignoring dynamic derivation" `T.isInfixOf` plain = pure ()
-  | level == 1 = printLines output stateVariable [shown]
+  | level == 1 = printLines [shown]
   | Just failedPath <- failedDerivation plain = do
       state <- readIORef stateVariable
       writeIORef stateVariable state{failedDerivations = Set.insert failedPath (failedDerivations state)}
@@ -419,10 +376,10 @@ handleMessage output stateVariable level text
         else do
           let failedBuild = Map.lookup failedPath (finishedBuilds state)
               description = maybe (derivationName failedPath) (describe . buildKind) failedBuild
-          printLines output stateVariable $
+          printLines $
             (red output "Failed: " <> description <> maybe "" (\r -> " (" <> r <> ")") (nonEmpty reason))
               : maybe [] (reverse . buildLog) failedBuild
-  | otherwise = printLines output stateVariable [shown]
+  | otherwise = printLines [shown]
   where
     plain = withoutEscapes text
     shown = if outputTerminal output then text else plain
@@ -464,64 +421,14 @@ stepVerb = \case
   ModuleTree -> "collecting"
   Install -> "linking"
 
--- | What runs now, by unit: the modules that compile and the other steps.
-statusText :: State -> Text
-statusText state =
-  counter <> T.intercalate ", " (unitParts <> otherParts)
-  where
-    -- Nix's own progress counts only the top-level goals of a build of
-    -- dynamic derivations, so count what started and finished here.
-    counter =
-      "[" <> T.pack (show (unitsInstalled state)) <> "/" <> T.pack (show (Set.size (unitsStarted state))) <> " units, "
-        <> T.pack (show (sum (Map.elems (modulesCompiled state)))) <> " modules] "
-    builds = Map.elems (running state)
-    compilesByUnit = Map.fromListWith (flip (<>))
-      [ (planUnitDisplayName unit, [moduleName])
-      | Build{buildKind = ModuleCompile moduleName (Just unit)} <- builds
-      ]
-    unitParts = [unit <> ": " <> T.intercalate " " modules | (unit, modules) <- Map.toList compilesByUnit]
-    otherParts =
-      [ describe kind
-      | Build{buildKind = kind} <- builds
-      , case kind of
-          ModuleCompile _ (Just _) -> False
-          _ -> True
-      ]
-
-drawStatus :: Output -> IORef State -> Bool -> IO ()
-drawStatus output stateVariable forced =
-  when (outputStyle output == StatusLine && outputTerminal output) $ do
-    now <- getMonotonicTime
-    state <- readIORef stateVariable
-    when (forced || now - statusDrawnAt state > 0.1) $ do
-      let line = statusText state
-          shown = T.take (max 10 (outputWidth output - 1)) line
-      if T.null (T.strip line) || Map.null (running state)
-        then clearStatus output stateVariable
-        else do
-          hPutStr stderr "\r\ESC[K"
-          T.hPutStr stderr shown
-          hFlush stderr
-          writeIORef stateVariable state{statusDrawnAt = now, statusShown = True}
-
-clearStatus :: Output -> IORef State -> IO ()
-clearStatus _ stateVariable = do
-  state <- readIORef stateVariable
-  when (statusShown state) $ do
-    hPutStr stderr "\r\ESC[K"
-    writeIORef stateVariable state{statusShown = False}
-
-printLines :: Output -> IORef State -> [Text] -> IO ()
-printLines output stateVariable lines' = do
-  clearStatus output stateVariable
+printLines :: [Text] -> IO ()
+printLines lines' = do
   mapM_ (T.hPutStrLn stderr) lines'
   hFlush stderr
-  drawStatus output stateVariable True
 
 finish :: Output -> IORef State -> ExitCode -> IO ()
 finish output stateVariable nixExit = do
   flushFinished output stateVariable
-  clearStatus output stateVariable
   state <- readIORef stateVariable
   now <- getMonotonicTime
   let compiled = sum (Map.elems (modulesCompiled state))
