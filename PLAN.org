@@ -2169,6 +2169,11 @@ then fixes for packages and system dependencies.
   - haskell.nix map entries whose package doesn't have the module's =.pc=
     file: =gbm=, =coinutils=, =babl=, =libglog=, =lcms= and =liboath=.
 - *The harness:*
+  - Run it again after the component plan. Since cabal-sandstone walks
+    =PlanNodeKey=s ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0b5d3ecd9cec13843bec2a167a8eba8cee21fc99][0b5d3ec]], [[#common-build-spec][two external backends from one build
+    spec]]), only the solver tests and five test scripts ran. Custom
+    packages with =setup-depends=, legacy =build-tools= and packages with
+    several sub-libraries take paths that those don't cover.
   - Build again the sample's passing packages with =pkgconfig-depends=,
     which configured with freedesktop pkg-config before [[#problem-pc-file-parser][the switch to
     pkgconf]].
@@ -2291,7 +2296,14 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   dependencies are only in the backend's store ([[#next-backend-mode-switch][switching between the
   backend and plain cabal]]). [[#backend-end-design][The end design]] removes them.
 - A unit built whole gives its dependents no cutoff: they take its whole
-  install output.
+  install output. It also compiles all its modules again after any edit
+  to its source, since its install derivation runs Setup's configure,
+  build and install from the source ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::148][perModuleBuildType]]). That is
+  every unit that cabal builds as a whole package, and Backpack's units.
+  A whole package with =build-type: Simple= is whole only because of
+  =cabal-version= below 1.8, no buildable components or
+  =--disable-per-component= ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::296][notPerComponentReasons]]), and nothing keeps
+  it from per-module derivations. Not done, since these cases are rare.
 - A module with splices waits for the objects of every module it imports
   and for every installed dependency ([[#import-splice][Import splice]]).
 - *Registration after the link.* The backend links an installed unit
