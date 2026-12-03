@@ -4403,6 +4403,52 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   what the backend says it means, instead of cabal fixing its output for
   every backend; other commands may need the same, such as =list-bin=
   above. Later: the user doesn't use =--dry-run=.
+- *Remote sources in the store, not in =dist-newstyle=.* Not done yet;
+  added 2026-12-03. With our backend =dist-newstyle= should hold nothing
+  that Nix can hold. On 2026-12-03 this repository's =dist-newstyle= was
+  4.1 MB, and 3.9 MB of it was the =alga= source-repository-package from
+  [[file:cabal.project][cabal.project]]: 2.6 MB of =.git=, 1.1 MB of checkout and the 180 KB
+  sdist tarball that our backend reads. The rest is cabal's 144 KB
+  =cache/config= and the =build-backend= links. The plain build next to it
+  (=dist-plain=) was 174 MB.
+  - Where cabal fetches: =syncSourceRepos= runs =vcsSyncRepo=
+    ([[file:cabal/cabal-install/src/Distribution/Client/VCS.hs::520][VCS.hs:520]]), a =git clone --depth=1= of the default branch, then a
+    =git fetch= of the tag. That leaves two snapshots in =.git=.
+    =readPackageFromSourceRepo= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs::1716][ProjectConfig.hs:1716]]) reads the =.cabal=
+    file from the checkout and writes the sdist tarball next to it, and
+    =fetchAndReadSourcePackageRemoteTarball= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs::1539][ProjectConfig.hs:1539]]) downloads a
+    remote tarball package to the same directory. The backend adds those
+    tarballs to the store and unpacks them in a derivation
+    ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::250][Project.hs:250]]).
+  - The change: a backend operation in =BuildBackendOperations= that takes
+    a =SourceRepositoryPackage= or a tarball URI and answers with a store
+    path. The fork reads the =.cabal= file from that path, and the plan's
+    location names it, so neither the clone, the checkout nor the sdist
+    tarball lands in =dist-newstyle=. The host backend keeps cabal's fetch.
+    Our backend fetches with a fixed-output derivation, as
+    =repositoryDerivation= ([[file:cabal-sandstone/src/CabalSandstone/LockFile.hs::86][LockFile.hs:86]]) already does for =cabal-sandstone
+    build --lock-file=, so Nix caches the result and shares it between
+    projects. Unpacking from the source path instead of a tarball saves the
+    unpack derivation too.
+  - The fixed-output derivation needs a hash that =cabal.project= doesn't
+    have. A lock file next to =cabal.project= gives it, as =flake.lock=
+    does for a flake. When an entry is missing, the backend fetches with
+    Nix's own fetcher (=nix flake prefetch --json= with a =git+URL?rev=COMMIT=
+    or =git+URL?ref=TAG= reference, or a =builtins.fetchGit= call) and writes the NAR hash into the lock file,
+    instead of a fetcher of ours. A =branch= without a =tag= is a mutable
+    reference: cabal fetches it again on every sync, so the lock entry
+    pins the commit and an explicit update refreshes it.
+  - Cabal's change detection monitors the checkout directory
+    (=monitorDirectoryExistence=) and the =.cabal= file. With a store path
+    the source repository package and the lock entry fix the result, so
+    cabal monitors the lock file instead.
+  - Then measure what is left: =cache/config= and, after a build,
+    =cache/plan.json= and the per-unit environment directories. Whatever
+    the store can hold moves there too, with a link in =dist-newstyle=.
+  Medium: a fork change in [[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs][ProjectConfig.hs]] and the backend
+  protocol, the lock file update in the backend, and a test in
+  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] that checks that
+  =dist-newstyle/src= doesn't exist after the build.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
