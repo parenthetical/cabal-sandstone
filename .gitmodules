@@ -1,16 +1,16 @@
 [submodule "sandstone"]
 	path = sandstone
-	url = git@code.obsidian.systems:src/sandstone.git
+	url = https://github.com/obsidiansystems/sandstone.git
 [submodule "cabal"]
 	path = cabal
-	url = git@code.obsidian.systems:src/cabal.git
+	url = https://github.com/parenthetical/cabal.git
 [submodule "haskell.nix"]
 	path = haskell.nix
-	url = git@code.obsidian.systems:src/haskell.nix.git
+	url = https://github.com/parenthetical/haskell.nix.git
 [submodule "hnix-store"]
 	path = hnix-store
-	url = git@github.com:parenthetical/hnix-store.git
+	url = https://github.com/parenthetical/hnix-store.git
 [submodule "nix-fork"]
 	path = nix-fork
-	url = git@github.com:parenthetical/nix.git
+	url = https://github.com/parenthetical/nix.git
 	branch = cabal-sandstone

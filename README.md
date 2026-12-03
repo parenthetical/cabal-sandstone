@@ -88,7 +88,7 @@ nixpkgs-unstable. In the flake of your NixOS configuration:
   inputs = {
     nixpkgs.url = "github:NixOS/nixpkgs/nixos-26.05";
     nixpkgs-unstable.url = "github:NixOS/nixpkgs/nixpkgs-unstable";
-    cabal-sandstone.url = "git+ssh://git@code.obsidian.systems/src/cabal-build-with-sandstone.git";
+    cabal-sandstone.url = "github:parenthetical/cabal-sandstone";
   };
 
   outputs = { nixpkgs, nixpkgs-unstable, cabal-sandstone, ... }: {
@@ -111,12 +111,6 @@ If `nix.package` is older than 2.36, the module makes `nixos-rebuild` fail
 with an error that says so. Its other options are for C libraries, see
 [Limits](#limits).
 
-code.obsidian.systems serves this repository, the forks of cabal and
-sandstone, and the copy of haskell.nix over SSH only, so the user that
-evaluates the configuration needs
-SSH access there. `sudo nixos-rebuild switch` evaluates as root, which
-usually doesn't have your SSH key. `nixos-rebuild switch --sudo` evaluates
-and builds as you, and uses sudo only to activate the new system.
 `nix flake update cabal-sandstone` picks up later commits.
 
 The variable is set when you log in, so log out and in again after the

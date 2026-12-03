@@ -4694,8 +4694,8 @@ the map's sources and supplies the per-package rules.
 
 Decided by the user on 2026-11-27: delete our own maps and per-package
 fixes, take haskell.nix's, and put what's missing into haskell.nix. It is
-the submodule [[file:haskell.nix/][haskell.nix]] since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a0543302679e922200fae32515301410950e5cef][a054330]], a copy at code.obsidian.systems
-(=src/haskell.nix.git=) where we commit what we send upstream. Changed
+the submodule [[file:haskell.nix/][haskell.nix]] since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a0543302679e922200fae32515301410950e5cef][a054330]], a fork at [[https://github.com/parenthetical/haskell.nix/tree/cabal-sandstone][parenthetical/haskell.nix]]
+(=cabal-sandstone=) where we commit what we send upstream. Changed
 derivations and rebuilds don't count against a change here. We take its
 data, not its builder or =plan-to-nix= (why below).
 
@@ -5448,6 +5448,8 @@ Later. Every change in the forks is committed on its working branch:
   on our fork's [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::bf2be1f..cabal-sandstone-to-upstream][cabal-sandstone-to-upstream]], one topic per commit,
   so each commit can be its own pull request; =git@github.com:parenthetical/hnix-store.git=
   is the fork.
-- The branches are on code.obsidian.systems (=src/cabal.git=,
-  =src/sandstone.git=, =src/cabal-build-with-sandstone.git=), mirrors of
-  the GitHub upstreams for the forks.
+- The branches are on GitHub: cabal's on [[https://github.com/parenthetical/cabal/tree/cabal-graph-planning][parenthetical/cabal]]
+  (=cabal-graph-planning=), sandstone's on [[https://github.com/obsidiansystems/sandstone/tree/cabal-sandstone-backend-wip][obsidiansystems/sandstone]]
+  (=cabal-sandstone-backend-wip=), haskell.nix's on [[https://github.com/parenthetical/haskell.nix/tree/cabal-sandstone][parenthetical/haskell.nix]]
+  (=cabal-sandstone=), and this repository on [[https://github.com/parenthetical/cabal-sandstone][parenthetical/cabal-sandstone]]
+  (=main=).
