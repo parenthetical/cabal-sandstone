@@ -2838,10 +2838,10 @@ preferred over a workaround (the user, 2026-11-28).
   cabal-sandstone take exe dependencies from the elaborated unit
   ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::172][BuildSpec.hs:172]]). A backend that reads only the graph's edges
   wouldn't build the tool first. Found by reading the code on
-  2026-12-02, not tried. The fix: =getAllToolDependencies (cpDescription
-  cp) bi= in =depNames=, and a test next to the component plan's tests
-  ([[file:cabal/cabal-install-solver/tests/UnitTests/Distribution/Solver/Types/ComponentPlan.hs][ComponentPlan.hs]]), whose package needs a =cabal-version= below 3.0,
-  which removed =build-tools=. Not fixed yet.
+  2026-12-02, not tried. Fixed in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b0b3d90ed6f6db7e5bd57988ecf9a0d565704479][b0b3d90]]: =depNames= uses
+  =getAllToolDependencies=, and the component plan's tests
+  ([[file:cabal/cabal-install-solver/tests/UnitTests/Distribution/Solver/Types/ComponentPlan.hs][ComponentPlan.hs]]) check the edge with a package at =cabal-version: 2.4=,
+  since 3.0 removed =build-tools=.
 - *cabal, the component plan: Setup dependencies aren't in the graph.*
   A deficiency. =PlannedPackage=
   ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::173][ComponentPlan.hs:173]]) has no =setup-depends=, so the graph doesn't
