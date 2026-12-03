@@ -17,6 +17,8 @@
 set -euo pipefail
 
 repository=$(cd "$(dirname "$0")/.." && pwd)
+# This script reads Nix's "building '…'" lines from the build's log.
+export CABAL_SANDSTONE_OUTPUT=logs
 root=${BENCHMARK_ROOT:?set BENCHMARK_ROOT}
 runs=${1:-3}
 project=$root/project

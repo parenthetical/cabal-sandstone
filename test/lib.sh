@@ -1,6 +1,10 @@
 # Shared by the test scripts: which modules a build compiled, read from
 # the log of test/build-fixture.sh.
 
+# The tests read Nix's "building '…'" lines, which the backend prints with
+# CABAL_SANDSTONE_OUTPUT=logs.
+export CABAL_SANDSTONE_OUTPUT=logs
+
 compiled_modules() {
   grep -o "building '/nix/store/[a-z0-9]*-compile-[^']*" "$1" | sed 's/.*-compile-//; s/\.drv$//' | LC_ALL=C sort | tr '\n' ' ' || true
 }

@@ -2225,6 +2225,17 @@ On 2026-11-26, with GHC 9.14.1:
 - System dependencies: the pkg-config map ([[#system-dependency-map][below]]). C libraries without
   a =.pc= file and programs come from =--system-dependency= or
   =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES=, for all units at once.
+- Output, since 2026-12-03: the backend reads Nix's =--log-format
+  internal-json= log and prints a line when a unit starts building and
+  when it's installed, a line per module of a local unit, local units'
+  GHC warnings, and a failed build's log once ([[file:cabal-sandstone/src/CabalSandstone/BuildOutput.hs][BuildOutput.hs]]).
+  =CABAL_SANDSTONE_OUTPUT=nix= shows Nix's progress bar instead, and
+  =logs= every build's log as =nix build -L= prints it, which the tests
+  read. At normal verbosity the fork doesn't list the backend's units in
+  the plan. The variable stands in for a backend option until cabal can
+  pass one ([[#backend-questions-for-john][how a user configures a backend]]). The =status= and =nom=
+  styles, a status line redrawn in place and nix-output-monitor, were
+  dropped; they are on branch [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/::master..output-renderer][output-renderer]].
 - Each kind of derivation that the tool writes has its own executable in
   a content-addressed output (=BuilderKind= in [[file:cabal-sandstone/src/CabalSandstone/Derivations.hs][Derivations.hs]]), so a new
   build of the tool reruns only the derivations of kinds whose linked code
@@ -2358,10 +2369,11 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   the tests that cover what a change touches and name them, such as the
   backend tests (=test/cabal-build-backend*.sh=, [[file:test/older-compiler.sh][test/older-compiler.sh]])
   for the =CABAL_BUILD_BACKEND= path and [[file:test/two-packages.sh][test/two-packages.sh]] for the
-  =cabal sandstone= command. Run the whole suite and the self-build at
-  the end of a session, before fork commits go into [[file:flake.lock][flake.lock]], and
-  after a change to what every test shares, such as the compile
-  derivations' script. =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
+  =cabal sandstone= command. Run the whole suite or the self-build only
+  when the change can make them fail, such as a change to what every
+  test shares (the compile derivations' script), not because a step
+  comes next, such as fork commits going into [[file:flake.lock][flake.lock]] (the user,
+  2026-12-03). =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
   in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
   parallel]]).
 - Typecheck the tool: ghcid in =nix-shell -A shell=, with a target such
@@ -2838,10 +2850,10 @@ preferred over a workaround (the user, 2026-11-28).
   cabal-sandstone take exe dependencies from the elaborated unit
   ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::172][BuildSpec.hs:172]]). A backend that reads only the graph's edges
   wouldn't build the tool first. Found by reading the code on
-  2026-12-02, not tried. The fix: =getAllToolDependencies (cpDescription
-  cp) bi= in =depNames=, and a test next to the component plan's tests
-  ([[file:cabal/cabal-install-solver/tests/UnitTests/Distribution/Solver/Types/ComponentPlan.hs][ComponentPlan.hs]]), whose package needs a =cabal-version= below 3.0,
-  which removed =build-tools=. Not fixed yet.
+  2026-12-02, not tried. Fixed in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b0b3d90ed6f6db7e5bd57988ecf9a0d565704479][b0b3d90]]: =depNames= uses
+  =getAllToolDependencies=, and the component plan's tests
+  ([[file:cabal/cabal-install-solver/tests/UnitTests/Distribution/Solver/Types/ComponentPlan.hs][ComponentPlan.hs]]) check the edge with a package at =cabal-version: 2.4=,
+  since 3.0 removed =build-tools=.
 - *cabal, the component plan: Setup dependencies aren't in the graph.*
   A deficiency. =PlannedPackage=
   ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::173][ComponentPlan.hs:173]]) has no =setup-depends=, so the graph doesn't
@@ -3748,7 +3760,9 @@ target-pruned request rather than being rebuilt. The 25 solver tests,
 [[file:test/build-tool.sh][test/build-tool.sh]] and
 [[file:test/backpack.sh][test/backpack.sh]] pass. The two-packages expectation now includes
 =report-internals= from the start, matching the identical old and new
-=cabal build all --dry-run= output.
+=cabal build all --dry-run= output. The whole suite and the self-build
+pass since 2026-12-03, after =Cabal-syntax-backpack= went into the root
+[[file:cabal.project][cabal.project]] and three tests expect =report-internals=.
 
 cabal-buck2 as the second backend, from [[#cabal-buck2-code][its code]] (2026-12-02):
 =BuildUnitsRequest= carries what its configure, generate and write steps
@@ -4619,6 +4633,52 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   what the backend says it means, instead of cabal fixing its output for
   every backend; other commands may need the same, such as =list-bin=
   above. Later: the user doesn't use =--dry-run=.
+- *Remote sources in the store, not in =dist-newstyle=.* Not done yet;
+  added 2026-12-03. With our backend =dist-newstyle= should hold nothing
+  that Nix can hold. On 2026-12-03 this repository's =dist-newstyle= was
+  4.1 MB, and 3.9 MB of it was the =alga= source-repository-package from
+  [[file:cabal.project][cabal.project]]: 2.6 MB of =.git=, 1.1 MB of checkout and the 180 KB
+  sdist tarball that our backend reads. The rest is cabal's 144 KB
+  =cache/config= and the =build-backend= links. The plain build next to it
+  (=dist-plain=) was 174 MB.
+  - Where cabal fetches: =syncSourceRepos= runs =vcsSyncRepo=
+    ([[file:cabal/cabal-install/src/Distribution/Client/VCS.hs::520][VCS.hs:520]]), a =git clone --depth=1= of the default branch, then a
+    =git fetch= of the tag. That leaves two snapshots in =.git=.
+    =readPackageFromSourceRepo= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs::1716][ProjectConfig.hs:1716]]) reads the =.cabal=
+    file from the checkout and writes the sdist tarball next to it, and
+    =fetchAndReadSourcePackageRemoteTarball= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs::1539][ProjectConfig.hs:1539]]) downloads a
+    remote tarball package to the same directory. The backend adds those
+    tarballs to the store and unpacks them in a derivation
+    ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::250][Project.hs:250]]).
+  - The change: a backend operation in =BuildBackendOperations= that takes
+    a =SourceRepositoryPackage= or a tarball URI and answers with a store
+    path. The fork reads the =.cabal= file from that path, and the plan's
+    location names it, so neither the clone, the checkout nor the sdist
+    tarball lands in =dist-newstyle=. The host backend keeps cabal's fetch.
+    Our backend fetches with a fixed-output derivation, as
+    =repositoryDerivation= ([[file:cabal-sandstone/src/CabalSandstone/LockFile.hs::86][LockFile.hs:86]]) already does for =cabal-sandstone
+    build --lock-file=, so Nix caches the result and shares it between
+    projects. Unpacking from the source path instead of a tarball saves the
+    unpack derivation too.
+  - The fixed-output derivation needs a hash that =cabal.project= doesn't
+    have. A lock file next to =cabal.project= gives it, as =flake.lock=
+    does for a flake. When an entry is missing, the backend fetches with
+    Nix's own fetcher (=nix flake prefetch --json= with a =git+URL?rev=COMMIT=
+    or =git+URL?ref=TAG= reference, or a =builtins.fetchGit= call) and writes the NAR hash into the lock file,
+    instead of a fetcher of ours. A =branch= without a =tag= is a mutable
+    reference: cabal fetches it again on every sync, so the lock entry
+    pins the commit and an explicit update refreshes it.
+  - Cabal's change detection monitors the checkout directory
+    (=monitorDirectoryExistence=) and the =.cabal= file. With a store path
+    the source repository package and the lock entry fix the result, so
+    cabal monitors the lock file instead.
+  - Then measure what is left: =cache/config= and, after a build,
+    =cache/plan.json= and the per-unit environment directories. Whatever
+    the store can hold moves there too, with a link in =dist-newstyle=.
+  Medium: a fork change in [[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig.hs][ProjectConfig.hs]] and the backend
+  protocol, the lock file update in the backend, and a test in
+  [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] that checks that
+  =dist-newstyle/src= doesn't exist after the build.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
@@ -4769,7 +4829,9 @@ Work deliberately left to the refactorings above:
   for example our backend takes the compiler as an installable where the
   host backend takes =with-compiler= and =program-locations=. Or cabal
   gets one way to pass a configuration to each backend, which the backend
-  reads itself. The user wants to decide this with John.
+  reads itself. The user wants to decide this with John. Until then our
+  backend reads its options from environment variables, such as
+  =CABAL_SANDSTONE_OUTPUT= for its output.
 - One backend process per command, answering every operation over the
   same pipe, or a process per operation as now. One process sends the
   plan once and keeps the daemon connection open.
@@ -4850,8 +4912,8 @@ the map's sources and supplies the per-package rules.
 
 Decided by the user on 2026-11-27: delete our own maps and per-package
 fixes, take haskell.nix's, and put what's missing into haskell.nix. It is
-the submodule [[file:haskell.nix/][haskell.nix]] since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a0543302679e922200fae32515301410950e5cef][a054330]], a copy at code.obsidian.systems
-(=src/haskell.nix.git=) where we commit what we send upstream. Changed
+the submodule [[file:haskell.nix/][haskell.nix]] since [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a0543302679e922200fae32515301410950e5cef][a054330]], a fork at [[https://github.com/parenthetical/haskell.nix/tree/cabal-sandstone][parenthetical/haskell.nix]]
+(=cabal-sandstone=) where we commit what we send upstream. Changed
 derivations and rebuilds don't count against a change here. We take its
 data, not its builder or =plan-to-nix= (why below).
 
@@ -5606,6 +5668,8 @@ Later. Every change in the forks is committed on its working branch:
   on our fork's [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::bf2be1f..cabal-sandstone-to-upstream][cabal-sandstone-to-upstream]], one topic per commit,
   so each commit can be its own pull request; =git@github.com:parenthetical/hnix-store.git=
   is the fork.
-- The branches are on code.obsidian.systems (=src/cabal.git=,
-  =src/sandstone.git=, =src/cabal-build-with-sandstone.git=), mirrors of
-  the GitHub upstreams for the forks.
+- The branches are on GitHub: cabal's on [[https://github.com/parenthetical/cabal/tree/cabal-graph-planning][parenthetical/cabal]]
+  (=cabal-graph-planning=), sandstone's on [[https://github.com/obsidiansystems/sandstone/tree/cabal-sandstone-backend-wip][obsidiansystems/sandstone]]
+  (=cabal-sandstone-backend-wip=), haskell.nix's on [[https://github.com/parenthetical/haskell.nix/tree/cabal-sandstone][parenthetical/haskell.nix]]
+  (=cabal-sandstone=), and this repository on [[https://github.com/parenthetical/cabal-sandstone][parenthetical/cabal-sandstone]]
+  (=main=).

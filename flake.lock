@@ -3,19 +3,19 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795995526,
-        "narHash": "sha256-aJ5rMMVveCpFfLjh4hTSRXMvCN30WWnP7AT7zXcmxM4=",
-        "ref": "cabal-build-backend",
-        "rev": "634aed37a93793eea6191e26b09db21e5f56e464",
+        "lastModified": 1796289016,
+        "narHash": "sha256-/ab5zqbPahMYz1LAUUdfyXGPpkI01EKKYqMZ32tguU0=",
+        "ref": "cabal-graph-planning",
+        "rev": "883903d3576f71aed3e6b79f4aed641b3ee8e7bd",
         "shallow": true,
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/cabal.git"
+        "url": "https://github.com/parenthetical/cabal"
       },
       "original": {
-        "ref": "cabal-build-backend",
+        "ref": "cabal-graph-planning",
         "shallow": true,
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/cabal.git"
+        "url": "https://github.com/parenthetical/cabal"
       }
     },
     "haskell-nix-source": {
@@ -27,13 +27,13 @@
         "rev": "a4e202f5b2826c4d9352a079feaf916ed0a813d1",
         "shallow": true,
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/haskell.nix.git"
+        "url": "https://github.com/parenthetical/haskell.nix"
       },
       "original": {
         "ref": "cabal-sandstone",
         "shallow": true,
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/haskell.nix.git"
+        "url": "https://github.com/parenthetical/haskell.nix"
       }
     },
     "hnix-store-source": {
@@ -88,16 +88,16 @@
       "locked": {
         "lastModified": 1795990378,
         "narHash": "sha256-t9lPB9l1HXpRzCYmHZn+7XkICKNgWyVfrLR8ttBcFdk=",
-        "ref": "cabal-sandstone",
+        "ref": "cabal-sandstone-backend-wip",
         "rev": "336757ed71776fa2a8047a0db9c2a18f74dd51a8",
         "revCount": 102,
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
+        "url": "https://github.com/obsidiansystems/sandstone"
       },
       "original": {
-        "ref": "cabal-sandstone",
+        "ref": "cabal-sandstone-backend-wip",
         "type": "git",
-        "url": "ssh://git@code.obsidian.systems/src/sandstone.git"
+        "url": "https://github.com/obsidiansystems/sandstone"
       }
     }
   },

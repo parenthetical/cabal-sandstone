@@ -36,8 +36,8 @@ import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
-import Distribution.Client.ProjectPlanning.Types (ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
-import Distribution.Package (UnitId)
+import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
+import Distribution.Package (UnitId, installedUnitId)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
@@ -48,6 +48,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (packageSourceFiles, projectFiles)
+import CabalSandstone.BuildOutput (OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
@@ -458,17 +459,35 @@ buildUnitsCommand = do
       T.hPutStrLn stderr $ "wrote " <> installable <> " to " <> T.pack projectDerivationFile <> " without building it"
       exitWith (ExitFailure 1)
     _ -> pure ()
-  T.hPutStrLn stderr $ "building " <> installable
+  outputStyle <- outputStyleFromEnvironment
+  case outputStyle of
+    NixBuildLogs -> T.hPutStrLn stderr $ "building " <> installable
+    _ -> pure ()
   -- The result link is the build's garbage collector root, which keeps
   -- every unit of the result.
-  printedOutPaths <- readProcess "nix" (
+  printedOutPaths <- runNixBuild outputStyle (planUnits installPlan) (
     ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
       <> storeArguments
-      <> ["build", "-L", "--out-link", resultLink, "--print-out-paths", T.unpack installable]) ""
+      <> ["build", "--out-link", resultLink, "--print-out-paths", T.unpack installable])
   case lines printedOutPaths of
     [_] -> pure ()
     _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
 
+
+planUnits :: ElaboratedInstallPlan -> [PlanUnit]
+planUnits installPlan =
+  [ PlanUnit
+      { planUnitId = T.pack (prettyShow (installedUnitId elab))
+      , planUnitStoreName = unitText (installedUnitId elab)
+      , planUnitDisplayName = T.pack (prettyShow (elabPkgSourceId elab)) <> componentName elab
+      , planUnitLocal = elabLocalToProject elab
+      }
+  | InstallPlan.Configured elab <- InstallPlan.toList installPlan
+  ]
+  where
+    componentName elab = case elabPkgOrComp elab of
+      ElabComponent component -> maybe "" (\name -> " (" <> T.pack (prettyShow name) <> ")") (compComponentName component)
+      ElabPackage _ -> ""
 
 -- | The GHC of the compiler description that cabal planned with. The
 -- derivations run it.

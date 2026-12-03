@@ -17,6 +17,7 @@ library
   hs-source-dirs:   src
   exposed-modules:
     CabalSandstone.Build
+    CabalSandstone.BuildOutput
     CabalSandstone.BuildSpec
     CabalSandstone.BuildUnits
     CabalSandstone.CompilerDescription

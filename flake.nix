@@ -1,21 +1,21 @@
 {
   description = "cabal-sandstone: build a Cabal project as per-module Nix derivations";
 
-  # code.obsidian.systems serves the forks over SSH only. nix-build reads
-  # the submodule checkouts instead, see default.nix.
+  # The forks' committed sources. nix-build reads the submodule checkouts
+  # instead, with their uncommitted changes, see default.nix.
   inputs = {
     sandstone-source = {
-      url = "git+ssh://git@code.obsidian.systems/src/sandstone.git?ref=cabal-sandstone";
+      url = "git+https://github.com/obsidiansystems/sandstone?ref=cabal-sandstone-backend-wip";
       flake = false;
     };
     cabal-source = {
-      url = "git+ssh://git@code.obsidian.systems/src/cabal.git?ref=cabal-build-backend&shallow=1";
+      url = "git+https://github.com/parenthetical/cabal?ref=cabal-graph-planning&shallow=1";
       flake = false;
     };
     # Our haskell.nix copy, which nix/pkg-config-map.nix and
     # nix/library-map.nix read.
     haskell-nix-source = {
-      url = "git+ssh://git@code.obsidian.systems/src/haskell.nix.git?ref=cabal-sandstone&shallow=1";
+      url = "git+https://github.com/parenthetical/haskell.nix?ref=cabal-sandstone&shallow=1";
       flake = false;
     };
     # Our hnix-store fork. Its overlay reads test data from its submodule,

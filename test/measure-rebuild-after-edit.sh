@@ -11,6 +11,9 @@
 set -euo pipefail
 
 repository=$(cd "$(dirname "$0")/.." && pwd)
+# The Nix wrapper sends Nix's log to NIX_TIMING_LOG instead of to the
+# backend, so the units output would have nothing to read.
+export CABAL_SANDSTONE_OUTPUT=logs
 package_directory=$1 module_file=$2 install_derivation_name=$3
 results_directory=${BENCHMARK_ROOT:-$(mktemp -d /tmp/cabal-sandstone-rebuild-after-edit.XXXX)}
 mkdir -p "$results_directory"

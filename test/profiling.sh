@@ -13,12 +13,12 @@ source "$repository/test/lib.sh"
 
 cp -r "$repository/test/fixtures/two-packages" "$scratch/project"
 echo "profiling: True" >> "$scratch/project/cabal.project"
-for module in shapes/src/Shapes.hs shapes/src/Shapes/Area.hs report/src/Report.hs report/app/Main.hs; do
+for module in shapes/src/Shapes.hs shapes/src/Shapes/Area.hs report/src/Report.hs report/src/Report/Internal.hs report/app/Main.hs; do
   echo "-- $scratch" >> "$scratch/project/$module"
 done
 
 build_logged "$scratch/project" "$scratch/build.log"
-expect_compiled "$scratch/build.log" "Main Report Shapes Shapes.Area "
+expect_compiled "$scratch/build.log" "Main Report Report.Internal Shapes Shapes.Area "
 expect_only_linking "$scratch/build.log"
 
 project=$(tail -1 "$scratch/build.log")
