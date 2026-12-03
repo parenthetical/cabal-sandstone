@@ -260,9 +260,9 @@ convenience, but this mode shines with `--dry-run`, which writes the
 derivations without building them and prints the one that writes the
 project's derivations. Run as the builder of a derivation, it makes that
 derivation its output, so a hand-written dynamic derivation can plan a
-project inside Nix, as [test/dry-run-derivation.nix](test/dry-run-derivation.nix)
-does:
+project inside Nix:
 
+<!-- test/dry-run-derivation.sh builds the code block below. -->
 ```nix
 let
   # A derivation's output as cabal-sandstone takes it, DRV^OUTPUT, so that
@@ -277,14 +277,15 @@ derivation {
   # so it has that derivation's file name.
   name = "project.drv.drv";
   inherit (pkgs.stdenv.hostPlatform) system;
-  builder = pkgs.writeShellScript "plan-project" ''
-    exec ${cabal-sandstone}/bin/cabal-sandstone --dry-run \
-      --ghc ${derivingPath pkgs.haskell.compiler.ghc9141} \
-      --package-index ${derivingPath allCabalHashes} \
-      --pkg-config-map ${derivingPath pkgConfigMap} \
-      --library-map ${derivingPath libraryMap} \
-      ${./my-project}
-  '';
+  builder = "${cabal-sandstone}/bin/cabal-sandstone";
+  args = [
+    "--dry-run"
+    "--ghc" (derivingPath pkgs.haskell.compiler.ghc9141)
+    "--package-index" (derivingPath allCabalHashes)
+    "--pkg-config-map" (derivingPath pkgConfigMap)
+    "--library-map" (derivingPath libraryMap)
+    ./my-project
+  ];
   # cabal-sandstone adds derivations to the store and makes one of them
   # this derivation's output, which the Nix fork's builder RPC lets it do.
   requiredSystemFeatures = [ "builder-rpc-v0" ];
@@ -302,7 +303,8 @@ project, three levels down. `nix build` takes two of them at most, so
 `nix build "$(nix-instantiate project.nix)^out^out"` gives the derivation
 that links the project, and `nix build` of its `^out` builds it;
 `builtins.outputOf` three times gives it to another derivation
-([test/dry-run-derivation.sh](test/dry-run-derivation.sh) tests it).
+([test/dry-run-derivation.sh](test/dry-run-derivation.sh) builds this example
+as it is written here).
 
 A `source-repository-package` needs its hash in a
 `cabal-sandstone.lock.json` next to `cabal.project`. The Nix daemon needs
