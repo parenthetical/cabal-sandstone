@@ -3813,6 +3813,51 @@ only the component and elaborated plans; it doesn't recompute store or install
 layouts. The graph and its Backpack records have the fork's =Binary= and
 =Structured= instances for this protocol, not a stable external encoding.
 
+*** Build work a component graph could still avoid
+:PROPERTIES:
+:CUSTOM_ID: component-graph-savings
+:END:
+
+Written on 2026-12-03 from the code. Not measured, and the later items
+are tentative.
+
+Most of it is avoided already. cabal-install elaborates a package per
+component when it can (=ElabComponent=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::644][Types.hs:644]]), and it prunes the
+elaborated plan to the closure of the targets, unit by unit
+(=pruneInstallPlanPass1=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3367][ProjectPlanning.hs:3367]]). cabal-sandstone builds
+the units of that pruned request. So a dependency's executables, the
+sub-libraries that nothing uses and its test suites, which aren't
+enabled for packages outside the project, aren't built. The component
+plan describes the same granularity without paths; it doesn't make the
+build finer.
+
+What could still be avoided:
+- *Whole packages.* A Custom, Hooks or old-=cabal-version= dependency
+  builds all its components, executables that nothing uses included.
+  Hooks per component ([[https://github.com/haskell/cabal/issues/12538][cabal#12538]], separate package-wide and
+  per-component configure) would end that for Hooks; Custom packages
+  stay whole. How much it saves depends on how many dependencies are
+  whole, which the harness's sample could count. Not counted.
+- *Package-level solving.* The solver picks versions for the
+  dependencies of every component of a package, including components
+  that pruning drops. That costs no build work, since their units are
+  pruned, but it can make solving fail or pick older versions
+  ([[https://github.com/haskell/cabal/issues/4087][cabal#4087]], per-component dependency solving). A solver that
+  outputs the component plan directly ([[#component-level-plan][the component-level plan]]) could
+  choose for the components that are built only. Tentative.
+- *Modules that dependents don't import.* A library is one unit, so all
+  its modules compile even when its dependents import a few of them. A
+  component graph doesn't change that. It would need executables and
+  tests to link against modules' objects instead of the library, while
+  GHC registers a library with all its modules, and GHCi and splices
+  load it whole. Very tentative; not designed.
+
+The other way round: each component is a unit with its own configure
+derivation, unit plan and install derivation, so a package with many
+components has more derivations to write and resolve on every build
+([[#measurements-rebuild-after-edit][a rebuild after an edit]] has that cost per unit). Not measured per
+component.
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
