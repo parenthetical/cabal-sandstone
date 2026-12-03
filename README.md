@@ -229,3 +229,85 @@ the checkout, and `nix build .#cabal-sandstone` from the branches that
   so changing it compiles every module again.
 - `cabal install` doesn't use the backend. It builds and installs the way
   cabal-install always does, in cabal's own store.
+
+## Planning inside Nix: `cabal sandstone`
+
+The tool has a second way in, without the cabal fork's
+`CABAL_BUILD_BACKEND`. `cabal-sandstone` on its own (or `cabal sandstone`,
+as a cabal external command) not only builds packages in modules with
+fine-grained derivations, as before, but it also *plans* the project
+within a derivation, too. Cabal's solver and elaboration run inside the
+build, so nothing about the plan is read from the machine it runs on
+([Build.hs](cabal-sandstone/src/CabalSandstone/Build.hs)).
+
+In this mode, cabal-sandstone writes a derivation that describes
+the compiler, one that solves and elaborates the project against a
+pinned Hackage index, and a dynamic derivation that writes the units'
+derivations. The compiler, the package index, the pkg-config map and the
+library map are taken as derivations (`DRV^out`), not as paths that have
+to be built first; `cabal-sandstone --help` lists them. The tool that
+`nix-build -A cabal-sandstone` builds has defaults for all of them,
+so in a project's directory
+
+```sh
+cabal-sandstone
+```
+
+builds the project and links the result to `./result`.
+
+`cabal sandstone` runs `nix build` on these derivations itself, for
+convenience, but this mode shines with `--dry-run`, which writes the
+derivations without building them and prints the one that writes the
+project's derivations. Run as the builder of a derivation, it makes that
+derivation its output, so a hand-written dynamic derivation can plan a
+project inside Nix:
+
+<!-- test/dry-run-derivation.sh builds the code block below. -->
+```nix
+let
+  # A derivation's output as cabal-sandstone takes it, DRV^OUTPUT, so that
+  # Nix builds it when it builds the project instead of before.
+  derivingPath = output:
+    "${builtins.unsafeDiscardOutputDependency output.drvPath}^${output.outputName or "out"}";
+in
+# Not stdenv.mkDerivation: its setup needs $out, and this derivation has
+# none, because its output comes through the builder RPC instead.
+derivation {
+  # The output is the derivation that cabal-sandstone writes, project.drv,
+  # so it has that derivation's file name.
+  name = "project.drv.drv";
+  inherit (pkgs.stdenv.hostPlatform) system;
+  builder = "${cabal-sandstone}/bin/cabal-sandstone";
+  args = [
+    "--dry-run"
+    "--ghc" (derivingPath pkgs.haskell.compiler.ghc9141)
+    "--package-index" (derivingPath allCabalHashes)
+    "--pkg-config-map" (derivingPath pkgConfigMap)
+    "--library-map" (derivingPath libraryMap)
+    ./my-project
+  ];
+  # cabal-sandstone adds derivations to the store and makes one of them
+  # this derivation's output, which the Nix fork's builder RPC lets it do.
+  requiredSystemFeatures = [ "builder-rpc-v0" ];
+  __contentAddressed = true;
+  outputHashMode = "text";
+  outputHashAlgo = "sha256";
+}
+```
+
+Here `allCabalHashes` is an all-cabal-hashes archive, such as nixpkgs'
+`all-cabal-hashes`, and `pkgConfigMap` and `libraryMap` are what
+[nix/pkg-config-map.nix](nix/pkg-config-map.nix) and
+[nix/library-map.nix](nix/library-map.nix) write. Its output writes the project's derivations, and their output is the
+project, three levels down. `nix build` takes two of them at most, so
+`nix build "$(nix-instantiate project.nix)^out^out"` gives the derivation
+that links the project, and `nix build` of its `^out` builds it;
+`builtins.outputOf` three times gives it to another derivation
+([test/dry-run-derivation.sh](test/dry-run-derivation.sh) builds this example
+as it is written here).
+
+A `source-repository-package` needs its hash in a
+`cabal-sandstone.lock.json` next to `cabal.project`. The Nix daemon needs
+the `ca-derivations` and `dynamic-derivations` experimental features. This
+is the mode most of the tests use ([test/build-fixture.sh](test/build-fixture.sh)).
+Project files that `cabal.project` imports aren't all found yet.
