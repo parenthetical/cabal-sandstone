@@ -53,7 +53,7 @@ find "$scratch/project" -name '*.hs' -exec sh -c 'echo "-- $1" >> "$2"' _ "$scra
 (cd "$scratch/project" && CABAL_DIR=$scratch/cabal CABAL_BUILD_BACKEND=$backend \
   "$cabal" build all) > "$scratch/project.log" 2>&1 \
   || { cat "$scratch/project.log"; exit 1; }
-expect_compiled "$scratch/project.log" "Main Report Shapes Shapes.Area "
+expect_compiled "$scratch/project.log" "Main Report Report.Internal Shapes Shapes.Area "
 report=$(cd "$scratch/project" && CABAL_DIR=$scratch/cabal CABAL_BUILD_BACKEND=$backend \
   "$cabal" list-bin report)
 expect_output "$("$report")" "total area: 16"

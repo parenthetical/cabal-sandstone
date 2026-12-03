@@ -15,7 +15,7 @@ trap 'rm -rf "$scratch"' EXIT
 source "$repository/test/lib.sh"
 
 cp -r "$repository/test/fixtures/two-packages" "$scratch/project"
-for module in shapes/src/Shapes.hs shapes/src/Shapes/Area.hs report/src/Report.hs report/app/Main.hs; do
+for module in shapes/src/Shapes.hs shapes/src/Shapes/Area.hs report/src/Report.hs report/src/Report/Internal.hs report/app/Main.hs; do
   echo "-- $scratch" >> "$scratch/project/$module"
 done
 
