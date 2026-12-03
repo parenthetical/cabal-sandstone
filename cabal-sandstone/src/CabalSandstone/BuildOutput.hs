@@ -35,7 +35,7 @@ import System.Directory (findExecutable)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (..), exitWith)
 import System.IO (Handle, hFlush, hGetContents, hIsEOF, hIsTerminalDevice, hPutStr, hSetBuffering, hSetEncoding, BufferMode (..), stderr, utf8)
-import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readProcess, readProcessWithExitCode, waitForProcess)
+import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, readProcessWithExitCode, waitForProcess)
 import Text.Printf (printf)
 
 -- | @CABAL_SANDSTONE_OUTPUT@.
@@ -87,8 +87,8 @@ data PlanUnit = PlanUnit
 -- output, and exits as nix did when the build fails.
 runNixBuild :: OutputStyle -> [PlanUnit] -> [String] -> IO String
 runNixBuild style planUnits arguments = case style of
-  NixBuildLogs -> readProcess "nix" (arguments <> ["-L"]) ""
-  NixProgressBar -> readProcess "nix" arguments ""
+  NixBuildLogs -> nixWithOwnOutput (arguments <> ["-L"])
+  NixProgressBar -> nixWithOwnOutput arguments
   NixOutputMonitor -> do
     nom <- findExecutable "nom" >>= maybe (fail "CABAL_SANDSTONE_OUTPUT=nom needs nom (nix-output-monitor) on PATH") pure
     (Just nomInput, _, _, nomProcess) <- createProcess (proc nom ["--json"]){std_in = CreatePipe}
@@ -102,6 +102,16 @@ runNixBuild style planUnits arguments = case style of
     pure printedOutput
   UnitLines -> renderedBuild style planUnits arguments
   StatusLine -> renderedBuild style planUnits arguments
+
+-- | Runs nix with its standard error on ours. Nix has reported a failed
+-- build there, so exit as nix did instead of throwing.
+nixWithOwnOutput :: [String] -> IO String
+nixWithOwnOutput arguments = do
+  (_, Just nixOutput, _, nixProcess) <- createProcess (proc "nix" arguments){std_out = CreatePipe}
+  printedOutput <- hGetContents nixOutput
+  _ <- evaluate (length printedOutput)
+  waitForProcess nixProcess >>= exitUnlessSuccess
+  pure printedOutput
 
 exitUnlessSuccess :: ExitCode -> IO ()
 exitUnlessSuccess = \case
@@ -327,7 +337,7 @@ handleEvent output stateVariable event = do
       kind <- classify (outputUnits output) path
       state <- readIORef stateVariable
       writeIORef stateVariable state{running = Map.insert activity (Build path kind []) (running state)}
-      forM_ (kindUnit kind) $ \unit ->
+      forM_ (workingUnit kind) $ \unit ->
         unless (Set.member (planUnitId unit) (unitsStarted state)) $ do
           modifyIORef' stateVariable $ \current -> current{unitsStarted = Set.insert (planUnitId unit) (unitsStarted current)}
           when (outputStyle output == UnitLines) $
@@ -354,10 +364,13 @@ handleEvent output stateVariable event = do
     NotJson line -> printLines output stateVariable [line]
     OtherEvent -> pure ()
 
-kindUnit :: BuildKind -> Maybe PlanUnit
-kindUnit = \case
+-- | The unit whose modules this build compiles or links. Its other steps,
+-- such as configuring and planning, also run for units that turn out to
+-- be built already.
+workingUnit :: BuildKind -> Maybe PlanUnit
+workingUnit = \case
   ModuleCompile _ unit -> unit
-  UnitStep _ unit -> Just unit
+  UnitStep Install unit -> Just unit
   _ -> Nothing
 
 -- | Reports the builds that stopped and that Nix didn't name as failed.
@@ -397,11 +410,13 @@ handleMessage output stateVariable level text
   | "Ignoring dynamic derivation" `T.isInfixOf` plain = pure ()
   | level == 1 = printLines output stateVariable [shown]
   | Just failedPath <- failedDerivation plain = do
-      modifyIORef' stateVariable $ \state -> state{failedDerivations = Set.insert failedPath (failedDerivations state)}
-      if "dependenc" `T.isInfixOf` reason
+      state <- readIORef stateVariable
+      writeIORef stateVariable state{failedDerivations = Set.insert failedPath (failedDerivations state)}
+      -- Nix reports a failed build in several messages, and the builds
+      -- that depend on it as failed too.
+      if Set.member failedPath (failedDerivations state) || "dependenc" `T.isInfixOf` reason
         then pure ()
         else do
-          state <- readIORef stateVariable
           let failedBuild = Map.lookup failedPath (finishedBuilds state)
               description = maybe (derivationName failedPath) (describe . buildKind) failedBuild
           printLines output stateVariable $
@@ -416,9 +431,10 @@ handleMessage output stateVariable level text
       _ -> ""
     nonEmpty value = if T.null value then Nothing else Just (fromMaybe value (T.stripSuffix "." value))
 
--- | The derivation of "Cannot build '…'." or "builder for '…' failed".
+-- | The derivation of "Cannot build '…'.", "builder for '…' failed" or
+-- "build of resolved derivation '…' failed".
 failedDerivation :: Text -> Maybe Text
-failedDerivation plain = listToMaybe (mapMaybe quotedAfter ["Cannot build '", "builder for '"])
+failedDerivation plain = listToMaybe (mapMaybe quotedAfter ["Cannot build '", "builder for '", "build of resolved derivation '"])
   where
     quotedAfter prefix = case T.breakOn prefix plain of
       (_, rest) | not (T.null rest) -> Just (T.takeWhile (/= '\'') (T.drop (T.length prefix) rest))
