@@ -2225,6 +2225,17 @@ On 2026-11-26, with GHC 9.14.1:
 - System dependencies: the pkg-config map ([[#system-dependency-map][below]]). C libraries without
   a =.pc= file and programs come from =--system-dependency= or
   =CABAL_SANDSTONE_SYSTEM_DEPENDENCIES=, for all units at once.
+- Output, since 2026-12-03: the backend reads Nix's =--log-format
+  internal-json= log and prints a line when a unit starts building and
+  when it's installed, a line per module of a local unit, local units'
+  GHC warnings, and a failed build's log once ([[file:cabal-sandstone/src/CabalSandstone/BuildOutput.hs][BuildOutput.hs]]).
+  =CABAL_SANDSTONE_OUTPUT=nix= shows Nix's progress bar instead, and
+  =logs= every build's log as =nix build -L= prints it, which the tests
+  read. At normal verbosity the fork doesn't list the backend's units in
+  the plan. The variable stands in for a backend option until cabal can
+  pass one ([[#backend-questions-for-john][how a user configures a backend]]). The =status= and =nom=
+  styles, a status line redrawn in place and nix-output-monitor, were
+  dropped; they are on branch [[orgit-log:/home/adriaan/mywork/cabal-build-with-sandstone/::master..output-renderer][output-renderer]].
 - Each kind of derivation that the tool writes has its own executable in
   a content-addressed output (=BuilderKind= in [[file:cabal-sandstone/src/CabalSandstone/Derivations.hs][Derivations.hs]]), so a new
   build of the tool reruns only the derivations of kinds whose linked code
@@ -4600,7 +4611,9 @@ Work deliberately left to the refactorings above:
   for example our backend takes the compiler as an installable where the
   host backend takes =with-compiler= and =program-locations=. Or cabal
   gets one way to pass a configuration to each backend, which the backend
-  reads itself. The user wants to decide this with John.
+  reads itself. The user wants to decide this with John. Until then our
+  backend reads its options from environment variables, such as
+  =CABAL_SANDSTONE_OUTPUT= for its output.
 - One backend process per command, answering every operation over the
   same pipe, or a process per operation as now. One process sends the
   plan once and keeps the daemon connection open.
