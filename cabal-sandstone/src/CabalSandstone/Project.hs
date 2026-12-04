@@ -343,7 +343,7 @@ projectBuilder = do
             -- The packages of a custom Setup.hs's setup-depends, and what
             -- they depend on, are installed before it is compiled.
             let setupDependencies = buildSpecSetupDependencies spec
-                setupPackageIds = map (unitText . newSimpleUnitId . confInstId . setupDependencyConfiguredId) setupDependencies
+                setupPackageIds = map (unitText . setupDependencyUnitId) setupDependencies
                 setupUnits = List.nub
                   [ needed
                   | direct <- filter (`Map.member` configuredNodes) (map setupDependencyKey setupDependencies)
