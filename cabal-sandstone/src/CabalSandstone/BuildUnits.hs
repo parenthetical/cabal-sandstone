@@ -37,7 +37,9 @@ import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
 import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
-import Distribution.Package (UnitId, installedUnitId)
+import Distribution.Package (UnitId, installedUnitId, packageName)
+import Distribution.PackageDescription (enabledComponents, lookupComponent, packageComponents)
+import Distribution.Types.Component (Component)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
@@ -142,7 +144,8 @@ unitEnvironmentCommand = do
 
   maybeLibraryMap <- builtLibraryMap
   libraryEnvironment <- flip foldMap maybeLibraryMap $ \libraryMap -> do
-    let LibraryOutputs{includeOutputs, libraryOutputs, programOutputs} = libraryOutputsFor libraryMap unit
+    let LibraryOutputs{includeOutputs, libraryOutputs, programOutputs} =
+          libraryOutputsFor libraryMap (packageName unit) (elaboratedUnitComponents unit)
         outputs = List.nub (includeOutputs <> libraryOutputs <> programOutputs)
     createDirectoryIfMissing True environmentDirectory
     builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->
@@ -165,6 +168,13 @@ unitEnvironmentCommand = do
               else Just (resultLink </> unitIdText </> "build" </> "doc" </> "html")
         }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
+
+-- | The components that an elaborated unit builds.
+elaboratedUnitComponents :: ElaboratedConfiguredPackage -> [Component]
+elaboratedUnitComponents unit = case elabPkgOrComp unit of
+  ElabComponent component ->
+    maybe [] pure (lookupComponent (packageComponents (elabPkgDescription unit)) =<< compComponentName component)
+  ElabPackage _ -> enabledComponents (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit)
 
 -- | The directories of the plan's programs and the tools that the
 -- derivations use, with the user's PATH last. A repl wrapper uses the system's

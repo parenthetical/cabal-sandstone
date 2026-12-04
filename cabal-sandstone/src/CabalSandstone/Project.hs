@@ -35,20 +35,24 @@ import Distribution.Client.ProjectPlanning
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Client.Setup (filterConfigureFlags, filterHaddockArgs, filterHaddockFlags)
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
-import Distribution.Package (mkPackageName, packageId, packageName, packageVersion)
+import Distribution.Package (PackageName, mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
-  ( BuildInfo (extraLibs, installIncludes)
+  ( BuildInfo (extraLibs, installIncludes, pkgconfigDepends)
   , BuildType (Configure, Simple)
   , Library (libBuildInfo)
-  , PackageDescription
-  , packageComponents
-  , enabledBuildInfos
-  , enabledComponents
+  , PackageDescription (..)
+  , PkgconfigDependency (..)
   , lookupComponent
-  , packageComponents
   )
-import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName)
-import Distribution.Solver.Types.ComponentPlan (PlanNodeKey)
+import Distribution.Types.PackageHeader qualified as PackageHeader
+import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName, partitionComponents)
+import Distribution.Types.PkgconfigName (PkgconfigName)
+import Distribution.Backpack.ConfiguredComponent (ConfiguredComponent)
+import Distribution.Backpack.LinkedComponent (LinkedComponent (lc_shape))
+import Distribution.Client.ProjectPlanning.SetupPolicy (packageSetupScriptStyle)
+import Distribution.Client.SetupWrapper (componentSetupBuildType)
+import Distribution.Solver.Types.ComponentDeps qualified as ComponentDeps
+import Distribution.Solver.Types.ComponentPlan (ComponentPlanNode (PlanWholePackage), PlanNodeKey)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -146,17 +150,18 @@ type UnitDerivations = Map PlanNodeKey UnitDerivation
 -- unit built whole. Backpack's units with signatures and their
 -- instantiations are built whole, since compile derivations don't
 -- typecheck signatures or write their interfaces.
-perModuleBuildType :: ElaboratedConfiguredPackage -> Maybe BuildType
-perModuleBuildType unit = case elabPkgOrComp unit of
+perModuleBuildType :: BuildSpec -> Maybe BuildType
+perModuleBuildType spec = case elabPkgOrComp unit of
   ElabPackage _ -> Nothing
   ElabComponent _
     | usesBackpackSignatures -> Nothing
-    | otherwise -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf unit)
+    | otherwise -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf spec)
   where
+    unit = buildSpecUnit spec
     usesBackpackSignatures =
       not (Map.null (elabLinkedInstantiatedWith unit)) || not (Map.null (elabInstantiatedWith unit))
 
-isBuiltWhole :: ElaboratedConfiguredPackage -> Bool
+isBuiltWhole :: BuildSpec -> Bool
 isBuiltWhole = isNothing . perModuleBuildType
 
 projectBuilder :: IO ()
@@ -306,19 +311,20 @@ projectBuilder = do
 
       -- The files that list the pkg-config directories of a unit's
       -- pkg-config modules, and pkg-config itself when it has any.
-      pkgConfigInputsOf unit = case map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit) of
+      pkgConfigInputsOf spec = case map (T.pack . prettyShow) (pkgConfigModulesOf spec) of
         [] -> pure ([], [])
         moduleNames -> case pkgConfigMap of
-          Nothing -> fail $ prettyShow (elabUnitId unit) <> " depends on pkg-config modules, and there is no pkg-config map"
+          Nothing -> fail $ prettyShow (buildSpecUnitId spec) <> " depends on pkg-config modules, and there is no pkg-config map"
           Just (mapFile, PkgConfigMap{pkgConfigProgram, pkgConfigModules}) -> do
             directoryLists <- for moduleNames $ \moduleName -> case Map.lookup moduleName pkgConfigModules of
-              Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> prettyShow (elabUnitId unit) <> " depends on"
+              Nothing -> fail $ "the pkg-config map doesn't have " <> T.unpack moduleName <> ", which " <> prettyShow (buildSpecUnitId spec) <> " depends on"
               Just module' -> do
                 Right resolver <- insertDerivation remoteStoreOps (pkgConfigResolver builders tools mapFile pkgConfigProgram moduleName module')
                 pure (resolvedPkgConfigDirectories resolver)
             pure ([pkgConfigProgram], directoryLists)
 
-      libraryOutputsOfUnit unit = foldMap (`libraryOutputsFor` unit) maybeLibraryMap
+      libraryOutputsOfUnit spec =
+        foldMap (\libraryMap -> libraryOutputsFor libraryMap (packageName (buildSpecPackageHeader spec)) (buildSpecComponents spec)) maybeLibraryMap
 
       unitDerivation :: PlanNodeKey -> StateT UnitDerivations BuilderRpcM UnitDerivation
       unitDerivation nodeKey = do
@@ -362,8 +368,8 @@ projectBuilder = do
                         [rendered (installedUnit derivation) <> "/package.conf.d" | derivation <- setupDerivations])
                   pure (Just (rendered (built (opaque database))))
             (sourceDirectory, skeleton) <- lift $ sourceOf unit
-            (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf unit
-            let unitLibraryOutputs = libraryOutputsOfUnit unit
+            (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf spec
+            let unitLibraryOutputs = libraryOutputsOfUnit spec
                 libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
                 -- A configure script doesn't see Cabal's extra include and lib
                 -- directories, so the library outputs also go on the search
@@ -381,7 +387,7 @@ projectBuilder = do
                   | awaited <- libraryDependencies
                   , let awaitedKey = nodeKeyOf awaited
                   , Just awaitedSpec <- [Map.lookup awaitedKey configuredNodes]
-                  , isBuiltWhole (buildSpecUnit awaitedSpec)
+                  , isBuiltWhole awaitedSpec
                   , needed <- awaited : map unitIdOf (dependencyClosure awaitedKey)
                   ]
                 dependenciesWithPlannedOutputs =
@@ -427,7 +433,7 @@ projectBuilder = do
               builderDerivation builders tools (unitName <> "-package-db") ValueOutput PackageDatabaseBuilder
                 (packageDatabaseEnvironment ghcText
                   [rendered (installedUnit dependencyDerivation) <> "/package.conf.d" | dependencyDerivation <- dependencyDerivations])
-            derivation <- case perModuleBuildType unit of
+            derivation <- case perModuleBuildType spec of
                 Nothing -> do
                   Right install <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools unitName ValueOutput InstallUnitBuilder
@@ -436,13 +442,13 @@ projectBuilder = do
                           , installSource = sourceDirectory
                           , installConfiguration = ConfigureWith $
                               configureArgumentsFor unitName ghcText
-                                (planArguments $ case inLibraryBuildTypeOf unit of
+                                (planArguments $ case inLibraryBuildTypeOf spec of
                                   Just _ -> UnderstoodByThisProgram
-                                  Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit))
+                                  Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion spec))
                                 (rendered (built (opaque installedDatabase)))
                           , installCompiledModules = Nothing
                           , installCompiledSources = Nothing
-                          , installInLibraryBuildType = inLibraryBuildTypeOf unit
+                          , installInLibraryBuildType = inLibraryBuildTypeOf spec
                           , installSetupDependencies = SetupDependencies
                               { setupPackageIds
                               , setupPackageDatabase = setupDatabase
@@ -452,9 +458,9 @@ projectBuilder = do
                           , installSystemDependencies = searchPathDependencies
                           , installIsRegistered = isLibrary
                           , installName = unitName
-                          , installHaddockArguments = haddockArguments $ case inLibraryBuildTypeOf unit of
+                          , installHaddockArguments = haddockArguments $ case inLibraryBuildTypeOf spec of
                               Just _ -> UnderstoodByThisProgram
-                              Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion unit)
+                              Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion spec)
                           }
                       )
                   pure (InstallDerivation install)
@@ -490,10 +496,10 @@ projectBuilder = do
                   plannedRegistration <-
                     if not isLibrary
                       then pure Nothing
-                      else if getsIncludeDirectoriesWhenInstalled unit
+                      else if getsIncludeDirectoriesWhenInstalled spec
                         then pure (Just (builtOutput registrationOutput (opaque configureDerivation)))
                         else do
-                          entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs unit)
+                          entry <- either fail pure (plannedRegistrationEntry sharedConfig unitLibraryOutputs spec)
                           Right registration <- lift $ insertDerivation remoteStoreOps $
                             builderDerivation builders tools (unitName <> "-registration") ValueOutput PlannedRegistrationBuilder
                               [ ("unitName", textWithoutContext unitName)
@@ -579,18 +585,27 @@ data ConfigureArgumentCompatibility
 -- | The build type whose hooks the install derivation runs with the Cabal
 -- library in-process, as cabal-install does for a unit that doesn't use its
 -- package's Setup.hs. 'Nothing' for a unit that does.
-inLibraryBuildTypeOf :: ElaboratedConfiguredPackage -> Maybe BuildType
-inLibraryBuildTypeOf unit = case elabSetupScriptStyle unit of
+inLibraryBuildTypeOf :: BuildSpec -> Maybe BuildType
+inLibraryBuildTypeOf spec = case packageSetupScriptStyle (buildSpecPackageHeader spec) of
   SetupCustomExplicitDeps -> Nothing
   SetupCustomImplicitDeps -> Nothing
-  SetupNonCustomExternalLib -> Just (elabSetupBuildType unit)
-  SetupNonCustomInternalLib -> Just (elabSetupBuildType unit)
+  SetupNonCustomExternalLib -> Just setupBuildType
+  SetupNonCustomInternalLib -> Just setupBuildType
+  where
+    -- A package built whole counts as its main library or an executable,
+    -- as in elaboration.
+    setupBuildType = componentSetupBuildType buildsMainLibOrExe (PackageHeader.buildType (buildSpecPackageHeader spec))
+    buildsMainLibOrExe = case buildSpecNode spec of
+      PlanWholePackage _ -> True
+      _ -> maybe False (componentIsMainLibOrExe . ComponentDeps.componentNameToComponent) (buildSpecComponentName spec)
 
 -- | A Setup.hs with setup-depends is compiled against the Cabal library
--- that the plan chose for it, the others against the compiler's.
-setupCabalVersionOf :: Version -> ElaboratedConfiguredPackage -> Version
-setupCabalVersionOf compilerCabalVersion unit = case elabSetupScriptStyle unit of
-  SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion unit)
+-- that the plan chose for it, the others against the compiler's. The
+-- elaborated unit has that version: the component plan doesn't have the
+-- solver's package graph that 'packageSetupScriptSpecVersion' searches.
+setupCabalVersionOf :: Version -> BuildSpec -> Version
+setupCabalVersionOf compilerCabalVersion spec = case packageSetupScriptStyle (buildSpecPackageHeader spec) of
+  SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion (buildSpecUnit spec))
   _ -> compilerCabalVersion
 
 -- | The arguments of the configure command for a unit, from cabal's
@@ -684,27 +699,31 @@ separateHaddockPaths flags =
       ]
   )
 
--- | The outputs of the C libraries that the unit's components get from
+-- | The outputs of the C libraries that a unit's components get from
 -- their @extra-libraries@ and from per-package rules.
-libraryOutputsFor :: LibraryMap -> ElaboratedConfiguredPackage -> LibraryOutputs
-libraryOutputsFor libraryMap unit =
+libraryOutputsFor :: LibraryMap -> PackageName -> [Component] -> LibraryOutputs
+libraryOutputsFor libraryMap package components =
   componentLibraryOutputs libraryMap
-    (T.pack (prettyShow (packageName unit)))
-    (map (T.pack . prettyShow) (componentNamesOf unit))
-    (extraLibraryNamesOf unit)
+    (T.pack (prettyShow package))
+    (map (T.pack . prettyShow . componentName) components)
+    (List.nub (concatMap (extraLibs . componentBuildInfo) components))
 
--- | The @extra-libraries@ of the components that the unit builds.
-extraLibraryNamesOf :: ElaboratedConfiguredPackage -> [Text]
-extraLibraryNamesOf unit = List.nub $ concatMap extraLibs $ case elabPkgOrComp unit of
-  ElabComponent component -> case compComponentName component of
-    Just name | Just component' <- lookupComponent (packageComponents (elabPkgDescription unit)) name -> [componentBuildInfo component']
-    _ -> []
-  ElabPackage _ -> enabledBuildInfos (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit)
+-- | The pkg-config modules of the components that a node builds, in the
+-- order that elaboration lists them.
+pkgConfigModulesOf :: BuildSpec -> [PkgconfigName]
+pkgConfigModulesOf spec =
+  [ name
+  | component <- buildSpecComponents spec
+  , PkgconfigDependency name _ <- pkgconfigDepends (componentBuildInfo component)
+  ]
 
-componentNamesOf :: ElaboratedConfiguredPackage -> [ComponentName]
-componentNamesOf unit = case elabPkgOrComp unit of
-  ElabComponent component -> maybe [] pure (compComponentName component)
-  ElabPackage _ -> map componentName (enabledComponents (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit))
+-- | The package description with only the components that a node builds.
+builtPackageDescription :: BuildSpec -> PackageDescription
+builtPackageDescription spec =
+  PackageDescription
+    { packageHeader = buildSpecPackageHeader spec
+    , packageComponents = partitionComponents (buildSpecComponents spec)
+    }
 
 -- | The include and lib directories of the unit's library outputs.
 libraryOutputDirectories :: LibraryOutputs -> ([ContextText], [ContextText])
@@ -722,20 +741,21 @@ unitText = storeNameify . T.pack . prettyShow
 -- CPP and C compiler see those of all its dependencies, direct or not, so
 -- such a library's entry for its dependents comes from its configure
 -- derivation.
-getsIncludeDirectoriesWhenInstalled :: ElaboratedConfiguredPackage -> Bool
-getsIncludeDirectoriesWhenInstalled unit =
-  not (null (installIncludes (libraryBuildInfoOf unit)))
-    || not (null (elabPkgConfigDependencies unit))
-    || inLibraryBuildTypeOf unit == Just Configure
+getsIncludeDirectoriesWhenInstalled :: BuildSpec -> Bool
+getsIncludeDirectoriesWhenInstalled spec =
+  not (null (installIncludes (libraryBuildInfoOf spec)))
+    || not (null (pkgConfigModulesOf spec))
+    || inLibraryBuildTypeOf spec == Just Configure
 
 -- | A library's package database entry before it's built, from
 -- 'libraryInstalledPackageInfo' with an empty ABI hash and its interfaces
 -- in 'plannedInterfaceDirectory'. It has the plan's include directories, so
 -- dependents that need only those don't wait for the install.
-plannedRegistrationEntry :: ElaboratedSharedConfig -> LibraryOutputs -> ElaboratedConfiguredPackage -> Either String ContextText
-plannedRegistrationEntry shared outputs unit = do
+plannedRegistrationEntry :: ElaboratedSharedConfig -> LibraryOutputs -> BuildSpec -> Either String ContextText
+plannedRegistrationEntry shared outputs spec = do
   library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
     libraryIn packageWithIncludeDirectories (libraryNameOf unit)
+  linking <- maybe (Left $ "not a component: " <> prettyShow (elabUnitId unit)) Right (buildSpecLinking spec)
   let entry =
         plannedInstalledPackageInfo (plannedInterfaceDirectory (unitText (elabUnitId unit))) mempty $
           libraryInstalledPackageInfo
@@ -747,16 +767,17 @@ plannedRegistrationEntry shared outputs unit = do
             compiler
             (pkgConfigPlatform shared)
             False
-            (plannedLibraryComponent compiler unit)
+            (plannedLibraryComponent compiler unit linking)
             mempty
   pure $ ContextText (T.pack (showInstalledPackageInfo entry)) (foldMap (textContext . includeDirectoryText) (IPI.includeDirs entry))
   where
+    unit = buildSpecUnit spec
     compiler = pkgConfigCompiler shared
     extraIncludeDirectories =
       map (pathWithStoreContext . T.pack) (elabExtraIncludeDirs unit) <> fst (libraryOutputDirectories outputs)
     -- Relative include-dirs don't reach the installed registration.
     packageWithIncludeDirectories =
-      addExtraIncludeLibDirsFromConfigFlags (elabPkgDescription unit)
+      addExtraIncludeLibDirsFromConfigFlags (builtPackageDescription spec)
         mempty {configExtraIncludeDirs = map (makeSymbolicPath . T.unpack . contextText) extraIncludeDirectories}
     extraIncludeDirectoriesByPath = Map.fromList [(T.unpack (contextText directory), directory) | directory <- extraIncludeDirectories]
     includeDirectoryText directory =
@@ -765,8 +786,8 @@ plannedRegistrationEntry shared outputs unit = do
 -- | The library's 'ComponentLocalBuildInfo' from the plan, with the fields
 -- that 'libraryInstalledPackageInfo' reads, as Backpack's
 -- @mkLinkedComponentsLocalBuildInfo@ makes them when Cabal configures it.
-plannedLibraryComponent :: Compiler -> ElaboratedConfiguredPackage -> ComponentLocalBuildInfo
-plannedLibraryComponent compiler unit =
+plannedLibraryComponent :: Compiler -> ElaboratedConfiguredPackage -> (ConfiguredComponent, LinkedComponent) -> ComponentLocalBuildInfo
+plannedLibraryComponent compiler unit (configured, linked) =
   LibComponentLocalBuildInfo
     { componentLocalName = CLibName (libraryNameOf unit)
     , componentComponentId = elabComponentId unit
@@ -775,7 +796,7 @@ plannedLibraryComponent compiler unit =
     , componentInstantiatedWith = Map.toList (elabLinkedInstantiatedWith unit)
     , componentPackageDeps =
         [ (newSimpleUnitId (confInstId dependency), computeCompatPackageId (confSrcId dependency) (dependencyLibraryName dependency))
-        | (dependency, _) <- elabLibDependencies unit
+        | dependency <- configuredComponentLibDependencies configured
         ]
     , componentIncludes = []
     , componentExeDeps = []
@@ -786,7 +807,7 @@ plannedLibraryComponent compiler unit =
         [ if abstractUnitId providingUnit == elabUnitId unit && originalName == name
             then IPI.ExposedModule name Nothing
             else IPI.ExposedModule name (Just providedModule)
-        | (name, providedModule@(OpenModule providingUnit originalName)) <- Map.toList (modShapeProvides (elabModuleShape unit))
+        | (name, providedModule@(OpenModule providingUnit originalName)) <- Map.toList (modShapeProvides (lc_shape linked))
         ]
     , componentIsPublic = libraryNameOf unit == LMainLibName
     }
@@ -799,12 +820,12 @@ plannedLibraryComponent compiler unit =
       Just (CLibName name) -> name
       _ -> LMainLibName
 
-libraryBuildInfoOf :: ElaboratedConfiguredPackage -> BuildInfo
+libraryBuildInfoOf :: BuildSpec -> BuildInfo
 libraryBuildInfoOf = maybe mempty libBuildInfo . libraryOf
 
--- | The library that a library unit builds.
-libraryOf :: ElaboratedConfiguredPackage -> Maybe Library
-libraryOf unit = libraryIn (elabPkgDescription unit) (libraryNameOf unit)
+-- | The library that a library node builds.
+libraryOf :: BuildSpec -> Maybe Library
+libraryOf spec = libraryIn (builtPackageDescription spec) (libraryNameOf (buildSpecUnit spec))
 
 libraryIn :: PackageDescription -> LibraryName -> Maybe Library
 libraryIn description name = case lookupComponent (packageComponents description) (CLibName name) of

@@ -1,11 +1,12 @@
 -- | The component graph and the elaborated configuration of its source-backed
--- nodes. Graph identities and dependencies come from 'ComponentPlan'; the
--- elaborated packages supply unit ids, sources, Setup flags and configure
--- arguments.
+-- nodes. Graph identities, dependencies and what each node builds come from
+-- 'ComponentPlan'; the elaborated packages supply unit ids, sources, Setup
+-- flags and configure arguments.
 module CabalSandstone.BuildSpec
   ( BuildPlan (..)
   , BuildSpec (..)
   , SetupDependency (..)
+  , buildSpecComponentName
   , buildSpecKey
   , buildSpecUnitId
   , makeBuildPlan
@@ -15,15 +16,21 @@ import Control.Monad (foldM, forM, unless)
 import Data.Map (Map)
 import Data.Map qualified as Map
 import Distribution.Backpack (mkDefUnitId, unDefUnitId)
+import Distribution.Backpack.ConfiguredComponent (ConfiguredComponent)
+import Distribution.Backpack.LinkedComponent (LinkedComponent)
 import Distribution.Client.InstallPlan qualified as InstallPlan
+import Distribution.Client.ProjectPlanning (renameConfiguredComponent, renameLinkedComponent)
 import Distribution.Client.ProjectPlanning.Types
 import Distribution.Compat.Graph (IsNode (..))
 import Distribution.Compat.Graph qualified as Graph
-import Distribution.Package (UnitId, installedUnitId, newSimpleUnitId)
+import Distribution.Package (ComponentId, UnitId, installedUnitId, newSimpleUnitId)
+import Distribution.PackageDescription (PackageDescription (..), PackageHeader, enabledComponents)
 import Distribution.Pretty (prettyShow)
 import Distribution.Solver.Types.ComponentPlan
+import Distribution.Solver.Types.OptionalStanza (enableStanzas)
 import Distribution.Solver.Types.SolverId (SolverId (..))
-import Distribution.Types.Component (componentName)
+import Distribution.Types.Component (Component, componentName)
+import Distribution.Types.ComponentName (ComponentName)
 import Distribution.Types.Module (Module (..))
 import Distribution.Types.UnitId (unsafeMkDefUnitId)
 import Distribution.Utils.Generic (ordNub)
@@ -39,6 +46,15 @@ data BuildPlan = BuildPlan
 data BuildSpec = BuildSpec
   { buildSpecNode :: ComponentPlanNode
   , buildSpecUnit :: ElaboratedConfiguredPackage
+  , buildSpecPackageHeader :: PackageHeader
+  , buildSpecComponents :: [Component]
+  -- ^ What the node builds: a component node's component, an
+  -- instantiation's library, or a whole package's enabled components, in
+  -- the package's order.
+  , buildSpecLinking :: Maybe (ConfiguredComponent, LinkedComponent)
+  -- ^ The component of a component or instantiation node, configured and
+  -- mix-in linked as the component plan has it, with elaboration's
+  -- component ids. 'Nothing' for a package built whole.
   , buildSpecDependencies :: [PlanNodeKey]
   , buildSpecExeDependencies :: [PlanNodeKey]
   , buildSpecSetupDependencies :: [SetupDependency]
@@ -57,6 +73,13 @@ buildSpecKey = nodeKey . buildSpecNode
 buildSpecUnitId :: BuildSpec -> UnitId
 buildSpecUnitId = elabUnitId . buildSpecUnit
 
+-- | The component of a component or instantiation node; 'Nothing' for a
+-- package built whole.
+buildSpecComponentName :: BuildSpec -> Maybe ComponentName
+buildSpecComponentName spec = case buildSpecKey spec of
+  PlanNodeKey _ component -> component
+  PlanInstantiationKey _ component _ -> Just component
+
 -- | Match component nodes to the elaborated units in this request. The
 -- component plan can be complete while the elaborated plan is improved and
 -- target-pruned, so absent source nodes are skipped and every present source
@@ -68,7 +91,16 @@ makeBuildPlan graph installPlan = do
   let remainingUnits = Map.difference unitsById (Map.fromList [(elabUnitId unit, ()) | unit <- Map.elems nodeUnits])
   unless (Map.null remainingUnits) $
     Left ("source units without component-plan nodes: " ++ unwords (map prettyShow (Map.keys remainingUnits)))
-  specs <- Map.traverseWithKey (makeSpec nodeUnits) nodeUnits
+  let elaboratedComponentIds =
+        Map.fromList
+          [ (plannedComponentId, elabComponentId unit)
+          | (key, unit) <- Map.toList nodeUnits
+          , Just node <- [Graph.lookup key graph]
+          , plannedComponentId <- plannedComponentIdsOf node
+          ]
+      -- Installed units keep their ids in the plan, as in elaboration.
+      toElaboratedComponentId componentId = Map.findWithDefault componentId componentId elaboratedComponentIds
+  specs <- Map.traverseWithKey (makeSpec toElaboratedComponentId nodeUnits) nodeUnits
   return
     BuildPlan
       { buildPlanSpecs = specs
@@ -104,7 +136,7 @@ makeBuildPlan graph installPlan = do
             translateOrdinary
               (PlanNodeKey (PlannedId packageId) (Just component))
               (packageId, Just component)
-              [newSimpleUnitId (planComponentId packageId component)]
+              (map newSimpleUnitId (plannedComponentIdsOf node))
               (nodeUnits, unitTranslations)
         where
           component = componentName (plannedComponent planned)
@@ -115,7 +147,7 @@ makeBuildPlan graph installPlan = do
             translateOrdinary
               (PlanNodeKey (PlannedId packageId) Nothing)
               (packageId, Nothing)
-              [newSimpleUnitId (planComponentId packageId component) | component <- Map.keys (plannedPackageLinked planned)]
+              (map newSimpleUnitId (plannedComponentIdsOf node))
               (nodeUnits, unitTranslations)
       PlanInstantiation planned -> do
         let packageId = case plannedInstantiationPackage planned of
@@ -151,15 +183,43 @@ makeBuildPlan graph installPlan = do
             , foldl' (\translations plannedUnitId -> Map.insert plannedUnitId (unsafeMkDefUnitId (elabUnitId unit)) translations) unitTranslations plannedUnitIds
             )
 
-    makeSpec nodeUnits key unit = do
+    makeSpec toElaboratedComponentId nodeUnits key unit = do
       let node = case Graph.lookup key graph of
             Just found -> found
             Nothing -> error ("component node disappeared: " ++ show key)
+          renamedLinking (configured, linked) =
+            ( renameConfiguredComponent toElaboratedComponentId configured
+            , renameLinkedComponent toElaboratedComponentId linked
+            )
+          fromComponentNode planned =
+            ( plannedComponentHeader planned
+            , [plannedComponent planned]
+            , renamedLinking <$> ((,) <$> plannedComponentConfigured planned <*> plannedComponentLinked planned)
+            )
       setupDependencies <- traverse (setupDependency nodeUnits) (nodeSetupDependencies node)
+      (header, components, linking) <- case node of
+        PlanComponent planned -> return (fromComponentNode planned)
+        -- An instantiation builds its indefinite library, whose node
+        -- has the library.
+        PlanInstantiation planned ->
+          case Graph.lookup (PlanNodeKey (plannedInstantiationPackage planned) (Just (plannedInstantiationComponent planned))) graph of
+            Just (PlanComponent library) -> return (fromComponentNode library)
+            _ -> Left ("an instantiation without its library's node: " ++ show key)
+        PlanWholePackage planned ->
+          let description = plannedPackageDescription planned
+           in return
+                ( packageHeader description
+                , enabledComponents (packageComponents description) (enableStanzas (plannedPackageStanzas planned))
+                , Nothing
+                )
+        PlanPreExisting{} -> Left ("an installed unit with an elaborated unit: " ++ show key)
       return
         BuildSpec
           { buildSpecNode = node
           , buildSpecUnit = unit
+          , buildSpecPackageHeader = header
+          , buildSpecComponents = components
+          , buildSpecLinking = linking
           , buildSpecDependencies =
               filter (/= key) (ordNub (nodeLibDependencies node ++ exeDependencyNodes node))
           , buildSpecExeDependencies =
@@ -170,6 +230,18 @@ makeBuildPlan graph installPlan = do
           }
 
     exeDependencyNodes = map plannedExeDependencyNode . nodeExeDependencies
+
+    -- The 'planComponentId's of the components that a component or whole
+    -- package node builds.
+    plannedComponentIdsOf :: ComponentPlanNode -> [ComponentId]
+    plannedComponentIdsOf = \case
+      PlanComponent planned
+        | PlannedId packageId <- plannedComponentPackage planned ->
+            [planComponentId packageId (componentName (plannedComponent planned))]
+      PlanWholePackage planned
+        | PlannedId packageId <- plannedPackageId planned ->
+            [planComponentId packageId component | component <- Map.keys (plannedPackageLinked planned)]
+      _ -> []
 
     -- An installed library, or a source library of this request.
     setupDependency nodeUnits dependency = case Graph.lookup dependency graph of
