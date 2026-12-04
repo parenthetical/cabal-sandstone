@@ -4090,6 +4090,52 @@ components has more derivations to write and resolve on every build
 ([[#measurements-rebuild-after-edit][a rebuild after an edit]] has that cost per unit). Not measured per
 component.
 
+*** The graph without the elaborated plan
+:PROPERTIES:
+:CUSTOM_ID: graph-without-elaborated-plan
+:END:
+
+Written on 2026-12-04 from the code. The graph is backend-independent
+when a backend can build from it without the elaborated plan.
+=BuildUnitsRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::284][BuildBackend.hs:284]]) carries both, and
+=BuildSpec= ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::40][BuildSpec.hs:40]]) pairs each node with its
+=ElaboratedConfiguredPackage=: the graph gives the node keys and the
+library edges, =buildSpecUnit= the rest. What cabal-sandstone reads
+from the elaborated unit:
+- Edges: =elabSetupDependencies=, which the graph doesn't have ([[#upstream-bugs][the
+  upstream bugs]]), and =elabExeDependencies= ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::172][BuildSpec.hs:172]]), which
+  the graph has since the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b0b3d90ed6f6db7e5bd57988ecf9a0d565704479][b0b3d90]].
+- Identity: =elabUnitId=, which names the derivations.
+- Source: =elabPkgSourceLocation=, =elabPkgSourceHash=,
+  =elabPkgDescriptionOverride=, =elabLocalToProject=.
+- Configuration: what =setupHsConfigureFlags= reads ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::616][Project.hs:616]]):
+  optimisation, profiling, program paths and arguments, extra
+  directories, stanzas; and the haddock options.
+- Build style: =elabSetupScriptStyle=, =elabSetupBuildType=,
+  =elabSetupScriptCliVersion=, =elabRequiresRegistration=.
+- System dependencies: =elabPkgConfigDependencies=.
+The toolchain stays a separate input ([[#common-build-spec][two external backends from one
+build spec]]).
+
+Steps, done when =buildSpecUnit= is gone:
+- *All edges in the graph.* Take exe dependencies from
+  =plannedComponentDeps= instead of =elabExeDependencies=, and add
+  =setup-depends= to =PlannedPackage=
+  ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::173][ComponentPlan.hs:173]]), or make the setup script a node of its own
+  as [[https://github.com/haskell/cabal/issues/9986][cabal#9986]] proposes. Then the graph alone gives a correct build
+  order. Checked by the component plan's unit tests, [[file:test/build-tool.sh][test/build-tool.sh]]
+  and a custom =Setup.hs= test. Not done yet.
+- *Each node's configuration from the project.* A record per node with
+  the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
+  component plan]]: which settings are the project's and which the
+  backend's, whether the record can do without =ConfigFlags=, and who
+  computes unit ids. Needs John. Not done yet.
+Factoring the code that fills in =GhcOptions= out of elaboration comes
+after the second step: that record is its input. cabal-sandstone itself
+doesn't render GHC's flags from the plan; Cabal does it inside the
+configure derivation, so what it needs from the record is the configure
+flags that =setupHsConfigureFlags= makes today.
+
 ** Cabal's hooks rules as the graph format
 :PROPERTIES:
 :CUSTOM_ID: hooks-rules-as-graph
@@ -4267,15 +4313,19 @@ to resolve =-package-id=. Our builds and cabal used databases as places:
   Cabal reads each database with a =ghc-pkg= process of its own, so the
   install derivation in [[#measurements-rebuild-after-edit][a rebuild after an edit]] ran =ghc-pkg dump= 88
   times, 2.05 s, before it started preprocessing.
-- On the host, cabal copies the entries of a program's store units into
-  =dist-newstyle/build-backend/store/ghc-*/package.db= and recaches it,
-  and registers each inplace library into =dist-newstyle/packagedb= with
-  a =ghc-pkg register= of its own. Both need GHC realised on the host.
+- On the host, cabal copied the entries of a program's store units into
+  =dist-newstyle/build-backend/store/ghc-*/package.db= and recached it,
+  and registered each inplace library into =dist-newstyle/packagedb= with
+  a =ghc-pkg register= of its own. Both needed GHC realised on the host.
 One derivation replaces both: the package database of a set of units,
 with a link to each unit's =.conf= files and one =package.cache=. On the
 host, the environment operation answers with the database of the units
-that a =repl= or a test needs, and its link is the only root. Not done
-yet. It goes into cabal-sandstone for now; whether it belongs in
+that a =repl= or a test needs, and its link is the only root. Done on
+2026-11-30 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::043a286ccb09f37d8bd494358615b8fa223cc760][043a286]], fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ea70314908781f46ae9cd4dbc133de345047de28][ea70314]]): =unit-environment= builds the
+database of the unit's library dependencies in the result link's build
+and links it in the request's directory (=dependencyPackageDatabase=,
+[[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::191][BuildUnits.hs:191]]), and cabal neither copies store entries nor
+registers. It's in cabal-sandstone for now; whether it belongs in
 sandstone is [[#backend-questions-for-john][a question for John]].
 
 Done inside the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]).
@@ -4341,8 +4391,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   on standard output yet; the build operation of [[#backend-end-design][the end design]] gives it
   one.
 - *The package database as a value*: [[#package-database-value][its own section]]. Done inside
-  the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]); on the
-  host with the environment operation below.
+  the builds on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9f24ad65e922f44e99fb3b113c06bc04ecc592be][9f24ad6]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::044420d496b6f67ff651f2450b42bb472378bd78][044420d]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::44009f30449ed6ace1d578ab1e1b9bb00cfae794][44009f3]]), and on
+  the host on 2026-11-30 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::043a286ccb09f37d8bd494358615b8fa223cc760][043a286]]).
 - *The sources to the daemon without copies.* Done on 2026-11-29 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::9ef5c94e589b5b1f33410b977de7ae16a5d1bef2][9ef5c94]],
   sandstone [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::336757ed71776fa2a8047a0db9c2a18f74dd51a8][336757e]]). =build-units= and =cabal-sandstone build= copied
   every file of every local package, and the build command also the
