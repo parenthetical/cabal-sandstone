@@ -4102,24 +4102,24 @@ component.
 Written on 2026-12-04 from the code. The graph is backend-independent
 when a backend can build from it without the elaborated plan.
 =BuildUnitsRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::284][BuildBackend.hs:284]]) carries both, and
-=BuildSpec= ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::46][BuildSpec.hs:46]]) pairs each node with its
+=BuildSpec= ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::47][BuildSpec.hs:47]]) pairs each node with its
 =ElaboratedConfiguredPackage=: the graph gives the node keys, the edges
 and what each node builds, =buildSpecUnit= the rest. What the project
-builder still reads from the elaborated unit, since the steps below:
+builder and =unit-environment= still read from the elaborated unit,
+since the steps below:
 - Identity: =elabUnitId=, which names the derivations, and
-  =elabComponentId=, =elabPkgSourceId=, =elabIsCanonical=,
-  =elabInstantiatedWith= and =elabLinkedInstantiatedWith=, which
-  =makeBuildPlan= matches nodes with and the planned registration
-  writes.
+  =elabComponentId=, which the planned registration writes.
+  =makeBuildPlan= also reads =elabPkgSourceId=, =elabPkgOrComp=,
+  =elabIsCanonical= and =elabInstantiatedWith= to match nodes to units.
 - Source: =elabPkgSourceLocation=, =elabPkgSourceHash=,
   =elabPkgDescriptionOverride=, =elabLocalToProject=.
-- Configuration: what =setupHsConfigureFlags= reads ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::631][Project.hs:631]]):
+- Configuration: what =setupHsConfigureFlags= reads ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::627][Project.hs:627]]):
   optimisation, profiling, program paths and arguments, extra
   directories, stanzas; =elabExtraIncludeDirs=,
   =elabStanzasRequested=, and the haddock options.
 - Build style: =elabRequiresRegistration= and
   =elabSetupScriptCliVersion= ([[node-builds-from-graph][what a node builds from the graph]] says
-  why), and =elabPkgOrComp=, for whether the unit is a component.
+  why).
 The toolchain stays a separate input ([[#common-build-spec][two external backends from one
 build spec]]).
 
@@ -4155,26 +4155,28 @@ Steps, done when =buildSpecUnit= is gone:
   plan's unit tests, [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/build-tool.sh][test/build-tool.sh]],
   [[file:test/custom-setup.sh][test/custom-setup.sh]], [[file:test/backpack.sh][test/backpack.sh]], [[file:test/pkg-config.sh][test/pkg-config.sh]] and
   [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit:
-  - =elabRequiresRegistration= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::342][Project.hs:342-403]]) depends on the build
+  - =elabRequiresRegistration= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::338][Project.hs:338-399]], [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::208][BuildUnits.hs:208]]) depends on the build
     targets and the build style, which the component plan doesn't have.
     A library built through a module or file target isn't registered,
     and neither is an inplace Custom or Hooks package built through an
     executable that doesn't use its library. From the node alone, both
     would be. Open: whether the targets go into the configuration
     record, or the backend registers every library. Needs a decision.
-  - =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::608][Project.hs:608]]): =packageSetupScriptSpecVersion=
+  - =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::604][Project.hs:604]]): =packageSetupScriptSpecVersion=
     searches the closure of the setup dependencies in the solver's
     package graph, over every component's library dependencies. The
     component plan's closure follows the needed components only, so it
     can miss the Cabal that the solver's closure finds.
-  Next: =unit-environment= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs][BuildUnits.hs]]) reads
-  =elabPkgConfigDependencies= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::119][BuildUnits.hs:119]]),
-  =elabRequiresRegistration= ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::211][BuildUnits.hs:211]]) and the components
-  (=elaboratedUnitComponents=, [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::176][BuildUnits.hs:176-177]]), since
-  =UnitEnvironmentRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::309][BuildBackend.hs:309]]) carries the elaborated
-  plan but not the component plan. Put the component plan in that
-  request and read them from the node, as the project builder does.
-  =elabPkgOrComp= and the Backpack fields could come from the node too.
+  Also done on 2026-12-04: the project builder tells a component, a
+  whole package and an instantiation apart, and finds a component's
+  holes, from the node and its linked component instead of
+  =elabPkgOrComp=, =elabInstantiatedWith= and
+  =elabLinkedInstantiatedWith= (main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::b07ab3711eef20b9cb90f5c75aa5e913b471f976][b07ab37]]). =UnitEnvironmentRequest=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::309][BuildBackend.hs:309]]) carries the component plan, and =unit-environment=
+  reads the pkg-config modules and the components for the library map
+  from the node (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4a16d2c39a1fbe23e812118e7a9354c2d03032c3][4a16d2c]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ae4d56b921d45bb023255ad7628fa26a91789a41][ae4d56b]]).
+  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]], [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] and
+  [[file:test/cabal-build-backend-library-map.sh][test/cabal-build-backend-library-map.sh]] pass.
 - *Each node's configuration from the project.* A record per node with
   the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
   component plan]]: which settings are the project's and which the
