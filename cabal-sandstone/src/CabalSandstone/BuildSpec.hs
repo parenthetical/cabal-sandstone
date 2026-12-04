@@ -10,6 +10,7 @@ module CabalSandstone.BuildSpec
   , buildSpecKey
   , buildSpecUnitId
   , makeBuildPlan
+  , pkgConfigModulesOf
   ) where
 
 import Control.Monad (foldM, forM, unless)
@@ -24,12 +25,12 @@ import Distribution.Client.ProjectPlanning.Types
 import Distribution.Compat.Graph (IsNode (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Package (ComponentId, UnitId, installedUnitId, newSimpleUnitId)
-import Distribution.PackageDescription (PackageDescription (..), PackageHeader, enabledComponents)
+import Distribution.PackageDescription (BuildInfo (pkgconfigDepends), PackageDescription (..), PackageHeader, PkgconfigDependency (..), PkgconfigName, enabledComponents)
 import Distribution.Pretty (prettyShow)
 import Distribution.Solver.Types.ComponentPlan
 import Distribution.Solver.Types.OptionalStanza (enableStanzas)
 import Distribution.Solver.Types.SolverId (SolverId (..))
-import Distribution.Types.Component (Component, componentName)
+import Distribution.Types.Component (Component, componentBuildInfo, componentName)
 import Distribution.Types.ComponentName (ComponentName)
 import Distribution.Types.Module (Module (..))
 import Distribution.Types.UnitId (unsafeMkDefUnitId)
@@ -79,6 +80,15 @@ buildSpecComponentName :: BuildSpec -> Maybe ComponentName
 buildSpecComponentName spec = case buildSpecKey spec of
   PlanNodeKey _ component -> component
   PlanInstantiationKey _ component _ -> Just component
+
+-- | The pkg-config modules of the components that a node builds, in the
+-- order that elaboration lists them.
+pkgConfigModulesOf :: BuildSpec -> [PkgconfigName]
+pkgConfigModulesOf spec =
+  [ name
+  | component <- buildSpecComponents spec
+  , PkgconfigDependency name _ <- pkgconfigDepends (componentBuildInfo component)
+  ]
 
 -- | Match component nodes to the elaborated units in this request. The
 -- component plan can be complete while the elaborated plan is improved and

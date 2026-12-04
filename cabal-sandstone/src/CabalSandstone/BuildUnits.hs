@@ -36,10 +36,8 @@ import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
-import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabPkgConfigDependencies, elabRequiresRegistration)
+import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabRequiresRegistration)
 import Distribution.Package (UnitId, installedUnitId, packageName)
-import Distribution.PackageDescription (enabledComponents, lookupComponent, packageComponents)
-import Distribution.Types.Component (Component)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
@@ -50,6 +48,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (packageSourceFiles, projectFiles)
+import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), makeBuildPlan, pkgConfigModulesOf)
 import CabalSandstone.BuildOutput (OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
@@ -105,7 +104,8 @@ pkgConfigModulesCommand = do
 unitEnvironmentCommand :: IO ()
 unitEnvironmentCommand = do
   UnitEnvironmentRequest
-    { unitEnvironmentPlan = installPlan
+    { unitEnvironmentComponentPlan = componentPlan
+    , unitEnvironmentPlan = installPlan
     , unitEnvironmentSharedConfig = sharedConfig
     , unitEnvironmentResultLink = resultLink
     , unitEnvironmentUnit = requestedUnit
@@ -116,7 +116,11 @@ unitEnvironmentCommand = do
   unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
     [unit] -> pure unit
     _ -> fail $ "the plan doesn't have the unit " <> unitIdText
-  let moduleNames = map (T.pack . prettyShow . fst) (elabPkgConfigDependencies unit)
+  BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} <- either fail pure (makeBuildPlan componentPlan installPlan)
+  spec <- case Map.lookup requestedUnit buildPlanKeysByUnitId >>= (`Map.lookup` buildPlanSpecs) of
+    Just spec -> pure spec
+    Nothing -> fail $ "the component plan doesn't have the unit " <> unitIdText
+  let moduleNames = map (T.pack . prettyShow) (pkgConfigModulesOf spec)
   pkgConfigEnvironment <- if null moduleNames then pure mempty else do
     (mapFile, PkgConfigMap{pkgConfigProgram, pkgConfigModules}) <- builtPkgConfigMap >>= \case
       Just built' -> pure built'
@@ -145,7 +149,7 @@ unitEnvironmentCommand = do
   maybeLibraryMap <- builtLibraryMap
   libraryEnvironment <- flip foldMap maybeLibraryMap $ \libraryMap -> do
     let LibraryOutputs{includeOutputs, libraryOutputs, programOutputs} =
-          libraryOutputsFor libraryMap (packageName unit) (elaboratedUnitComponents unit)
+          libraryOutputsFor libraryMap (packageName (buildSpecPackageHeader spec)) (buildSpecComponents spec)
         outputs = List.nub (includeOutputs <> libraryOutputs <> programOutputs)
     createDirectoryIfMissing True environmentDirectory
     builtOutputs <- forM (zip [0 :: Int ..] outputs) $ \(index, output) ->
@@ -168,13 +172,6 @@ unitEnvironmentCommand = do
               else Just (resultLink </> unitIdText </> "build" </> "doc" </> "html")
         }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
-
--- | The components that an elaborated unit builds.
-elaboratedUnitComponents :: ElaboratedConfiguredPackage -> [Component]
-elaboratedUnitComponents unit = case elabPkgOrComp unit of
-  ElabComponent component ->
-    maybe [] pure (lookupComponent (packageComponents (elabPkgDescription unit)) =<< compComponentName component)
-  ElabPackage _ -> enabledComponents (packageComponents (elabPkgDescription unit)) (elabEnabledSpec unit)
 
 -- | The directories of the plan's programs and the tools that the
 -- derivations use, with the user's PATH last. A repl wrapper uses the system's

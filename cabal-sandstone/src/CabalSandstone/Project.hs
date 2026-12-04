@@ -37,16 +37,14 @@ import Distribution.Client.Setup (filterConfigureFlags, filterHaddockArgs, filte
 import Distribution.Client.Types (GenericReadyPackage (ReadyPackage), PackageLocation (..))
 import Distribution.Package (PackageName, mkPackageName, packageId, packageName, packageVersion)
 import Distribution.PackageDescription
-  ( BuildInfo (extraLibs, installIncludes, pkgconfigDepends)
+  ( BuildInfo (extraLibs, installIncludes)
   , BuildType (Configure, Simple)
   , Library (libBuildInfo)
   , PackageDescription (..)
-  , PkgconfigDependency (..)
   , lookupComponent
   )
 import Distribution.Types.PackageHeader qualified as PackageHeader
 import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName, partitionComponents)
-import Distribution.Types.PkgconfigName (PkgconfigName)
 import Distribution.Backpack.ConfiguredComponent (ConfiguredComponent)
 import Distribution.Backpack.LinkedComponent (LinkedComponent (lc_shape), lc_insts)
 import Distribution.Client.ProjectPlanning.SetupPolicy (packageSetupScriptStyle)
@@ -705,15 +703,6 @@ libraryOutputsFor libraryMap package components =
     (T.pack (prettyShow package))
     (map (T.pack . prettyShow . componentName) components)
     (List.nub (concatMap (extraLibs . componentBuildInfo) components))
-
--- | The pkg-config modules of the components that a node builds, in the
--- order that elaboration lists them.
-pkgConfigModulesOf :: BuildSpec -> [PkgconfigName]
-pkgConfigModulesOf spec =
-  [ name
-  | component <- buildSpecComponents spec
-  , PkgconfigDependency name _ <- pkgconfigDepends (componentBuildInfo component)
-  ]
 
 -- | The package description with only the components that a node builds.
 builtPackageDescription :: BuildSpec -> PackageDescription
