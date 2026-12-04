@@ -1,6 +1,7 @@
 -- | The component graph and the elaborated configuration of its source-backed
--- nodes. Graph identities and dependencies come from 'ComponentPlan'; the
--- elaborated packages supply sources, Setup flags and configure arguments.
+-- nodes. Graph identities and library and executable dependencies come from
+-- 'ComponentPlan'; the elaborated packages supply setup dependencies, sources,
+-- Setup flags and configure arguments.
 module CabalSandstone.BuildSpec
   ( BuildPlan (..)
   , BuildSpec (..)
@@ -28,6 +29,7 @@ import Distribution.Solver.Types.SolverId (SolverId (..))
 import Distribution.Types.Component (componentName)
 import Distribution.Types.Module (Module (..))
 import Distribution.Types.UnitId (unsafeMkDefUnitId)
+import Distribution.Utils.Generic (ordNub)
 
 -- | The source-backed nodes of a build, indexed independently of elaborated
 -- unit IDs. 'buildPlanKeysByUnitId' is for request roots and output names,
@@ -162,14 +164,16 @@ makeBuildPlan graph installPlan = do
       let node = case Graph.lookup key graph of
             Just found -> found
             Nothing -> error ("component node disappeared: " ++ show key)
-      exeDependencies <- traverse (resolveConfiguredId componentIdKeys) (elabExeDependencies unit)
       setupDependencies <- traverse (resolveSetupDependency componentIdKeys) (elabSetupDependencies unit)
       return
         BuildSpec
           { buildSpecNode = node
           , buildSpecUnit = unit
           , buildSpecDependencies = filter (/= key) (nodeNeighbors node)
-          , buildSpecExeDependencies = filter (`Map.member` nodeUnits) exeDependencies
+          , buildSpecExeDependencies =
+              filter
+                (\dependency -> dependency /= key && Map.member dependency nodeUnits)
+                (ordNub (map plannedExeDependencyNode (nodeExeDependencies node)))
           , buildSpecSetupDependencies = setupDependencies
           }
 
