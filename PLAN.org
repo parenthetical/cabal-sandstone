@@ -2859,10 +2859,14 @@ preferred over a workaround (the user, 2026-11-28).
   ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::173][ComponentPlan.hs:173]]) has no =setup-depends=, so the graph doesn't
   say what a Custom package's =Setup.hs= needs. cabal-sandstone takes
   them from =elabSetupDependencies= and maps them to node keys
-  (=makeSpec=, [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::161][BuildSpec.hs:161]]). The ideal: the setup script is a
+  (=makeSpec=, [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::154][BuildSpec.hs:154]]). The ideal: the setup script is a
   node of its own with edges to its =setup-depends=, as [[https://github.com/haskell/cabal/issues/9986][cabal#9986]]
   (make Setup a separate component) proposes. A backend that reads only
   the graph ([[#common-build-spec][two external backends from one build spec]]) needs it.
+  Fixed in part in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b5c55930feed10acaf14757957395e2ffbdd17ea][b5c5593]]: a Custom or Hooks package's
+  node has edges to its setup dependencies (=plannedPackageSetupDeps=),
+  and cabal-sandstone takes them from there. The setup script isn't a
+  node of its own yet.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -4102,9 +4106,8 @@ when a backend can build from it without the elaborated plan.
 =ElaboratedConfiguredPackage=: the graph gives the node keys and the
 library edges, =buildSpecUnit= the rest. What cabal-sandstone reads
 from the elaborated unit:
-- Edges: =elabSetupDependencies=, which the graph doesn't have ([[#upstream-bugs][the
-  upstream bugs]]), and =elabExeDependencies= ([[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::172][BuildSpec.hs:172]]), which
-  the graph has since the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b0b3d90ed6f6db7e5bd57988ecf9a0d565704479][b0b3d90]].
+- Edges: =elabSetupDependencies= and =elabExeDependencies=, until the
+  first step below.
 - Identity: =elabUnitId=, which names the derivations.
 - Source: =elabPkgSourceLocation=, =elabPkgSourceHash=,
   =elabPkgDescriptionOverride=, =elabLocalToProject=.
@@ -4123,8 +4126,14 @@ Steps, done when =buildSpecUnit= is gone:
   =setup-depends= to =PlannedPackage=
   ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs::173][ComponentPlan.hs:173]]), or make the setup script a node of its own
   as [[https://github.com/haskell/cabal/issues/9986][cabal#9986]] proposes. Then the graph alone gives a correct build
-  order. Checked by the component plan's unit tests, [[file:test/build-tool.sh][test/build-tool.sh]]
-  and a custom =Setup.hs= test. Not done yet.
+  order. Done on 2026-12-04: nodes keep library and executable
+  dependencies apart, and an executable dependency names the executable
+  (=PlannedExeDependency=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::0efec45bd837798f4b22b83590955307b5d423a5][0efec45]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::db7af5fff8ec7afbc76d30eb513994a56f2ff099][db7af5f]]); a Custom or
+  Hooks package's node has its setup dependencies
+  (=plannedPackageSetupDeps=, fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::b5c55930feed10acaf14757957395e2ffbdd17ea][b5c5593]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::6c52b826416dac917ee698b09b185cb2f44b56ca][6c52b82]]).
+  =BuildSpec= takes both from the graph. The component plan's unit tests,
+  [[file:test/build-tool.sh][test/build-tool.sh]] and [[file:test/custom-setup.sh][test/custom-setup.sh]] pass. The setup script
+  as a node of its own is left for cabal#9986.
 - *Each node's configuration from the project.* A record per node with
   the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
   component plan]]: which settings are the project's and which the
