@@ -48,11 +48,11 @@ import Distribution.Types.PackageHeader qualified as PackageHeader
 import Distribution.Types.Component (Component (CLib), componentBuildInfo, componentName, partitionComponents)
 import Distribution.Types.PkgconfigName (PkgconfigName)
 import Distribution.Backpack.ConfiguredComponent (ConfiguredComponent)
-import Distribution.Backpack.LinkedComponent (LinkedComponent (lc_shape))
+import Distribution.Backpack.LinkedComponent (LinkedComponent (lc_shape), lc_insts)
 import Distribution.Client.ProjectPlanning.SetupPolicy (packageSetupScriptStyle)
 import Distribution.Client.SetupWrapper (componentSetupBuildType)
 import Distribution.Solver.Types.ComponentDeps qualified as ComponentDeps
-import Distribution.Solver.Types.ComponentPlan (ComponentPlanNode (PlanWholePackage), PlanNodeKey)
+import Distribution.Solver.Types.ComponentPlan (ComponentPlanNode (PlanInstantiation, PlanWholePackage), PlanNodeKey)
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -151,15 +151,14 @@ type UnitDerivations = Map PlanNodeKey UnitDerivation
 -- instantiations are built whole, since compile derivations don't
 -- typecheck signatures or write their interfaces.
 perModuleBuildType :: BuildSpec -> Maybe BuildType
-perModuleBuildType spec = case elabPkgOrComp unit of
-  ElabPackage _ -> Nothing
-  ElabComponent _
-    | usesBackpackSignatures -> Nothing
+perModuleBuildType spec = case buildSpecNode spec of
+  PlanWholePackage _ -> Nothing
+  PlanInstantiation _ -> Nothing
+  _
+    | hasHoles -> Nothing
     | otherwise -> mfilter (`elem` [Simple, Configure]) (inLibraryBuildTypeOf spec)
   where
-    unit = buildSpecUnit spec
-    usesBackpackSignatures =
-      not (Map.null (elabLinkedInstantiatedWith unit)) || not (Map.null (elabInstantiatedWith unit))
+    hasHoles = maybe False (not . null . lc_insts . snd) (buildSpecLinking spec)
 
 isBuiltWhole :: BuildSpec -> Bool
 isBuiltWhole = isNothing . perModuleBuildType
@@ -295,19 +294,18 @@ projectBuilder = do
       -- the packages in the project's directory, and their test suites
       -- and benchmarks when the project turns those on. The plan also
       -- has the test suites that are not turned on.
-      isProjectTarget unit =
+      isProjectTarget spec =
         elabLocalToProject unit
           && isInProjectDirectory unit
-          && case componentNameOf unit of
+          && case buildSpecComponentName spec of
             Just (CTestName _) -> optStanzaLookup TestStanzas (elabStanzasRequested unit) == Just True
             Just (CBenchName _) -> optStanzaLookup BenchStanzas (elabStanzasRequested unit) == Just True
             _ -> True
+        where
+          unit = buildSpecUnit spec
       isInProjectDirectory unit = case elabPkgSourceLocation unit of
         LocalUnpackedPackage directory -> projectRoot `List.isPrefixOf` directory
         _ -> False
-      componentNameOf unit = case elabPkgOrComp unit of
-        ElabComponent component -> compComponentName component
-        ElabPackage _ -> Nothing
 
       -- The files that list the pkg-config directories of a unit's
       -- pkg-config modules, and pkg-config itself when it has any.
@@ -541,7 +539,7 @@ projectBuilder = do
   connection <- builderStoreConnection
   linksDerivationOrError <- runBuilderRpc connection $ do
     projectUnits <- if null requestedUnits
-      then pure [nodeKey | (nodeKey, spec) <- Map.toList configuredNodes, isProjectTarget (buildSpecUnit spec)]
+      then pure [nodeKey | (nodeKey, spec) <- Map.toList configuredNodes, isProjectTarget spec]
       else for requestedUnits $ \unitId ->
         maybe (fail ("not a source unit of the plan: " <> prettyShow unitId)) pure (Map.lookup unitId buildPlanKeysByUnitId)
     unitDerivations <- flip evalStateT Map.empty $
@@ -754,7 +752,7 @@ getsIncludeDirectoriesWhenInstalled spec =
 plannedRegistrationEntry :: ElaboratedSharedConfig -> LibraryOutputs -> BuildSpec -> Either String ContextText
 plannedRegistrationEntry shared outputs spec = do
   library <- maybe (Left $ "not a library: " <> prettyShow (elabUnitId unit)) Right $
-    libraryIn packageWithIncludeDirectories (libraryNameOf unit)
+    libraryIn packageWithIncludeDirectories (libraryNameOf spec)
   linking <- maybe (Left $ "not a component: " <> prettyShow (elabUnitId unit)) Right (buildSpecLinking spec)
   let entry =
         plannedInstalledPackageInfo (plannedInterfaceDirectory (unitText (elabUnitId unit))) mempty $
@@ -762,12 +760,12 @@ plannedRegistrationEntry shared outputs spec = do
             (const [])
             packageWithIncludeDirectories
             (mkAbiHash "")
-            (libraryNameOf unit)
+            (libraryNameOf spec)
             library
             compiler
             (pkgConfigPlatform shared)
             False
-            (plannedLibraryComponent compiler unit linking)
+            (plannedLibraryComponent compiler spec linking)
             mempty
   pure $ ContextText (T.pack (showInstalledPackageInfo entry)) (foldMap (textContext . includeDirectoryText) (IPI.includeDirs entry))
   where
@@ -786,14 +784,14 @@ plannedRegistrationEntry shared outputs spec = do
 -- | The library's 'ComponentLocalBuildInfo' from the plan, with the fields
 -- that 'libraryInstalledPackageInfo' reads, as Backpack's
 -- @mkLinkedComponentsLocalBuildInfo@ makes them when Cabal configures it.
-plannedLibraryComponent :: Compiler -> ElaboratedConfiguredPackage -> (ConfiguredComponent, LinkedComponent) -> ComponentLocalBuildInfo
-plannedLibraryComponent compiler unit (configured, linked) =
+plannedLibraryComponent :: Compiler -> BuildSpec -> (ConfiguredComponent, LinkedComponent) -> ComponentLocalBuildInfo
+plannedLibraryComponent compiler spec (configured, linked) =
   LibComponentLocalBuildInfo
-    { componentLocalName = CLibName (libraryNameOf unit)
+    { componentLocalName = CLibName (libraryNameOf spec)
     , componentComponentId = elabComponentId unit
     , componentUnitId = elabUnitId unit
-    , componentIsIndefinite_ = any isRequirement (elabLinkedInstantiatedWith unit)
-    , componentInstantiatedWith = Map.toList (elabLinkedInstantiatedWith unit)
+    , componentIsIndefinite_ = any (isRequirement . snd) (lc_insts linked)
+    , componentInstantiatedWith = lc_insts linked
     , componentPackageDeps =
         [ (newSimpleUnitId (confInstId dependency), computeCompatPackageId (confSrcId dependency) (dependencyLibraryName dependency))
         | dependency <- configuredComponentLibDependencies configured
@@ -809,10 +807,11 @@ plannedLibraryComponent compiler unit (configured, linked) =
             else IPI.ExposedModule name (Just providedModule)
         | (name, providedModule@(OpenModule providingUnit originalName)) <- Map.toList (modShapeProvides (lc_shape linked))
         ]
-    , componentIsPublic = libraryNameOf unit == LMainLibName
+    , componentIsPublic = libraryNameOf spec == LMainLibName
     }
   where
-    compatPackageName = MungedPackageName (packageName unit) (libraryNameOf unit)
+    unit = buildSpecUnit spec
+    compatPackageName = MungedPackageName (packageName unit) (libraryNameOf spec)
     isRequirement = \case
       OpenModuleVar _ -> True
       OpenModule _ _ -> False
@@ -825,14 +824,14 @@ libraryBuildInfoOf = maybe mempty libBuildInfo . libraryOf
 
 -- | The library that a library node builds.
 libraryOf :: BuildSpec -> Maybe Library
-libraryOf spec = libraryIn (builtPackageDescription spec) (libraryNameOf (buildSpecUnit spec))
+libraryOf spec = libraryIn (builtPackageDescription spec) (libraryNameOf spec)
 
 libraryIn :: PackageDescription -> LibraryName -> Maybe Library
 libraryIn description name = case lookupComponent (packageComponents description) (CLibName name) of
   Just (CLib _ library) -> Just library
   _ -> Nothing
 
-libraryNameOf :: ElaboratedConfiguredPackage -> LibraryName
-libraryNameOf unit = case elabPkgOrComp unit of
-  ElabComponent component | Just (CLibName name) <- compComponentName component -> name
+libraryNameOf :: BuildSpec -> LibraryName
+libraryNameOf spec = case buildSpecComponentName spec of
+  Just (CLibName name) -> name
   _ -> LMainLibName
