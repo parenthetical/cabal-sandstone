@@ -1471,7 +1471,8 @@ so those don't make dependents wait. The harness's results are in
 for which libraries make dependents wait. Since 5b4add6 such a library's
 dependents wait for its configure derivation instead of its install
 ([[#next-registration-from-configure][planned registrations from the configure derivation]]), so the first
-two decisions below changed. Decisions in the fix that John may want to
+two decisions below changed, and the last one holds only for libraries
+built whole (=librariesToWaitFor=, [[file:cabal-sandstone/src/CabalSandstone/Project.hs::381][Project.hs:381]]). Decisions in the fix that John may want to
 change:
 - Waiting for the install, not a headers derivation per library: a unit
   waits for the whole build of =network= or =vector=, not only for
