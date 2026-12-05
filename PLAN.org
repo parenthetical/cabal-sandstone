@@ -3911,7 +3911,9 @@ builder (=Project.hs=) reads, per unit:
     and the waits between units; the plan has solver and component ids;
   - the source hash and the revised =.cabal= file
     (=elabPkgSourceHash=, =elabPkgDescriptionOverride=);
-  - the setup script style and its Cabal version.
+  - the setup script style and its Cabal version. Both come from the
+    node since 2026-12-05: the style from the package header, the
+    version from =plannedPackageSetupCabalVersion=.
 So the component plan says /what/ to build; the project's /how/ is added
 by elaboration. Two ways to close the gap: cabal-sandstone takes the
 component plan plus the project config and does that last step itself
@@ -4117,8 +4119,6 @@ since the steps below:
   optimisation, profiling, program paths and arguments, extra
   directories, stanzas; =elabExtraIncludeDirs=,
   =elabStanzasRequested=, and the haddock options.
-- Build style: =elabSetupScriptCliVersion= ([[node-builds-from-graph][what a node builds from the
-  graph]] says why).
 The toolchain stays a separate input ([[#common-build-spec][two external backends from one
 build spec]]).
 
@@ -4153,12 +4153,12 @@ Steps, done when =buildSpecUnit= is gone:
   component id, which =nodeLibDependencies= doesn't give. The component
   plan's unit tests, [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/build-tool.sh][test/build-tool.sh]],
   [[file:test/custom-setup.sh][test/custom-setup.sh]], [[file:test/backpack.sh][test/backpack.sh]], [[file:test/pkg-config.sh][test/pkg-config.sh]] and
-  [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit,
-  =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::604][Project.hs:604]]): =packageSetupScriptSpecVersion=
-  searches the closure of the setup dependencies in the solver's package
-  graph, over every component's library dependencies. The component
-  plan's closure follows the needed components only, so it can miss the
-  Cabal that the solver's closure finds.
+  [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit then,
+  =elabSetupScriptCliVersion=: =packageSetupScriptSpecVersion= searches
+  the closure of the setup dependencies in the solver's package graph,
+  over every component's library dependencies, and the component plan's
+  closure follows the needed components only. The node has it since
+  ([[setup-cabal-version-in-node][the setup script's Cabal version]]).
   Also done on 2026-12-04: the project builder tells a component, a
   whole package and an instantiation apart, and finds a component's
   holes, from the node and its linked component instead of
@@ -4201,6 +4201,35 @@ Steps, done when =buildSpecUnit= is gone:
   library is registered. [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/custom-setup.sh][test/custom-setup.sh]],
   [[file:test/backpack.sh][test/backpack.sh]], [[file:test/build-tool.sh][test/build-tool.sh]] and [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]]
   pass. The host keeps its rule, which matches how it builds.
+- <<setup-cabal-version-in-node>>*The setup script's Cabal version.*
+  Done on 2026-12-05 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::ed4629dd68111fceba464204be701f1a2fbec846][ed4629d]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::8da5a7f49c2dfc0c4a70e881db22e142fdc9a155][8da5a7f]]). =componentPlan=
+  computes it as elaboration does, from the closure of the setup
+  dependencies over the solver's packages, and keeps it in
+  =plannedPackageSetupCabalVersion=. The rule that picks it moved into
+  =setupScriptCabalVersion= ([[file:cabal/cabal-install-solver/src/Distribution/Solver/Types/ComponentPlan.hs][ComponentPlan.hs]]), which
+  =packageSetupScriptSpecVersion= calls too, so both give the same
+  version. =setupCabalVersionOf= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::602][Project.hs:602]]) reads it from the
+  node. The component plan's unit tests, [[file:test/custom-setup.sh][test/custom-setup.sh]] and
+  [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] pass.
+- <<component-plan-pruned>>*The component plan pruned to the targets.*
+  Done on 2026-12-05 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::5a6adc896302c633ba1e87db1a25629174ba875e][5a6adc8]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::68320dd4ce52966097aa16ecc7d3f9b4f767f052][68320dd]]), after John's
+  answer ([[#backend-questions-for-john][how a request names part of a node]]). The build context
+  keeps the component plan of what the pruned elaborated plan builds
+  (=pruneComponentPlanToElaboratedPlan=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs][ProjectPlanning.hs]]): the
+  nodes of its units and what they need. A package built whole is
+  narrowed to the stanzas that pruning left on (=wholePackageWithStanzas=),
+  for which its node lists what each component needs
+  (=plannedPackageComponentDeps=). The target logic stays in
+  =pruneInstallPlanToTargets=. =BuildUnitsRequest= sends the graph's roots
+  (=componentPlanRoots=) instead of unit ids, =build-units= builds the
+  roots and what they need, and =makeBuildPlan= requires every source
+  node to match a unit, which checks the pruning on every build. Checked
+  by hand on a copy of [[file:test/fixtures/custom-setup][test/fixtures/custom-setup]] whose Custom =greeter=
+  got a test suite that needs a local =checker= nothing else uses: =cabal
+  build greeter= didn't build =checker=, and =cabal test greeter= built it,
+  configured greeter with its tests again and ran the test. The
+  component plan's unit tests, every =cabal-build-backend= test,
+  [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/custom-setup.sh][test/custom-setup.sh]] and [[file:test/backpack.sh][test/backpack.sh]] pass.
 - *Each node's configuration from the project.* A record per node with
   the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
   component plan]]: which settings are the project's and which the
@@ -4900,6 +4929,23 @@ Work deliberately left to the refactorings above:
   [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend/Operations.hs][BuildBackend/Operations.hs]]: their current single-path implementation
   is incomplete, but the result is the intended ownership value passed
   between operations, not redundant abstraction.
+- <<build-result-store-path>>*The build's result as a store path.* Done
+  on 2026-12-05 (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::197cd0aae44233212dcf928185b4c5e7e2369347][197cd0a]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a9fc10790c867d3435bf1c67aa06308ca0d84fe2][a9fc107]]). The program backend's
+  result was the result link, which names whichever build ran last, so
+  another cabal command in the same project could replace it between this
+  command's build and its tests, repl or run. =build-units= now answers on
+  its standard output with the store path of its result
+  (=BuildUnitsAnswer=), and the environment and executable operations use
+  it. It also adds a garbage collector root for that path at
+  =dist-newstyle/build-backend/command-results/PID=, named by the cabal
+  process that asked (=keepResultForCommand=,
+  [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs][BuildUnits.hs]]), and removes the roots of processes that have exited.
+  The result link stays the result of a dry run and of a build with
+  nothing to build, and keeps the latest build for =list-bin='s printed
+  path. [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks that one root is left after a
+  command and that =haddock --open= opens the index under the store path;
+  every =cabal-build-backend= test passes. Not done: the paths that
+  planning computes before the build ([[#backend-questions-for-john][questions for John]]).
 - *Every command and result ownership.* Selecting the global backend
   must not create =dist-newstyle= before project discovery or invoke the
   backend again for a temporary install/script project. Test that a
@@ -5010,6 +5056,11 @@ Work deliberately left to the refactorings above:
   shared config (=pkgConfigBuildBackendResultLink=). Answering them from
   the executable operation means the plan's tool paths are filled in
   after the build, or that Cabal asks for them when it runs a program.
+  The user's direction (2026-12-05): the backend answers with paths
+  after the build, and the answers name the store directly, not a link
+  to the latest build. The environment and executable operations do so
+  since 2026-12-05 ([[build-result-store-path][the build's result as a store path]]); these
+  planning-time paths are what's left.
 - How a request names part of a node. Asked and answered on 2026-12-05.
   cabal plans without targets and prunes the elaborated plan for each
   command (=pruneInstallPlanToTargets=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3275][ProjectPlanning.hs:3275]]). The
@@ -5051,7 +5102,9 @@ Work deliberately left to the refactorings above:
 
   So a request carries the graph pruned to the targets' closure and its
   root nodes, and the configuration of a package built whole is made for
-  each command. Not done yet.
+  each command. The graph and its roots are done
+  ([[component-plan-pruned][the component plan pruned to the targets]]); the configuration still
+  comes from the elaborated unit.
 
 ** System dependencies as a map
 :PROPERTIES:
