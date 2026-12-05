@@ -4157,11 +4157,33 @@ Steps, done when =buildSpecUnit= is gone:
   [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit:
   - =elabRequiresRegistration= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::338][Project.hs:338-399]], [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::208][BuildUnits.hs:208]]) depends on the build
     targets and the build style, which the component plan doesn't have.
-    A library built through a module or file target isn't registered,
-    and neither is an inplace Custom or Hooks package built through an
-    executable that doesn't use its library. From the node alone, both
-    would be. Open: whether the targets go into the configuration
-    record, or the backend registers every library. Needs a decision.
+    An inplace package built whole (Custom, Hooks, an old
+    =cabal-version= or =--disable-per-component=) isn't registered when
+    its targets name only components that don't use its library, as
+    =cabal build exe:bar= can. From the node alone, it would be. A
+    library built as a component of its own is registered whatever the
+    targets, and module and file targets don't change that:
+    =nubComponentTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3193][ProjectPlanning.hs:3193-3226]]) makes them
+    whole-component targets, since no =Setup.hs= builds single modules.
+
+    The rule costs our backend a rebuild of the whole package when the
+    targets change. =isLibrary= is an input of the install derivation
+    (=installIsRegistered=, [[file:cabal-sandstone/src/CabalSandstone/Project.hs::455][Project.hs:455]]), and our install derivation
+    builds the library either way, since it runs =Setup build= without
+    targets. Checked on 2026-12-05 with the fork's =cabal= and the
+    backend, on a copy of [[file:test/fixtures/custom-setup][test/fixtures/custom-setup]] whose =greeter= got a
+    library that its executable doesn't use: =cabal build
+    greeter:exe:greeter= compiled the library without registering it,
+    then =cabal build greeter= ran greeter's install derivation again and
+    compiled =Setup.hs=, the executable and the library again, and a
+    second =cabal build greeter:exe:greeter= built nothing. On
+    [[file:test/fixtures/two-packages][test/fixtures/two-packages]], =cabal build shapes/src/Shapes/Area.hs=
+    followed by =cabal build lib:shapes= built nothing the second time.
+    Registering every library a node builds gives the node one install
+    derivation whatever the targets. Open: whether the targets go into
+    the configuration record, or the backend registers every library
+    (the question of [[#backend-questions-for-john][how a request names part of a node]]). Needs a
+    decision.
   - =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::604][Project.hs:604]]): =packageSetupScriptSpecVersion=
     searches the closure of the setup dependencies in the solver's
     package graph, over every component's library dependencies. The
@@ -4986,6 +5008,52 @@ Work deliberately left to the refactorings above:
   shared config (=pkgConfigBuildBackendResultLink=). Answering them from
   the executable operation means the plan's tool paths are filled in
   after the build, or that Cabal asks for them when it runs a program.
+- How a request names part of a node. Written on 2026-12-05. cabal plans
+  without targets and prunes the elaborated plan for each command
+  (=pruneInstallPlanToTargets=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3275][ProjectPlanning.hs:3275]]). The component plan
+  that a backend gets isn't pruned, and cabal-sandstone skips the nodes
+  whose unit the elaborated plan doesn't have (=makeBuildPlan=,
+  [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::189][BuildSpec.hs:189]]). A backend that reads only the graph needs it pruned
+  to the closure of the targets' nodes, which is plain graph code. What
+  a closure can't express is a target smaller than a node:
+  - A component of a package built whole (Custom, Hooks, an old
+    =cabal-version= or =--disable-per-component=), as in =cabal build
+    exe:bar=. The host passes the target to =Setup build=, and registers
+    the library only when something needs it ([[#graph-without-elaborated-plan][the graph without the
+    elaborated plan]]).
+  - The test and benchmark stanzas of a package built whole. Pruning
+    turns on the stanzas that the targets need and drops the dependencies
+    of the others (=addOptionalStanzas=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3469][ProjectPlanning.hs:3469]]). It also
+    turns on the stanzas whose dependencies are in cabal's store
+    (=optionalStanzasWithDepsAvailable=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3565][ProjectPlanning.hs:3565]]).
+  Module and file targets aren't a case: =nubComponentTargets= makes them
+  whole-component targets.
+
+  Our proposal: the request carries the graph pruned to the targets'
+  closure, the root nodes, and for a root that is a package built whole,
+  the components that the targets name. A backend may build more than
+  those components: ours builds the whole node and registers every
+  library it builds, and the host passes the components to =Setup build=
+  as now. The enabled stanzas go into the node's configuration record
+  ([[#graph-without-elaborated-plan][each node's configuration from the project]]), and the store rule stays
+  the host's. The considerations:
+  - Nodes stay the same whatever the targets, so a backend that keys its
+    outputs on nodes, as ours keys derivations, doesn't rebuild when the
+    targets change. A node narrowed to the targeted components would
+    make the targets part of it, as =elabRequiresRegistration= does for
+    our install derivations now.
+  - Rounding every target up to whole nodes is simpler, but then the host
+    builds every component of a whole package for =cabal build exe:bar=.
+  - Stanzas can't be a hint that a backend may ignore: turning one on
+    adds dependencies to the graph and changes the configure flags.
+  - Stanzas in the configuration record have the registration rule's
+    cost: when the targets turn a stanza on, a package built whole gets
+    another configuration, so switching between =cabal build= and
+    =cabal test= rebuilds it in our backend. The host's store rule exists
+    to avoid that reconfigure ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3451][Note Sticky enabled testsuites]]). Which
+    stanzas a node gets without reading a store is open.
+  - The store rule reads the host's state, which a backend-independent
+    graph can't depend on.
 
 ** System dependencies as a map
 :PROPERTIES:
