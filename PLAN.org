@@ -2218,6 +2218,16 @@ then fixes for packages and system dependencies.
     install=.
   - =ymonad= 0.1.0.0, not examined: it fails linking its executable
     (undefined references from =YMonad/Launcher.o=).
+- *New failures in [[#compatibility-run-2026-12-05][the run of 2026-12-05]]*, of packages that built before:
+  - The planned registration entry's library directories (mandulia,
+    dear-imgui-impl-glfw): give the planned entry the library outputs'
+    =lib= directories, or count library-map outputs in
+    =getsIncludeDirectoriesWhenInstalled= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::730][Project.hs:730]]).
+  - mpi-hs's compile derivation names openmpi without taking it as an
+    input. Find where the path comes from first.
+  - dear-imgui-impl-opengl3's compile derivation doesn't get the
+    interface of dear-imgui-raw's =DearImGui.Raw.ImGuiViewport=. Not
+    explained yet.
 - *Packages and system dependencies:*
   - [[#problem-extra-libraries][C library names that haskell.nix's map lacks]] (166 candidates), which
     wait on John's [[#library-name-map-questions][three questions]].
@@ -2227,6 +2237,9 @@ then fixes for packages and system dependencies.
   - haskell.nix map entries whose package doesn't have the module's =.pc=
     file: =gbm=, =coinutils=, =babl=, =libglog=, =lcms= and =liboath=.
 - *The harness:*
+  - Export =CABAL_SANDSTONE_OUTPUT=logs= in [[file:test/compatibility/build-sample.sh::46][build-sample.sh]] after the loop
+    that unsets the =CABAL_SANDSTONE_= variables, as [[file:test/lib.sh][test/lib.sh]] does, so
+    that =results.tsv= gets the failure kinds and failed derivations again.
   - Run it again after the component plan: done on 2026-12-05 ([[#compatibility-run-2026-12-05][the run of
     2026-12-05]]). Since cabal-sandstone walks
     =PlanNodeKey=s ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::0b5d3ecd9cec13843bec2a167a8eba8cee21fc99][0b5d3ec]], [[#common-build-spec][two external backends from one build
@@ -2437,8 +2450,8 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   parallel]]).
 - Typecheck the tool: ghcid in =nix-shell -A shell=, with a target such
   as =--target=lib:cabal-sandstone=, since the root project has all the
-  forks' packages; add =--target=lib:cabal-install= for changes to the
-  fork. The shell doesn't set =CABAL_BUILD_BACKEND=, which comes from the
+  forks' packages; add =--target=lib:cabal-install= and
+  =--target=lib:cabal-install-solver= for changes to the fork. The shell doesn't set =CABAL_BUILD_BACKEND=, which comes from the
   user's home-manager environment, so a shell without it runs plain
   cabal, and plain cabal in a =dist-newstyle= that the backend built
   doesn't find the backend's units ([[#next-backend-mode-switch][switching between the backend and
@@ -2446,7 +2459,17 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   =nix-build -A cabal-sandstone=. Start ghcid with =export TMPDIR=/tmp=
   inside =--run=, since nix-shell sets its own: =ghcid-client start=
   leaves ghcid running after =nix-shell --run= exits, and the shell's
-  temporary directory goes with the shell.
+  temporary directory goes with the shell. The shell builds the fork
+  first, so a compile error in the fork makes the shell fail;
+  =nix-build -A cabal-fork= shows the error.
+  #+begin_src sh
+  nix-shell -A shell --run 'export TMPDIR=/tmp; unset CABAL_BUILD_BACKEND; ghcid-client start --target=lib:cabal-sandstone --target=lib:cabal-install --target=lib:cabal-install-solver'
+  #+end_src
+- The component plan's unit tests, with plain cabal in a build directory
+  of its own:
+  #+begin_src sh
+  nix-shell -A shell --run 'CABAL_BUILD_BACKEND= cabal test cabal-install-solver:unit-tests --builddir=dist-plain --test-options="-p ComponentPlan"'
+  #+end_src
 - Measurement scripts, run only when the user asks:
   [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]], [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]],
   [[file:test/measure-object-determinism.sh][measure-object-determinism.sh]] and [[file:test/measure-cpu-split.py][measure-cpu-split.py]]. The shell
@@ -4293,7 +4316,12 @@ Steps, done when =buildSpecUnit= is gone:
   the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
   component plan]]: which settings are the project's and which the
   backend's, whether the record can do without =ConfigFlags=, and who
-  computes unit ids. Needs John. Not done yet.
+  computes unit ids. Needs John. Not done yet. What we can do before he
+  answers: a proposal that sorts each input of =setupHsConfigureFlags=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3997][ProjectPlanning.hs:3997]]) into the project's choices (optimisation,
+  =ghc-options=, flags), paths on the host (=extra-lib-dirs=, =with-gcc=,
+  the install directories) and what the backend picks (package databases,
+  the build directory).
 Factoring the code that fills in =GhcOptions= out of elaboration comes
 after the second step: that record is its input. cabal-sandstone itself
 doesn't render GHC's flags from the plan; Cabal does it inside the
