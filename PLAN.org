@@ -5010,54 +5010,48 @@ Work deliberately left to the refactorings above:
   shared config (=pkgConfigBuildBackendResultLink=). Answering them from
   the executable operation means the plan's tool paths are filled in
   after the build, or that Cabal asks for them when it runs a program.
-- How a request names part of a node. Written on 2026-12-05. cabal plans
-  without targets and prunes the elaborated plan for each command
-  (=pruneInstallPlanToTargets=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3275][ProjectPlanning.hs:3275]]). The component plan
-  that a backend gets isn't pruned, and cabal-sandstone skips the nodes
-  whose unit the elaborated plan doesn't have (=makeBuildPlan=,
-  [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::189][BuildSpec.hs:189]]). A backend that reads only the graph needs it pruned
-  to the closure of the targets' nodes, which is plain graph code. What
-  a closure can't express is a target smaller than a node:
-  - A component of a package built whole (Custom, Hooks, an old
-    =cabal-version= or =--disable-per-component=), as in =cabal build
-    exe:bar=. The host passes the target to =Setup build=, and registers
-    the library only when something needs it ([[#graph-without-elaborated-plan][the graph without the
-    elaborated plan]]).
-  - The test and benchmark stanzas of a package built whole. Pruning
-    turns on the stanzas that the targets need and drops the dependencies
-    of the others (=addOptionalStanzas=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3469][ProjectPlanning.hs:3469]]). It also
-    turns on a stanza whose dependencies are all in the plan anyway
-    (=optionalStanzasWithDepsAvailable=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3565][ProjectPlanning.hs:3565]]): installed
-    packages of the package databases in the first pass
-    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3528][ProjectPlanning.hs:3528]]), every package of the pruned plan in the second
-    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3696][ProjectPlanning.hs:3696]]). That reads the plan only, not cabal's store.
-  Module and file targets aren't a case: =nubComponentTargets= makes them
+- How a request names part of a node. Asked and answered on 2026-12-05.
+  cabal plans without targets and prunes the elaborated plan for each
+  command (=pruneInstallPlanToTargets=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3275][ProjectPlanning.hs:3275]]). The
+  component plan that a backend gets isn't pruned, and cabal-sandstone
+  skips the nodes whose unit the elaborated plan doesn't have
+  (=makeBuildPlan=, [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::189][BuildSpec.hs:189]]). A backend that reads only the
+  graph needs it pruned to the closure of the targets' nodes. The
+  question was how a request names a target smaller than a node: a
+  component of a package built whole (Custom, Hooks, an old
+  =cabal-version= or =--disable-per-component=), as in =cabal build
+  exe:bar=, or the test and benchmark stanzas of such a package. Module
+  and file targets aren't a case: =nubComponentTargets= makes them
   whole-component targets.
 
-  Our proposal: the request carries the graph pruned to the targets'
-  closure, the root nodes, and for a root that is a package built whole,
-  the components that the targets name. A backend may build more than
-  those components: ours builds the whole node and registers every
-  library it builds, and the host passes the components to =Setup build=
-  as now. The enabled stanzas go into the node's configuration record
-  ([[#graph-without-elaborated-plan][each node's configuration from the project]]). The considerations:
-  - Nodes stay the same whatever the targets, so a backend that keys its
-    outputs on nodes, as ours keys derivations, doesn't rebuild when the
-    targets change. A node narrowed to the targeted components would
-    make the targets part of it, as =elabRequiresRegistration= did for
-    our install derivations before main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4cd001f8352180c82e6dda666c06562e2fa2f5c0][4cd001f]].
-  - Rounding every target up to whole nodes is simpler, but then the host
-    builds every component of a whole package for =cabal build exe:bar=.
-  - Stanzas can't be a hint that a backend may ignore: turning one on
-    adds dependencies to the graph and changes the configure flags.
-  - Stanzas in the configuration record have the registration rule's
-    cost: when the targets turn a stanza on, a package built whole gets
-    another configuration, so switching between =cabal build= and
-    =cabal test= rebuilds it in our backend. A stanza whose dependencies
-    are in the plan anyway is on for both commands, which is why cabal
-    turns those on ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3451][Note Sticky enabled testsuites]]; the note says these
-    dependencies are in the store, but store packages become =Installed=,
-    which the first pass doesn't count).
+  John's answer: the per-component graph covers it. Building some of a
+  package's components or all of them only picks nodes; a package may
+  be split, a component never is. For a package that is one node:
+  - It's built whole whatever the targets. Ours runs =Setup build=
+    without targets and registers every library it builds; the host can
+    keep passing its targets to =Setup build=.
+  - Its stanzas follow the command, as now. cabal passes along the
+    arguments for the package's =Setup=, at a high level, in the node's
+    configuration ([[#graph-without-elaborated-plan][each node's configuration from the project]]), and they
+    say whether tests are on. High level, because the command line
+    depends on the Cabal that the =Setup= script is built with
+    (=filterConfigureFlags=), so the backend renders it. Switching
+    between =cabal build= and =cabal test= then rebuilds the package,
+    which we accept since Custom packages are rare. Hooks packages pay
+    it too, until per-component Hooks ([[https://github.com/haskell/cabal/issues/12538][cabal#12538]]).
+  A stanza whose dependencies are all in the plan anyway is on for both
+  commands (=optionalStanzasWithDepsAvailable=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3565][ProjectPlanning.hs:3565]]):
+  installed packages of the package databases in the first pass
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3528][ProjectPlanning.hs:3528]]), every package of the pruned plan in the second
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3696][ProjectPlanning.hs:3696]]). That reads the plan only, not cabal's store;
+  [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3451][Note Sticky enabled testsuites]] says these dependencies are in the
+  store, but store packages become =Installed=, which the first pass
+  doesn't count. A node built per component doesn't need the entry: a
+  component's configure doesn't get =--enable-tests= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4076][ProjectPlanning.hs:4076-4081]]).
+
+  So a request carries the graph pruned to the targets' closure and its
+  root nodes, and the configuration of a package built whole is made for
+  each command. Not done yet.
 
 ** System dependencies as a map
 :PROPERTIES:
