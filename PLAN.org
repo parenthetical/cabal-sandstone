@@ -4117,9 +4117,8 @@ since the steps below:
   optimisation, profiling, program paths and arguments, extra
   directories, stanzas; =elabExtraIncludeDirs=,
   =elabStanzasRequested=, and the haddock options.
-- Build style: =elabRequiresRegistration= and
-  =elabSetupScriptCliVersion= ([[node-builds-from-graph][what a node builds from the graph]] says
-  why).
+- Build style: =elabSetupScriptCliVersion= ([[node-builds-from-graph][what a node builds from the
+  graph]] says why).
 The toolchain stays a separate input ([[#common-build-spec][two external backends from one
 build spec]]).
 
@@ -4154,41 +4153,12 @@ Steps, done when =buildSpecUnit= is gone:
   component id, which =nodeLibDependencies= doesn't give. The component
   plan's unit tests, [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/build-tool.sh][test/build-tool.sh]],
   [[file:test/custom-setup.sh][test/custom-setup.sh]], [[file:test/backpack.sh][test/backpack.sh]], [[file:test/pkg-config.sh][test/pkg-config.sh]] and
-  [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit:
-  - =elabRequiresRegistration= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::338][Project.hs:338-399]], [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::208][BuildUnits.hs:208]]) depends on the build
-    targets and the build style, which the component plan doesn't have.
-    An inplace package built whole (Custom, Hooks, an old
-    =cabal-version= or =--disable-per-component=) isn't registered when
-    its targets name only components that don't use its library, as
-    =cabal build exe:bar= can. From the node alone, it would be. A
-    library built as a component of its own is registered whatever the
-    targets, and module and file targets don't change that:
-    =nubComponentTargets= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3193][ProjectPlanning.hs:3193-3226]]) makes them
-    whole-component targets, since no =Setup.hs= builds single modules.
-
-    The rule costs our backend a rebuild of the whole package when the
-    targets change. =isLibrary= is an input of the install derivation
-    (=installIsRegistered=, [[file:cabal-sandstone/src/CabalSandstone/Project.hs::455][Project.hs:455]]), and our install derivation
-    builds the library either way, since it runs =Setup build= without
-    targets. Checked on 2026-12-05 with the fork's =cabal= and the
-    backend, on a copy of [[file:test/fixtures/custom-setup][test/fixtures/custom-setup]] whose =greeter= got a
-    library that its executable doesn't use: =cabal build
-    greeter:exe:greeter= compiled the library without registering it,
-    then =cabal build greeter= ran greeter's install derivation again and
-    compiled =Setup.hs=, the executable and the library again, and a
-    second =cabal build greeter:exe:greeter= built nothing. On
-    [[file:test/fixtures/two-packages][test/fixtures/two-packages]], =cabal build shapes/src/Shapes/Area.hs=
-    followed by =cabal build lib:shapes= built nothing the second time.
-    Registering every library a node builds gives the node one install
-    derivation whatever the targets. Open: whether the targets go into
-    the configuration record, or the backend registers every library
-    (the question of [[#backend-questions-for-john][how a request names part of a node]]). Needs a
-    decision.
-  - =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::604][Project.hs:604]]): =packageSetupScriptSpecVersion=
-    searches the closure of the setup dependencies in the solver's
-    package graph, over every component's library dependencies. The
-    component plan's closure follows the needed components only, so it
-    can miss the Cabal that the solver's closure finds.
+  [[file:test/preprocessed-boot-file.sh][test/preprocessed-boot-file.sh]] pass. Left on the elaborated unit,
+  =elabSetupScriptCliVersion= ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::604][Project.hs:604]]): =packageSetupScriptSpecVersion=
+  searches the closure of the setup dependencies in the solver's package
+  graph, over every component's library dependencies. The component
+  plan's closure follows the needed components only, so it can miss the
+  Cabal that the solver's closure finds.
   Also done on 2026-12-04: the project builder tells a component, a
   whole package and an instantiation apart, and finds a component's
   holes, from the node and its linked component instead of
@@ -4199,6 +4169,38 @@ Steps, done when =buildSpecUnit= is gone:
   from the node (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4a16d2c39a1fbe23e812118e7a9354c2d03032c3][4a16d2c]], main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ae4d56b921d45bb023255ad7628fa26a91789a41][ae4d56b]]).
   [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]], [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] and
   [[file:test/cabal-build-backend-library-map.sh][test/cabal-build-backend-library-map.sh]] pass.
+- *Registration from the node.* Done on 2026-12-05 (main
+  [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4cd001f8352180c82e6dda666c06562e2fa2f5c0][4cd001f]]). The backend registered a unit when =elabRequiresRegistration=
+  said so, the host's rule, which follows the build targets because the
+  host passes them to =Setup build=. An inplace package built whole
+  (Custom, Hooks, an old =cabal-version= or =--disable-per-component=)
+  isn't registered when its targets name only components that don't
+  use its library, as =cabal build exe:bar= can. A library built as a
+  component of its own is registered whatever the targets, and module
+  and file targets don't change that: =nubComponentTargets=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3193][ProjectPlanning.hs:3193-3226]]) makes them whole-component targets,
+  since no =Setup.hs= builds single modules.
+
+  The rule cost our backend a rebuild of the whole package when the
+  targets changed. =isLibrary= is an input of the install derivation
+  (=installIsRegistered=, [[file:cabal-sandstone/src/CabalSandstone/Project.hs::455][Project.hs:455]]), and our install derivation
+  builds the library either way, since it runs =Setup build= without
+  targets. Checked on 2026-12-05 with the fork's =cabal= and the
+  backend, on a copy of [[file:test/fixtures/custom-setup][test/fixtures/custom-setup]] whose =greeter= got a
+  library that its executable doesn't use: =cabal build
+  greeter:exe:greeter= compiled the library without registering it,
+  then =cabal build greeter= ran greeter's install derivation again and
+  compiled =Setup.hs=, the executable and the library again. On
+  [[file:test/fixtures/two-packages][test/fixtures/two-packages]], =cabal build shapes/src/Shapes/Area.hs=
+  followed by =cabal build lib:shapes= built nothing the second time.
+
+  Now the backend registers every library a node builds (=buildsLibrary=,
+  [[file:cabal-sandstone/src/CabalSandstone/BuildSpec.hs::89][BuildSpec.hs:89]]), in the project builder and in =unit-environment='s
+  package database. With it, =cabal build greeter= after =cabal build
+  greeter:exe:greeter= ran none of greeter's derivations, and greeter's
+  library is registered. [[file:test/two-packages.sh][test/two-packages.sh]], [[file:test/custom-setup.sh][test/custom-setup.sh]],
+  [[file:test/backpack.sh][test/backpack.sh]], [[file:test/build-tool.sh][test/build-tool.sh]] and [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]]
+  pass. The host keeps its rule, which matches how it builds.
 - *Each node's configuration from the project.* A record per node with
   the project's choices, the open questions of [[#sandstone-on-component-plan][cabal-sandstone on the
   component plan]]: which settings are the project's and which the
@@ -5040,8 +5042,8 @@ Work deliberately left to the refactorings above:
   - Nodes stay the same whatever the targets, so a backend that keys its
     outputs on nodes, as ours keys derivations, doesn't rebuild when the
     targets change. A node narrowed to the targeted components would
-    make the targets part of it, as =elabRequiresRegistration= does for
-    our install derivations now.
+    make the targets part of it, as =elabRequiresRegistration= did for
+    our install derivations before main [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4cd001f8352180c82e6dda666c06562e2fa2f5c0][4cd001f]].
   - Rounding every target up to whole nodes is simpler, but then the host
     builds every component of a whole package for =cabal build exe:bar=.
   - Stanzas can't be a hint that a backend may ignore: turning one on
