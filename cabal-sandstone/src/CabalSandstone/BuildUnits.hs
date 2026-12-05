@@ -18,6 +18,7 @@ import System.Nix.DerivedPath (SingleDerivedPath)
 import Sandstone.StringContext (contextText, textWithoutContext)
 import Data.List qualified as List
 import Data.Map qualified as Map
+import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
 import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, getSymbolicLinkTarget, makeAbsolute, removeFile, removePathForcibly)
@@ -48,7 +49,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (packageSourceFiles, projectFiles)
-import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), buildsLibrary, makeBuildPlan, pkgConfigModulesOf)
+import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), buildSpecUnitId, buildsLibrary, makeBuildPlan, pkgConfigModulesOf)
 import CabalSandstone.BuildOutput (OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
@@ -336,7 +337,7 @@ buildUnitsCommand = do
     { buildUnitsComponentPlan = componentPlan
     , buildUnitsPlan = installPlan
     , buildUnitsSharedConfig = sharedConfig
-    , buildUnitsResultUnits = resultUnits
+    , buildUnitsRootNodes = rootNodes
     , buildUnitsResultLink = resultLink
     } <- readRequest
   requireSupportedCompiler (pkgConfigCompiler sharedConfig)
@@ -354,6 +355,13 @@ buildUnitsCommand = do
       =<< lookupEnv "CABAL_SANDSTONE_LIBRARY_MAP"
 
   ghc <- plannedGhc sharedConfig
+
+  BuildPlan{buildPlanSpecs} <- either fail pure (makeBuildPlan componentPlan installPlan)
+  neededNodes <- maybe (fail "a root node of the request isn't in its component plan") (pure . map Graph.nodeKey) $
+    Graph.closure componentPlan rootNodes
+  let neededUnits = Set.fromList [buildSpecUnitId spec | Just spec <- map (`Map.lookup` buildPlanSpecs) neededNodes]
+      -- In the plan's order, since the project derivation lists them.
+      resultUnits = [elabUnitId unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit `Set.member` neededUnits]
 
   let plannedUnits =
         [ unit

@@ -101,10 +101,9 @@ pkgConfigModulesOf spec =
   , PkgconfigDependency name _ <- pkgconfigDepends (componentBuildInfo component)
   ]
 
--- | Match component nodes to the elaborated units in this request. The
--- component plan can be complete while the elaborated plan is improved and
--- target-pruned, so absent source nodes are skipped and every present source
--- unit must be matched exactly once.
+-- | Match component nodes to the elaborated units in this request. cabal
+-- prunes both plans to the command's targets, so every source node and every
+-- source unit must be matched exactly once.
 makeBuildPlan :: ComponentPlan -> ElaboratedInstallPlan -> Either String BuildPlan
 makeBuildPlan graph installPlan = do
   (nodeUnits, _unitTranslations) <-
@@ -112,6 +111,9 @@ makeBuildPlan graph installPlan = do
   let remainingUnits = Map.difference unitsById (Map.fromList [(elabUnitId unit, ()) | unit <- Map.elems nodeUnits])
   unless (Map.null remainingUnits) $
     Left ("source units without component-plan nodes: " ++ unwords (map prettyShow (Map.keys remainingUnits)))
+  let remainingNodes = [key | node <- Graph.toList graph, isSourceNode node, let key = nodeKey node, not (Map.member key nodeUnits)]
+  unless (null remainingNodes) $
+    Left ("component-plan nodes without source units: " ++ unwords (map show remainingNodes))
   let elaboratedComponentIds =
         Map.fromList
           [ (plannedComponentId, elabComponentId unit)
@@ -145,6 +147,15 @@ makeBuildPlan graph installPlan = do
     componentNameOf unit = case elabPkgOrComp unit of
       ElabComponent component -> compComponentName component
       ElabPackage _ -> Nothing
+
+    isSourceNode = \case
+      PlanPreExisting{} -> False
+      PlanComponent planned -> isPlanned (plannedComponentPackage planned)
+      PlanWholePackage planned -> isPlanned (plannedPackageId planned)
+      PlanInstantiation _ -> True
+    isPlanned = \case
+      PlannedId _ -> True
+      PreExistingId{} -> False
 
     translateNode (nodeUnits, unitTranslations) node = case node of
       PlanPreExisting _ installed ->
