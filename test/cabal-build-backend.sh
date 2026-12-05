@@ -96,6 +96,19 @@ run_cabal() {
   fi
 }
 
+# Roots of exited cabal processes are removed, so one root is left after a
+# command.
+expect_one_command_result() {
+  local project=$1 command_results
+  command_results=$(find "$project/dist-newstyle/build-backend/command-results" -type l)
+  if [ "$(wc -l <<<"$command_results")" != 1 ] \
+    || [ "$(readlink "$command_results")" != "$(readlink "$project/dist-newstyle/build-backend/result")" ]; then
+    echo "FAIL: expected one command's root at the latest result, found: $command_results" >&2
+    exit 1
+  fi
+  echo "ok: one command's root keeps the latest result"
+}
+
 expect_backend_documentation() {
   local project=$1 relative_path=$2 marker=$3 documentation
   documentation=$(find -L "$project/dist-newstyle/build-backend/result" -type f -path "*/build/doc/html/$relative_path" -print -quit)
@@ -120,6 +133,7 @@ echo "ok: cabal stopped on -w"
 
 run_cabal "$scratch/project" "$scratch/first.log" build all
 expect_compiled "$scratch/first.log" "Main Report Report.Internal Shapes Shapes.Area "
+expect_one_command_result "$scratch/project"
 garbage_collector_roots=$(nix-store --gc --print-roots)
 unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
 [ -n "$unit_links" ] || { echo "FAIL: dist-newstyle has no links into the store" >&2; exit 1; }
@@ -205,8 +219,11 @@ chmod +x "$scratch/browser-bin/xdg-open"
 PATH="$scratch/browser-bin:$PATH" BROWSER_RECORD="$scratch/browser-index" run_cabal "$scratch/project" "$scratch/open-haddock.log" haddock exe:report --open
 expect_no_host_configure "$scratch/open-haddock.log"
 browser_index=$(cat "$scratch/browser-index")
+# cabal gets the build's result as the store path that the result link
+# names, not the link.
+build_result=$(readlink "$scratch/project/dist-newstyle/build-backend/result")
 case "$browser_index" in
-  "$scratch/project/dist-newstyle/build-backend/result/"*"/build/doc/html/report/report/index.html") ;;
+  "$build_result/"*"/build/doc/html/report/report/index.html") ;;
   *) echo "FAIL: cabal opened $browser_index instead of the executable's returned index" >&2; exit 1 ;;
 esac
 [ -f "$browser_index" ] || { echo "FAIL: the returned browser index does not exist" >&2; exit 1; }
@@ -439,6 +456,7 @@ expect_not_built "$scratch/root-package-checkout.log" "project.drv.drv" "the pro
 # -hisuf dyn_hi.
 run_cabal "$scratch/project" "$scratch/dynamic.log" build all --enable-executable-dynamic
 expect_compiled "$scratch/dynamic.log" "Main "
+expect_one_command_result "$scratch/project"
 dynamic_report=$(cd "$scratch/project" && "$cabal" list-bin report --enable-executable-dynamic)
 expect_output "$("$dynamic_report")" "total area: 16"
 if ! ldd "$dynamic_report" | grep -q 'libHS'; then

@@ -11,7 +11,8 @@ module CabalSandstone.BuildUnits
   , unitEnvironmentCommand
   ) where
 
-import Control.Monad (forM, forM_, mfilter)
+import Control.Exception (catch)
+import Control.Monad (forM, forM_, mfilter, unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
@@ -21,18 +22,24 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, getSymbolicLinkTarget, makeAbsolute, removeFile, removePathForcibly)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, getSymbolicLinkTarget, listDirectory, makeAbsolute, removeFile, removePathForcibly)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeExtension, takeFileName, (</>))
 import System.IO (stderr)
+import System.IO.Error (isDoesNotExistError)
+import System.Nix.Store.Remote (StoreConnection, addPermRoot)
+import System.Posix.Process (getParentProcessID)
+import System.Posix.Signals (nullSignal, signalProcess)
+import System.Posix.Types (ProcessID)
+import Text.Read (readMaybe)
 import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
 
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsAnswer (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
@@ -108,7 +115,7 @@ unitEnvironmentCommand = do
     { unitEnvironmentComponentPlan = componentPlan
     , unitEnvironmentPlan = installPlan
     , unitEnvironmentSharedConfig = sharedConfig
-    , unitEnvironmentResultLink = resultLink
+    , unitEnvironmentResult = buildResult
     , unitEnvironmentUnit = requestedUnit
     , unitEnvironmentLinksDirectory = environmentDirectory
     , unitEnvironmentPurpose = purpose
@@ -160,17 +167,17 @@ unitEnvironmentCommand = do
       , buildBackendExtraLibDirectories = [path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
       , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
       }
-  databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan buildPlan resultLink requestedUnit (environmentDirectory </> "package-db")
+  databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan buildPlan buildResult requestedUnit (environmentDirectory </> "package-db")
   toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
   let configurationEnvironment = mempty
-        { buildBackendConfigurationFile = Just (resultLink </> unitIdText </> "configuration" </> "setup-config")
+        { buildBackendConfigurationFile = Just (buildResult </> unitIdText </> "configuration" </> "setup-config")
         , buildBackendConfiguredBuildTree = case purpose of
-            BuildBackendRepl -> Just (resultLink </> unitIdText </> "build")
+            BuildBackendRepl -> Just (buildResult </> unitIdText </> "build")
             BuildBackendTestBenchmark -> Nothing
         , buildBackendHaddockDirectory =
             if null (elabHaddockTargets unit)
               then Nothing
-              else Just (resultLink </> unitIdText </> "build" </> "doc" </> "html")
+              else Just (buildResult </> unitIdText </> "build" </> "doc" </> "html")
         }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
 
@@ -194,10 +201,10 @@ toolchainProgramDirectories sharedConfig environmentDirectory = do
   let inherited = List.intercalate ":" (plannedDirectories <> builtToolDirectories <> [userPath])
   pure mempty{buildBackendInheritedPath = Just inherited}
 
--- | The package database of a unit's library dependencies in the build
--- that the result link keeps, built and linked at the given path.
+-- | The package database of a unit's library dependencies in a build's
+-- result, built and linked at the given path.
 dependencyPackageDatabase :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> BuildPlan -> FilePath -> UnitId -> FilePath -> IO BuildBackendEnvironment
-dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} resultLink requestedUnit databaseLink = do
+dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} buildResult requestedUnit databaseLink = do
   let dependencies =
         [ elabUnitId dependency
         | planUnit <- InstallPlan.dependencyClosure installPlan [requestedUnit]
@@ -210,7 +217,7 @@ dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, bui
         , buildsLibrary dependencySpec
         ]
   entryDirectories <- for dependencies $ \dependency -> do
-    installedFiles <- getSymbolicLinkTarget (resultLink </> T.unpack (unitText dependency))
+    installedFiles <- getSymbolicLinkTarget (buildResult </> T.unpack (unitText dependency))
     storePath <- either (\_ -> fail $ "the build's " <> prettyShow dependency <> " is not in the Nix store: " <> installedFiles) pure $
       storeObjectOf (T.pack installedFiles)
     pure (rendered (opaque storePath) <> "/package.conf.d")
@@ -479,15 +486,37 @@ buildUnitsCommand = do
   case outputStyle of
     NixBuildLogs -> T.hPutStrLn stderr $ "building " <> installable
     _ -> pure ()
-  -- The result link is the build's garbage collector root, which keeps
-  -- every unit of the result.
+  -- The result link keeps the latest build's result for later commands.
   printedOutPaths <- runNixBuild outputStyle (planUnits installPlan) (
     ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
       <> storeArguments
       <> ["build", "--out-link", resultLink, "--print-out-paths", T.unpack installable])
-  case lines printedOutPaths of
-    [_] -> pure ()
+  buildResult <- case lines printedOutPaths of
+    [path] -> pure path
     _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
+  keepResultForCommand daemon (takeDirectory resultLink </> "command-results") buildResult
+  LBS.putStr (structuredEncode (BuildUnitsAnswer buildResult))
+
+-- | Add a garbage collector root for the calling cabal process, so a later
+-- build that replaces the result link can't free a result that a running
+-- command uses. Drops the roots of processes that have exited.
+keepResultForCommand :: StoreConnection -> FilePath -> FilePath -> IO ()
+keepResultForCommand daemon rootsDirectory buildResult = do
+  createDirectoryIfMissing True rootsDirectory
+  roots <- listDirectory rootsDirectory
+  forM_ roots $ \root -> case readMaybe root of
+    Just commandProcess -> do
+      running <- processIsRunning (fromInteger commandProcess)
+      unless running $ removePathForcibly (rootsDirectory </> root)
+    Nothing -> pure ()
+  command <- getParentProcessID
+  storePath <- either fail pure (parseStorePath (T.pack buildResult))
+  runStoreRpc daemon (addPermRoot storePath (rootsDirectory </> show command))
+    >>= either (fail . show) (\_ -> pure ())
+
+processIsRunning :: ProcessID -> IO Bool
+processIsRunning process =
+  (True <$ signalProcess nullSignal process) `catch` (pure . not . isDoesNotExistError)
 
 
 planUnits :: ElaboratedInstallPlan -> [PlanUnit]
