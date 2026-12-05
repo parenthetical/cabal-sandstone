@@ -36,7 +36,7 @@ import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
 import Distribution.Utils.Structured (Structured, structuredDecodeOrFailIO, structuredEncode)
-import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..), elabRequiresRegistration)
+import Distribution.Client.ProjectPlanning.Types (ElaboratedComponent (..), ElaboratedConfiguredPackage (..), ElaboratedInstallPlan, ElaboratedPackageOrComponent (..), ElaboratedSharedConfig (..))
 import Distribution.Package (UnitId, installedUnitId, packageName)
 import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
@@ -48,7 +48,7 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (packageSourceFiles, projectFiles)
-import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), makeBuildPlan, pkgConfigModulesOf)
+import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), buildsLibrary, makeBuildPlan, pkgConfigModulesOf)
 import CabalSandstone.BuildOutput (OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
@@ -116,7 +116,7 @@ unitEnvironmentCommand = do
   unit <- case [unit | InstallPlan.Configured unit <- InstallPlan.toList installPlan, elabUnitId unit == requestedUnit] of
     [unit] -> pure unit
     _ -> fail $ "the plan doesn't have the unit " <> unitIdText
-  BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} <- either fail pure (makeBuildPlan componentPlan installPlan)
+  buildPlan@BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} <- either fail pure (makeBuildPlan componentPlan installPlan)
   spec <- case Map.lookup requestedUnit buildPlanKeysByUnitId >>= (`Map.lookup` buildPlanSpecs) of
     Just spec -> pure spec
     Nothing -> fail $ "the component plan doesn't have the unit " <> unitIdText
@@ -159,7 +159,7 @@ unitEnvironmentCommand = do
       , buildBackendExtraLibDirectories = [path </> "lib" | (output, path) <- builtOutputs, output `elem` libraryOutputs]
       , buildBackendProgramDirectories = [path </> "bin" | (output, path) <- builtOutputs, output `elem` programOutputs]
       }
-  databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit (environmentDirectory </> "package-db")
+  databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan buildPlan resultLink requestedUnit (environmentDirectory </> "package-db")
   toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
   let configurationEnvironment = mempty
         { buildBackendConfigurationFile = Just (resultLink </> unitIdText </> "configuration" </> "setup-config")
@@ -195,8 +195,8 @@ toolchainProgramDirectories sharedConfig environmentDirectory = do
 
 -- | The package database of a unit's library dependencies in the build
 -- that the result link keeps, built and linked at the given path.
-dependencyPackageDatabase :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> FilePath -> UnitId -> FilePath -> IO BuildBackendEnvironment
-dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit databaseLink = do
+dependencyPackageDatabase :: ElaboratedSharedConfig -> ElaboratedInstallPlan -> BuildPlan -> FilePath -> UnitId -> FilePath -> IO BuildBackendEnvironment
+dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, buildPlanKeysByUnitId} resultLink requestedUnit databaseLink = do
   let dependencies =
         [ elabUnitId dependency
         | planUnit <- InstallPlan.dependencyClosure installPlan [requestedUnit]
@@ -205,7 +205,8 @@ dependencyPackageDatabase sharedConfig installPlan resultLink requestedUnit data
             InstallPlan.Installed unit -> [unit]
             InstallPlan.PreExisting _ -> []
         , elabUnitId dependency /= requestedUnit
-        , elabRequiresRegistration dependency
+        , Just dependencySpec <- [Map.lookup (elabUnitId dependency) buildPlanKeysByUnitId >>= (`Map.lookup` buildPlanSpecs)]
+        , buildsLibrary dependencySpec
         ]
   entryDirectories <- for dependencies $ \dependency -> do
     installedFiles <- getSymbolicLinkTarget (resultLink </> T.unpack (unitText dependency))

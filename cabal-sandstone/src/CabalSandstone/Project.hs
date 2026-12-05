@@ -335,7 +335,7 @@ projectBuilder = do
                   [ unitIdOf dependency
                   | dependency <- dependencyClosure nodeKey
                   , Just dependencySpec <- [Map.lookup dependency configuredNodes]
-                  , elabRequiresRegistration (buildSpecUnit dependencySpec)
+                  , buildsLibrary dependencySpec
                   ]
             dependencyDerivations <- traverse (unitDerivation . nodeKeyOf) libraryDependencies
             -- The unit's plan derivation runs these tools too, so it has
@@ -351,7 +351,7 @@ projectBuilder = do
                   | direct <- filter (`Map.member` configuredNodes) (map setupDependencyKey setupDependencies)
                   , needed <- direct : dependencyClosure direct
                   , Just neededSpec <- [Map.lookup needed configuredNodes]
-                  , elabRequiresRegistration (buildSpecUnit neededSpec)
+                  , buildsLibrary neededSpec
                   ]
             setupDerivations <- traverse unitDerivation setupUnits
             setupDatabase <-
@@ -396,7 +396,7 @@ projectBuilder = do
                     )
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
-                isLibrary = elabRequiresRegistration unit
+                isLibrary = buildsLibrary spec
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 planArguments compatibility =
                   configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit

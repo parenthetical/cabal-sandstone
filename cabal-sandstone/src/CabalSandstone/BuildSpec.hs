@@ -9,6 +9,7 @@ module CabalSandstone.BuildSpec
   , buildSpecComponentName
   , buildSpecKey
   , buildSpecUnitId
+  , buildsLibrary
   , makeBuildPlan
   , pkgConfigModulesOf
   ) where
@@ -31,7 +32,7 @@ import Distribution.Solver.Types.ComponentPlan
 import Distribution.Solver.Types.OptionalStanza (enableStanzas)
 import Distribution.Solver.Types.SolverId (SolverId (..))
 import Distribution.Types.Component (Component, componentBuildInfo, componentName)
-import Distribution.Types.ComponentName (ComponentName)
+import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.Module (Module (..))
 import Distribution.Types.UnitId (unsafeMkDefUnitId)
 import Distribution.Utils.Generic (ordNub)
@@ -80,6 +81,16 @@ buildSpecComponentName :: BuildSpec -> Maybe ComponentName
 buildSpecComponentName spec = case buildSpecKey spec of
   PlanNodeKey _ component -> component
   PlanInstantiationKey _ component _ -> Just component
+
+-- | Whether the node builds a library, which its install derivation then
+-- registers. The install derivation runs @Setup build@ without targets, so
+-- this doesn't depend on the targets, and switching targets doesn't change
+-- the node's derivations.
+buildsLibrary :: BuildSpec -> Bool
+buildsLibrary = any (isLibrary . componentName) . buildSpecComponents
+  where
+    isLibrary (CLibName _) = True
+    isLibrary _ = False
 
 -- | The pkg-config modules of the components that a node builds, in the
 -- order that elaboration lists them.
