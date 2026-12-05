@@ -871,12 +871,12 @@ sections.
 The whole sample built again on 2026-12-05 in a new results directory,
 with the same sample and index-state, after the component plan work (main
 [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::a9fc10790c867d3435bf1c67aa06308ca0d84fe2][a9fc107]], with [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ebc90efac106e08f516e9ef0e81a428a029968a0][ebc90ef]] so that =choose-sample= compiles
-against the fork's split =PackageDescription=). 788 of 789 packages: 422
-pass, 40 fail with the backend only, 105 fail with plain cabal too, 29
-miss a library or program, 192 have no plan. duckdb-haskell was still
-building with plain cabal; its backend build fails on
-=fsst_avx512.cpp= as before. So the backend builds 422 of the 462
-packages that plain cabal builds, against 421 of 457 before.
+against the fork's split =PackageDescription=). Of the 789 packages, 422
+pass, 40 fail with the backend only, 106 fail with plain cabal too
+(duckdb-haskell among them, whose backend build fails on
+=fsst_avx512.cpp= as before), 29 miss a library or program, and 192
+have no plan. So the backend builds 422 of the 462 packages that plain
+cabal builds, against 421 of 457 before.
 
 Changed outcomes:
 - Pass now: bindings-gobject, bindings-portaudio, libphonenumber and
