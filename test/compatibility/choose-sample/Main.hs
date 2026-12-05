@@ -138,21 +138,24 @@ candidateOf compilerVersion globalPackages SourcePackage{srcpkgPackageId, srcpkg
       | otherwise -> Just Candidate
           { candidateId = srcpkgPackageId
           , hasLibrary = not (null mainLibrary)
-          , executableNames = map (unUnqualComponentName . exeName) executables'
+          , executableNames = map unComponentNameOf (Map.keys namedExecutables)
           , testedWithCompiler =
-              or [flavor == GHC && compilerVersion `withinRange` range | (flavor, range) <- testedWith description]
-          , features = featuresOf srcpkgDescription description libraries foreignLibraries executables'
+              or [flavor == GHC && compilerVersion `withinRange` range | (flavor, range) <- testedWith (packageHeader description)]
+          , features = featuresOf srcpkgDescription description libraries (not (null subLibraries')) foreignLibraries executables'
           , dependencyNames = Set.delete (packageName srcpkgPackageId) $ Set.fromList $
               [depPkgName dependency | buildInfo <- buildInfos, dependency <- targetBuildDepends buildInfo]
                 <> [packageName' | buildInfo <- buildInfos, ExeDependency packageName' _ _ <- buildToolDepends buildInfo]
           }
       where
-        mainLibrary = filter (buildable . libBuildInfo) (maybeToList (library description))
-        libraries = mainLibrary <> filter (buildable . libBuildInfo) (subLibraries description)
-        foreignLibraries = filter (buildable . foreignLibBuildInfo) (foreignLibs description)
-        executables' = filter (buildable . buildInfo) (executables description)
+        components = packageComponents description
+        mainLibrary = filter (buildable . libBuildInfo) (maybeToList (library components))
+        subLibraries' = filter (buildable . libBuildInfo) (Map.elems (subLibraries components))
+        libraries = mainLibrary <> subLibraries'
+        foreignLibraries = filter (buildable . foreignLibBuildInfo) (Map.elems (foreignLibs components))
+        namedExecutables = Map.filter (buildable . buildInfo) (executables components)
+        executables' = Map.elems namedExecutables
         buildInfos = map libBuildInfo libraries <> map foreignLibBuildInfo foreignLibraries <> map buildInfo executables'
-        setupDependencies = maybe [] setupDepends (setupBuildInfo description)
+        setupDependencies = maybe [] setupDepends (setupBuildInfo (packageHeader description))
   where
     compilerInfo = unknownCompilerInfo (CompilerId GHC compilerVersion) NoAbiTag
     excludesGlobalVersion dependency = case Map.lookup (depPkgName dependency) globalPackages of
@@ -170,11 +173,11 @@ candidateOf compilerVersion globalPackages SourcePackage{srcpkgPackageId, srcpkg
 conditionalBuildInfos :: GenericPackageDescription -> [BuildInfo]
 conditionalBuildInfos generic = concat
   [ concatMap (toList . fmap libBuildInfo) (maybeToList (condLibrary generic))
-  , concatMap (toList . fmap libBuildInfo . snd) (condSubLibraries generic)
-  , concatMap (toList . fmap foreignLibBuildInfo . snd) (condForeignLibs generic)
-  , concatMap (toList . fmap buildInfo . snd) (condExecutables generic)
-  , concatMap (toList . fmap testBuildInfo . snd) (condTestSuites generic)
-  , concatMap (toList . fmap benchmarkBuildInfo . snd) (condBenchmarks generic)
+  , concatMap (toList . fmap libBuildInfo) (condSubLibraries generic)
+  , concatMap (toList . fmap foreignLibBuildInfo) (condForeignLibs generic)
+  , concatMap (toList . fmap buildInfo) (condExecutables generic)
+  , concatMap (toList . fmap testBuildInfo) (condTestSuites generic)
+  , concatMap (toList . fmap benchmarkBuildInfo) (condBenchmarks generic)
   ]
 
 -- | Test suites and benchmarks aren't built when the package is a
@@ -182,15 +185,15 @@ conditionalBuildInfos generic = concat
 recordedOnlyFeatures :: Set String
 recordedOnlyFeatures = Set.fromList ["test-suites", "benchmarks"]
 
-featuresOf :: GenericPackageDescription -> PackageDescription -> [Library] -> [ForeignLib] -> [Executable] -> Set String
-featuresOf generic description libraries foreignLibraries executables' = Set.fromList $ concat
-  [ case buildType description of
+featuresOf :: GenericPackageDescription -> PackageDescription -> [Library] -> Bool -> [ForeignLib] -> [Executable] -> Set String
+featuresOf generic description libraries hasSubLibraries foreignLibraries executables' = Set.fromList $ concat
+  [ case buildType (packageHeader description) of
       Simple -> []
       Configure -> ["build-type-configure"]
       Make -> ["build-type-make"]
       Custom -> ["build-type-custom"]
       Hooks -> ["build-type-hooks"]
-  , ["sublibraries" | any isSubLibrary libraries]
+  , ["sublibraries" | hasSubLibraries]
   , ["foreign-libraries" | not (null foreignLibraries)]
   , ["executables" | not (null executables')]
   , ["test-suites" | not (null (condTestSuites generic))]
@@ -204,12 +207,11 @@ featuresOf generic description libraries foreignLibraries executables' = Set.fro
   , ["pkgconfig-depends" | any (not . null . pkgconfigDepends) buildInfos]
   , ["extra-libraries" | any (not . null . extraLibs) buildInfos]
   , [if tool `elem` namedBuildTools then tool else "other-build-tools" | tool <- buildTools']
-  , ["data-files" | not (null (dataFiles description))]
+  , ["data-files" | not (null (dataFiles (packageHeader description)))]
   , ["includes" | any (\buildInfo -> not (null (includes buildInfo) && null (installIncludes buildInfo))) buildInfos]
   ]
   where
     buildInfos = map libBuildInfo libraries <> map foreignLibBuildInfo foreignLibraries <> map buildInfo executables'
-    isSubLibrary library' = libName library' /= LMainLibName
     runsSplices buildInfo =
       any (`elem` [EnableExtension TemplateHaskell, EnableExtension QuasiQuotes])
         (defaultExtensions buildInfo <> otherExtensions buildInfo <> oldExtensions buildInfo)
