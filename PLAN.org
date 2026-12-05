@@ -5026,8 +5026,11 @@ Work deliberately left to the refactorings above:
   - The test and benchmark stanzas of a package built whole. Pruning
     turns on the stanzas that the targets need and drops the dependencies
     of the others (=addOptionalStanzas=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3469][ProjectPlanning.hs:3469]]). It also
-    turns on the stanzas whose dependencies are in cabal's store
-    (=optionalStanzasWithDepsAvailable=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3565][ProjectPlanning.hs:3565]]).
+    turns on a stanza whose dependencies are all in the plan anyway
+    (=optionalStanzasWithDepsAvailable=, [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3565][ProjectPlanning.hs:3565]]): installed
+    packages of the package databases in the first pass
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3528][ProjectPlanning.hs:3528]]), every package of the pruned plan in the second
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3696][ProjectPlanning.hs:3696]]). That reads the plan only, not cabal's store.
   Module and file targets aren't a case: =nubComponentTargets= makes them
   whole-component targets.
 
@@ -5037,8 +5040,7 @@ Work deliberately left to the refactorings above:
   those components: ours builds the whole node and registers every
   library it builds, and the host passes the components to =Setup build=
   as now. The enabled stanzas go into the node's configuration record
-  ([[#graph-without-elaborated-plan][each node's configuration from the project]]), and the store rule stays
-  the host's. The considerations:
+  ([[#graph-without-elaborated-plan][each node's configuration from the project]]). The considerations:
   - Nodes stay the same whatever the targets, so a backend that keys its
     outputs on nodes, as ours keys derivations, doesn't rebuild when the
     targets change. A node narrowed to the targeted components would
@@ -5051,11 +5053,11 @@ Work deliberately left to the refactorings above:
   - Stanzas in the configuration record have the registration rule's
     cost: when the targets turn a stanza on, a package built whole gets
     another configuration, so switching between =cabal build= and
-    =cabal test= rebuilds it in our backend. The host's store rule exists
-    to avoid that reconfigure ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3451][Note Sticky enabled testsuites]]). Which
-    stanzas a node gets without reading a store is open.
-  - The store rule reads the host's state, which a backend-independent
-    graph can't depend on.
+    =cabal test= rebuilds it in our backend. A stanza whose dependencies
+    are in the plan anyway is on for both commands, which is why cabal
+    turns those on ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3451][Note Sticky enabled testsuites]]; the note says these
+    dependencies are in the store, but store packages become =Installed=,
+    which the first pass doesn't count).
 
 ** System dependencies as a map
 :PROPERTIES:
