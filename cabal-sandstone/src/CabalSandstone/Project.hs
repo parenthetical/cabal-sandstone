@@ -50,7 +50,7 @@ import Distribution.Backpack.LinkedComponent (LinkedComponent (lc_shape), lc_ins
 import Distribution.Client.ProjectPlanning.SetupPolicy (packageSetupScriptStyle)
 import Distribution.Client.SetupWrapper (componentSetupBuildType)
 import Distribution.Solver.Types.ComponentDeps qualified as ComponentDeps
-import Distribution.Solver.Types.ComponentPlan (ComponentPlanNode (PlanInstantiation, PlanWholePackage), PlanNodeKey)
+import Distribution.Solver.Types.ComponentPlan (ComponentPlanNode (PlanInstantiation, PlanWholePackage), PlanNodeKey, PlannedPackage (plannedPackageSetupCabalVersion))
 import Distribution.Solver.Types.OptionalStanza (OptionalStanza (..), optStanzaLookup)
 import Distribution.Types.ComponentName (ComponentName (..))
 import Distribution.Types.LibraryName (LibraryName (..))
@@ -596,12 +596,11 @@ inLibraryBuildTypeOf spec = case packageSetupScriptStyle (buildSpecPackageHeader
       _ -> maybe False (componentIsMainLibOrExe . ComponentDeps.componentNameToComponent) (buildSpecComponentName spec)
 
 -- | A Setup.hs with setup-depends is compiled against the Cabal library
--- that the plan chose for it, the others against the compiler's. The
--- elaborated unit has that version: the component plan doesn't have the
--- solver's package graph that 'packageSetupScriptSpecVersion' searches.
+-- that the plan chose for it, the others against the compiler's. Only a
+-- package built whole has a Setup.hs of its own.
 setupCabalVersionOf :: Version -> BuildSpec -> Version
-setupCabalVersionOf compilerCabalVersion spec = case packageSetupScriptStyle (buildSpecPackageHeader spec) of
-  SetupCustomExplicitDeps -> setupCliVersion (elabSetupScriptCliVersion (buildSpecUnit spec))
+setupCabalVersionOf compilerCabalVersion spec = case (packageSetupScriptStyle (buildSpecPackageHeader spec), buildSpecNode spec) of
+  (SetupCustomExplicitDeps, PlanWholePackage planned) -> plannedPackageSetupCabalVersion planned
   _ -> compilerCabalVersion
 
 -- | The arguments of the configure command for a unit, from cabal's
