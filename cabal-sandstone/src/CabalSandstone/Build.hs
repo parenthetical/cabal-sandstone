@@ -10,6 +10,7 @@ module CabalSandstone.Build
 
 import Control.Exception (IOException, catch)
 import Control.Monad (filterM, forM, mfilter, unless, when)
+import Data.Maybe (isJust)
 import Data.List qualified as List
 import Data.Text (Text)
 import Data.Text qualified as T
@@ -38,7 +39,7 @@ import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
-import Sandstone.WriteDerivation (StoreOperations (..))
+import Sandstone.WriteDerivation (StoreOperations (..), out)
 
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation)
 import CabalSandstone.Derivations
@@ -56,6 +57,7 @@ data BuildOptions = BuildOptions
   , lockFilePath :: Maybe FilePath
   , systemDependencyPaths :: [Text]
   , outLink :: Maybe FilePath
+  , dryRun :: Bool
   , projectDirectory :: FilePath
   }
 
@@ -70,6 +72,7 @@ defaultBuildOptions = BuildOptions
   , lockFilePath = Nothing
   , systemDependencyPaths = []
   , outLink = Just "result"
+  , dryRun = False
   , projectDirectory = "."
   }
 
@@ -100,6 +103,11 @@ usage = unlines
   , "  --store URL            the store that nix builds in, when it is not the default"
   , "  --out-link PATH        where to link the result (default: result)"
   , "  --no-link              do not link the result"
+  , "  --dry-run              write the derivations, print the one that writes the"
+  , "                         project's derivations, and don't build them. Run in"
+  , "                         a derivation with the builder-rpc-v0 system feature,"
+  , "                         it also makes that derivation the output named out,"
+  , "                         so the derivation is a dynamic one"
   , "  --help                 show this text"
   ]
 
@@ -119,6 +127,7 @@ parseBuildOptions = go defaultBuildOptions
       "--store" : value : rest -> go options{nixStore = Just value} rest
       "--out-link" : value : rest -> go options{outLink = Just value} rest
       "--no-link" : rest -> go options{outLink = Nothing} rest
+      "--dry-run" : rest -> go options{dryRun = True} rest
       flag@('-' : _) : _ -> Left $ "unknown option: " <> flag
       directory : rest -> go options{projectDirectory = directory} rest
 
@@ -245,8 +254,15 @@ buildCommand arguments = do
     sourceFiles <- packageSourceFiles root files directory
     pure (directory, map (makeRelative directory) sourceFiles)
 
-  daemon <- daemonConnection (daemonSocket options)
-  added <- runStoreRpc daemon $ do
+  -- In a build, the daemon is the one the builder-rpc-v0 system feature
+  -- gives the builder, through which the builder also makes the
+  -- derivation that writes the project's derivations its own output.
+  inBuild <- isJust <$> lookupEnv "NIX_BUILD_TOP"
+  (daemon, runRpc) <-
+    if inBuild
+      then (,) <$> builderStoreConnection <*> pure runBuilderRpc
+      else (,) <$> daemonConnection (daemonSocket options) <*> pure runStoreRpc
+  added <- runRpc daemon $ do
     let insertListedFiles directory listedFiles name = do
           Right inserted <- insertDirectoryWithListedFiles declaredStoreOps directory listedFiles name
           pure inserted
@@ -283,7 +299,7 @@ buildCommand arguments = do
         ]
     let planOutput = built (opaque plan)
 
-    insertBuilder $
+    project <- insertBuilder $
       builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
         [ ("plan", rendered planOutput)
         , ("compilerDescription", rendered compilerDescriptionOutput)
@@ -297,7 +313,13 @@ buildCommand arguments = do
         -- reads.
         , ("sourceRepositories", sourceRepositories)
         ]
+    when inBuild $ registerOutput project out
+    pure project
   projectDerivation <- either (fail . show) pure added
+
+  when (dryRun options) $ do
+    T.putStrLn $ contextText (renderStorePath projectDerivation)
+    exitSuccess
 
   let installable = contextText (renderStorePath projectDerivation) <> "^out^out"
       linkArguments = maybe ["--no-link"] (\link -> ["--out-link", link]) (outLink options)
