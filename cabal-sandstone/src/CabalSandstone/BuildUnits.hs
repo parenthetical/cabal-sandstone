@@ -57,9 +57,10 @@ import Sandstone.WriteDerivation (StoreOperations (..))
 
 import CabalSandstone.Build (packageSourceFiles, projectFiles)
 import CabalSandstone.BuildSpec (BuildPlan (..), BuildSpec (..), buildSpecUnitId, buildsLibrary, makeBuildPlan, pkgConfigModulesOf)
-import CabalSandstone.BuildOutput (OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
+import CabalSandstone.BuildOutput (NixBuildResult (..), OutputStyle (..), PlanUnit (..), outputStyleFromEnvironment, runNixBuild)
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation, requireSupportedCompiler)
 import CabalSandstone.Derivations
+import CabalSandstone.GeneratedDerivations (rebuildGeneratedDerivations)
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
@@ -486,11 +487,22 @@ buildUnitsCommand = do
   case outputStyle of
     NixBuildLogs -> T.hPutStrLn stderr $ "building " <> installable
     _ -> pure ()
-  -- The result link keeps the latest build's result for later commands.
-  printedOutPaths <- runNixBuild outputStyle (planUnits installPlan) (
-    ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"]
-      <> storeArguments
-      <> ["build", "--out-link", resultLink, "--print-out-paths", T.unpack installable])
+  let nixArguments = ["--extra-experimental-features", "nix-command ca-derivations dynamic-derivations"] <> storeArguments
+      -- The result link keeps the latest build's result for later commands.
+      buildProject = runNixBuild outputStyle (planUnits installPlan)
+        (nixArguments <> ["build", "--out-link", resultLink, "--print-out-paths", T.unpack installable])
+  printedOutPaths <- buildProject >>= \case
+    NixBuildSucceeded printedOutput -> pure printedOutput
+    NixBuildFailed nixExit invalidDerivations
+      | Set.null invalidDerivations -> exitWith nixExit
+      | otherwise -> do
+          T.hPutStrLn stderr $
+            "Building the generated derivations again, since garbage collection deleted "
+              <> T.intercalate ", " (Set.toList invalidDerivations)
+          rebuildGeneratedDerivations nixArguments (T.unpack (contextText (renderStorePath projectDerivation)))
+          buildProject >>= \case
+            NixBuildSucceeded printedOutput -> pure printedOutput
+            NixBuildFailed retryExit _ -> exitWith retryExit
   buildResult <- case lines printedOutPaths of
     [path] -> pure path
     _ -> fail $ "nix build printed more than one path: " <> printedOutPaths

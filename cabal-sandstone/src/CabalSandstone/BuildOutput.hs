@@ -5,6 +5,7 @@ module CabalSandstone.BuildOutput
   ( OutputStyle (..)
   , outputStyleFromEnvironment
   , PlanUnit (..)
+  , NixBuildResult (..)
   , runNixBuild
   ) where
 
@@ -32,7 +33,7 @@ import Data.Text.Encoding.Error (lenientDecode)
 import Data.Text.IO qualified as T
 import GHC.Clock (getMonotonicTime)
 import System.Environment (lookupEnv)
-import System.Exit (ExitCode (..), exitWith)
+import System.Exit (ExitCode (..))
 import System.IO (Handle, hFlush, hGetContents, hIsEOF, hIsTerminalDevice, hSetBuffering, hSetEncoding, BufferMode (..), stderr, utf8)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 import Text.Printf (printf)
@@ -70,31 +71,59 @@ data PlanUnit = PlanUnit
   , planUnitLocal :: Bool
   }
 
+-- | How a @nix build@ ended.
+data NixBuildResult
+  = -- | What nix printed on standard output.
+    NixBuildSucceeded String
+  | -- | The derivations that Nix reported as "path '…' is not valid", which
+    -- a garbage collection deleted while Nix's build trace still names them.
+    NixBuildFailed ExitCode (Set Text)
+
 -- | Runs @nix ARGUMENTS@, a build that prints its output paths, and shows
--- its progress in the given style. Returns what nix printed on standard
--- output, and exits as nix did when the build fails.
-runNixBuild :: OutputStyle -> [PlanUnit] -> [String] -> IO String
+-- its progress in the given style.
+runNixBuild :: OutputStyle -> [PlanUnit] -> [String] -> IO NixBuildResult
 runNixBuild style planUnits arguments = case style of
   UnitLines -> renderedBuild planUnits arguments
-  NixProgressBar -> nixWithOwnOutput arguments
-  NixBuildLogs -> nixWithOwnOutput (arguments <> ["-L"])
+  NixProgressBar -> nixWithProgressBar arguments
+  NixBuildLogs -> nixWithBuildLogs (arguments <> ["-L"])
 
--- | Runs nix with its standard error on ours. Nix has reported a failed
--- build there, so exit as nix did instead of throwing.
-nixWithOwnOutput :: [String] -> IO String
-nixWithOwnOutput arguments = do
+-- | Runs nix with its standard error on ours, since Nix draws its progress
+-- bar only on a terminal. So it can't report invalid derivations.
+nixWithProgressBar :: [String] -> IO NixBuildResult
+nixWithProgressBar arguments = do
   (_, Just nixOutput, _, nixProcess) <- createProcess (proc "nix" arguments){std_out = CreatePipe}
   printedOutput <- hGetContents nixOutput
   _ <- evaluate (length printedOutput)
-  waitForProcess nixProcess >>= exitUnlessSuccess
-  pure printedOutput
+  nixExit <- waitForProcess nixProcess
+  pure (nixBuildResult nixExit printedOutput Set.empty)
 
-exitUnlessSuccess :: ExitCode -> IO ()
-exitUnlessSuccess = \case
-  ExitSuccess -> pure ()
-  failure -> exitWith failure
+-- | Runs nix and copies its standard error to ours line by line, reading the
+-- derivations that Nix reports as not valid.
+nixWithBuildLogs :: [String] -> IO NixBuildResult
+nixWithBuildLogs arguments = do
+  (_, Just nixOutput, Just nixLog, nixProcess) <-
+    createProcess (proc "nix" arguments){std_out = CreatePipe, std_err = CreatePipe}
+  printedOutputVariable <- newEmptyMVar
+  _ <- forkIO $ do
+    printedOutput <- hGetContents nixOutput
+    _ <- evaluate (length printedOutput)
+    putMVar printedOutputVariable printedOutput
+  invalidDerivationsVariable <- newIORef Set.empty
+  forEachLine nixLog $ \line -> do
+    BS8.hPutStrLn stderr line
+    forM_ (invalidDerivation (withoutEscapes (decodeUtf8With lenientDecode line))) $ \path ->
+      modifyIORef' invalidDerivationsVariable (Set.insert path)
+  hFlush stderr
+  nixExit <- waitForProcess nixProcess
+  printedOutput <- takeMVar printedOutputVariable
+  nixBuildResult nixExit printedOutput <$> readIORef invalidDerivationsVariable
 
-renderedBuild :: [PlanUnit] -> [String] -> IO String
+nixBuildResult :: ExitCode -> String -> Set Text -> NixBuildResult
+nixBuildResult nixExit printedOutput invalidDerivations = case nixExit of
+  ExitSuccess -> NixBuildSucceeded printedOutput
+  failure -> NixBuildFailed failure invalidDerivations
+
+renderedBuild :: [PlanUnit] -> [String] -> IO NixBuildResult
 renderedBuild planUnits arguments = do
   hSetEncoding stderr utf8
   hSetBuffering stderr (BlockBuffering Nothing)
@@ -109,21 +138,19 @@ renderedBuild planUnits arguments = do
   started <- getMonotonicTime
   state <- newIORef (initialState started)
   let output = Output{outputTerminal = terminal, outputUnits = unitIndex planUnits}
-  readEvents nixLog (handleEvent output state)
+  forEachLine nixLog (handleEvent output state . parseLine)
   nixExit <- waitForProcess nixProcess
   printedOutput <- takeMVar printedOutputVariable
   finish output state nixExit
-  exitUnlessSuccess nixExit
-  pure printedOutput
+  nixBuildResult nixExit printedOutput . invalidDerivations <$> readIORef state
 
-readEvents :: Handle -> (NixEvent -> IO ()) -> IO ()
-readEvents handle handler = loop
+forEachLine :: Handle -> (BS.ByteString -> IO ()) -> IO ()
+forEachLine handle handler = loop
   where
     loop = do
       atEnd <- hIsEOF handle
       unless atEnd $ do
-        line <- BS8.hGetLine handle
-        handler (parseLine line)
+        handler =<< BS8.hGetLine handle
         loop
 
 -- * Nix's log
@@ -264,6 +291,7 @@ data State = State
   , pendingFinished :: [Build]
   -- ^ Builds that stopped; Nix names a failed build after it stops.
   , failedDerivations :: Set Text
+  , invalidDerivations :: Set Text
   , unitsStarted :: Set Text
   , modulesCompiled :: Map Text Int
   , unitsInstalled :: Int
@@ -277,6 +305,7 @@ initialState started =
     , finishedBuilds = Map.empty
     , pendingFinished = []
     , failedDerivations = Set.empty
+    , invalidDerivations = Set.empty
     , unitsStarted = Set.empty
     , modulesCompiled = Map.empty
     , unitsInstalled = 0
@@ -366,6 +395,10 @@ handleMessage output stateVariable level text
   | level > 1 = pure ()
   | "Ignoring dynamic derivation" `T.isInfixOf` plain = pure ()
   | level == 1 = printLines [shown]
+  -- The caller builds the derivation again and retries, and reports the
+  -- error if the retry fails too.
+  | Just invalidPath <- invalidDerivation plain =
+      modifyIORef' stateVariable (\state -> state{invalidDerivations = Set.insert invalidPath (invalidDerivations state)})
   | Just failedPath <- failedDerivation plain = do
       state <- readIORef stateVariable
       writeIORef stateVariable state{failedDerivations = Set.insert failedPath (failedDerivations state)}
@@ -396,6 +429,14 @@ failedDerivation plain = listToMaybe (mapMaybe quotedAfter ["Cannot build '", "b
     quotedAfter prefix = case T.breakOn prefix plain of
       (_, rest) | not (T.null rest) -> Just (T.takeWhile (/= '\'') (T.drop (T.length prefix) rest))
       _ -> Nothing
+
+-- | The derivation of "path '….drv' is not valid".
+invalidDerivation :: Text -> Maybe Text
+invalidDerivation plain = case T.breakOn "path '" plain of
+  (_, rest) | not (T.null rest) ->
+    let (path, afterPath) = T.breakOn "'" (T.drop (T.length "path '") rest)
+     in if ".drv" `T.isSuffixOf` path && "' is not valid" `T.isPrefixOf` afterPath then Just path else Nothing
+  _ -> Nothing
 
 withoutEscapes :: Text -> Text
 withoutEscapes text = case T.breakOn "\ESC[" text of

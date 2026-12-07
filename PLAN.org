@@ -2364,12 +2364,18 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   library anyway, and GHC gets no input files. So it isn't a gap in
   parity with cabal. Cabal itself uses =-fno-code= only for Backpack's
   indefinite units, which the backend builds whole.
-- *After a garbage collection.* A build can fail with "path
-  '…-pkg-config-NAME.drv' is not valid", because of [[#upstream-bugs][a Nix bug]] with
-  build trace entries whose outputs were deleted. Building the named
-  module's resolver one level deep, =nix build RESOLVER.drv.drv^out=, gets
-  it going again. The tool could do that itself when Nix fails this
-  way, or keep the resolvers' outputs alive with garbage collector roots.
+- *After a garbage collection.* A build can fail with "path '….drv' is
+  not valid", because of [[#upstream-bugs][a Nix bug]] with build trace entries whose
+  outputs were deleted: a generated project, unit or pkg-config resolver
+  derivation. When =nix build= reports that, =build-units= builds every
+  nested input in the project's closure one level deep, such as
+  =PLAN.drv.drv^out=, and retries once
+  ([[file:cabal-sandstone/src/CabalSandstone/GeneratedDerivations.hs][GeneratedDerivations.hs]]). It reads the message from Nix's log, so
+  =CABAL_SANDSTONE_OUTPUT=nix=, which leaves Nix's progress bar on the
+  terminal, doesn't retry. =unit-environment= builds the resolvers of
+  =cabal repl= and =cabal test= as =RESOLVER.drv.drv^out^out= and doesn't
+  retry either. [[file:test/collected-generated-derivation.sh][test/collected-generated-derivation.sh]] deletes a project's
+  generated derivations and builds it again.
 - *=cabal install=.* It builds the targets' source distributions in a
   temporary project ([[file:cabal/cabal-install/src/Distribution/Client/CmdInstall.hs::466][CmdInstall.hs:466]]). Outside a project the
   backend isn't set: the fork reads =CABAL_BUILD_BACKEND= only when it
@@ -2723,6 +2729,8 @@ preferred over a workaround (the user, 2026-11-28).
   [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] failed until the resolver was built
   one level deep. Nix could catch =InvalidPath= there too, or check the
   output path that it takes from the trace. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
+  =build-units= works around it by building the nested inputs one level
+  deep and retrying ([[file:cabal-sandstone/src/CabalSandstone/GeneratedDerivations.hs][GeneratedDerivations.hs]]).
 
 - *Nix: a builder that closes its output before it exits can fail with
   signal 9.* Once a builder's log reaches EOF, =unprepareBuild= kills
