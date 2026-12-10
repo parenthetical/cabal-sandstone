@@ -555,7 +555,7 @@ projectBuilder = do
                               ]
                           , unitPlannedPackageDatabase = rendered (built (opaque plannedDatabase))
                           , unitInstalledPackageDatabase = built (opaque installedDatabase)
-                          , unitExtraSourceObjects = extraSourceObjects
+                          , unitExtraSourceObjectsDerivation = built (opaque extraSourcesDerivation)
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies

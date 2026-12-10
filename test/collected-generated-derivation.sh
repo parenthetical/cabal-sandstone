@@ -34,23 +34,29 @@ run_cabal() {
 run_cabal "$scratch/first.log" build all
 project_derivation=$(sed -n 's|^building \(/nix/store/[^^]*\)\^out\^out$|\1|p' "$scratch/first.log")
 
-# The project derivation's output and the derivations that generated
-# derivations name as nested inputs, at every level: the unit plans'
-# install derivations and the extra sources derivations' indexes.
+# The project derivation's output and every derivation generated from it,
+# recursively. A generator's name ends in .drv.drv, and its output can be a
+# dynamic input or, once resolved, a plain one.
 generated_derivations() {
-  print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "$project_derivation^out")"
+  print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "$project_derivation^out")" | sort -u
 }
 
 print_generated_derivations() {
-  local generated=$1 nested
-  echo "$generated"
-  nix --extra-experimental-features "$nix_features" derivation show "$generated" \
-    | { grep -oE '"[a-z0-9]{32}-[^"]*\.drv\.drv":\{"dynamicOutputs":\{"out"' || true; } \
+  local derivation=$1 generator
+  echo "$derivation"
+  for generator in $(generators_named_by "$derivation"); do
+    print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "/nix/store/$generator^out")"
+    generators_named_by "/nix/store/$generator" | while read -r nested_generator; do
+      print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "/nix/store/$nested_generator^out")"
+    done
+  done
+}
+
+generators_named_by() {
+  nix --extra-experimental-features "$nix_features" derivation show "$1" \
+    | { grep -oE '"[a-z0-9]{32}-[^"]*\.drv\.drv":\{' || true; } \
     | sed 's/^"\([^"]*\)".*/\1/' \
-    | sort -u \
-    | while read -r nested; do
-        print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "/nix/store/$nested^out")"
-      done
+    | sort -u
 }
 
 delete_generated_derivations() {
@@ -64,8 +70,12 @@ delete_generated_derivations() {
     echo "FAIL: expected an extra sources derivation's index, found: $derivations" >&2
     exit 1
   fi
+  # nix-store refuses to delete a path that is still referenced, and the
+  # resolved derivations that take an index, from this run or earlier ones,
+  # reference it.
   # shellcheck disable=SC2086
-  nix-store --delete $derivations > "$scratch/delete.log" 2>&1 || { cat "$scratch/delete.log"; exit 1; }
+  nix-store --delete $(nix-store --query --referrers-closure $derivations) > "$scratch/delete.log" 2>&1 \
+    || { cat "$scratch/delete.log"; exit 1; }
 }
 
 expect_rebuilt_generated_derivations() {

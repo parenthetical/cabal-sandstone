@@ -106,9 +106,10 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The package database of the installed dependencies, for the
   -- install derivation and the compile derivations that run code of
   -- the dependencies. The plan doesn't wait for it.
-  , unitExtraSourceObjects :: SingleDerivedPath
-  -- ^ The output of the unit's extra sources derivation, for the install
-  -- derivation. The plan doesn't wait for it.
+  , unitExtraSourceObjectsDerivation :: SingleDerivedPath
+  -- ^ For the install derivation. The plan waits for it, not for the
+  -- compiles, and Nix resolves it, so a new pkg-config resolver derivation
+  -- with the same output doesn't change the plan.
   , unitBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
@@ -146,7 +147,7 @@ unitPlanEnvironment inputs =
     )
   , ("plannedPackageDatabase", unitPlannedPackageDatabase inputs)
   , ("installedPackageDatabase", derivingPathText (unitInstalledPackageDatabase inputs))
-  , ("extraSourceObjects", derivingPathText (unitExtraSourceObjects inputs))
+  , ("extraSourceObjectsDerivation", rendered (unitExtraSourceObjectsDerivation inputs))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
@@ -416,7 +417,7 @@ unitPlanBuilder = do
   pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   libraryOutputs <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "libraryOutputs"
-  extraSourceObjects <- either fail pure . parseDerivingPath . T.pack =<< getEnv "extraSourceObjects"
+  extraSourceObjectsDerivation <- either fail pure . parseStorePath . T.pack =<< getEnv "extraSourceObjectsDerivation"
 
   dependencyMaps <- fmap Map.fromList $ for plannedDependencies $ \dependency -> do
     text <- T.readFile (T.unpack (contextText (plannedDependencyModules dependency)))
@@ -646,7 +647,7 @@ unitPlanBuilder = do
                 , installedPackageDatabase = rendered installedPackageDatabase
                 }
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
-            , installCompiledSources = Just (rendered extraSourceObjects)
+            , installCompiledSources = Just (rendered (built (opaque extraSourceObjectsDerivation)))
             , installInLibraryBuildType = Just buildType
             , installSetupDependencies = SetupDependencies [] Nothing
             , installBuildTools = map renderStorePath buildTools
