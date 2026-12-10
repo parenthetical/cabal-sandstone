@@ -2997,6 +2997,15 @@ is done:
   annotations and plugins, is a change to propose upstream. For GHC 9.14
   that means a patched GHC, or the ghc library in the unit plan's
   builder.
+- *GHC: a multi-repl session doesn't load a unit's object files.* Found
+  on 2026-12-10 with GHC 9.14.1. =cabal repl --enable-multi-repl
+  lib:extra-sources exe:extra-sources-report= on
+  [[file:test/fixtures/extra-sources][the extra-sources fixture]] loads both units, and evaluating =fromC=
+  fails with "Could not load 'extra_sources_add', dependency
+  unresolved". The library's unit file names its C objects as input
+  files, as a single-unit repl's call does, where they load. Plain
+  cabal fails the same way, so it isn't the backend's. Not checked
+  whether GHC's issue tracker has it; a quick search didn't find it.
 - *hnix-store fixes*, in [[#reimplemented-nix][the list for Nix]].
 
 Which modules run code at compile time:
@@ -4934,8 +4943,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   protocol, the lock file update in the backend, and a test in
   [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] that checks that
   =dist-newstyle/src= doesn't exist after the build.
-- *Repl's build trees in the store, not in =dist-newstyle=.* Not done yet;
-  added 2026-12-10. A project with one library and twenty test suites had
+- *Repl's build trees in the store, not in =dist-newstyle=.* Three of
+  the four steps of the target design below are done (2026-12-10); install
+  outputs still keep their =build= tree. Added 2026-12-10. A project with one library and twenty test suites had
   a 659 MB =dist-newstyle= after a multi-target repl (ghcid) with our
   backend, although every unit was built in the store:
   - 596 MB were the twenty test executables, 42 MB each because GHC links
@@ -5046,6 +5056,16 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       - The extra-source compile derivations, unchanged.
       - The internal libraries and dependencies, as installed units in
         the dependency package database, unchanged.
+      - Changed when it was built (the user, 2026-12-10): the
+        extra-source compile derivations were written by the unit plan,
+        so only its install derivation could name them, and the unit plan
+        reads every module. They now come from a dynamic derivation of
+        their own per unit (=cabal-sandstone-extra-sources-plan=,
+        [[file:cabal-sandstone/src/CabalSandstone/ExtraSources.hs][ExtraSources.hs]]), from the skeleton, the configure output and the
+        installed dependencies' package database. Its output is an index
+        of object path and object file ([[file:cabal-sandstone/src/CabalSandstone/ExtraSourceObjects.hs][ExtraSourceObjects.hs]]), which
+        the install derivation copies from and a repl reads, so there is
+        one place that writes them. The text below is the design before.
       - No derivation of its own. GHCi reads the generated sources and the
         extra-source objects as files, and they already are files in the
         store: the generated sources in the configure output, each object
@@ -5139,14 +5159,37 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     - Steps, each committed once its tests pass:
       - The fork's Cabal: the repl call record, =Setup repl
         --write-repl-call= and the function that renders the record for
-        given roots.
+        given roots. Done (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::1c64a882cac90aaf5b52173767dc8ac928169a73][1c64a88]]): =ReplCall= and
+        =relocateReplCall= ([[file:cabal/Cabal/src/Distribution/Simple/GHC/ReplCall.hs][ReplCall.hs]]). A path's root comes from its
+        =GhcOptions= field (=mapGhcOptionsPaths=, input or output) and
+        whether it is in the dist directory; paths in the package directory
+        stay relative to it. =--repl-multi-file= renders its unit from the
+        same record.
       - The backend: the configure derivation's =repl-call= output for
         local units; =build-units= takes the repl marks and builds the repl
-        units' configure and extra-source derivations only.
+        units' configure and extra-source derivations only. Done
+        ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::c33aaa5a7735a6814a6dd53e39f9b0bd04f26242][c33aaa5]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::111029df7f0bc00ba591468d9105b9d511d8beb9][111029d]]). The repl marks are the plan's
+        =elabReplTarget=, which multi-repl's =InMemory= units have too; the
+        project builder reads them. A repl unit's entry in the result is a
+        directory with links to its configure output, its repl call and its
+        extra-source object index. A unit that =Setup repl= fails for gets
+        an =error= file in =repl-call=, so =cabal build= doesn't fail on it.
       - =unit-environment= returns the record and its store paths, and the
         fork's host side renders it and starts GHCi, for one unit and for
         multi-repl, instead of copying the build tree and running =Setup
-        repl=. The copy stays for units on the host path.
+        repl=. The copy stays for units on the host path. Done (fork
+        [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::c937968165888491b6f595ae61aa64bbb3cdd656][c937968]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::111029df7f0bc00ba591468d9105b9d511d8beb9][111029d]]): =runBuildBackendReplCall=
+        ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs][UnpackedPackage.hs]]). The dependency package database leaves out
+        the other repl units, which a multi-repl session loads as home
+        units. flake.lock still names the fork's older commit, since it
+        can only name pushed ones.
+      - Found while testing: after a module edit the repl builds the
+        project derivation again, since the package's source is one of its
+        inputs ([[#backend-follow-ups][a copy of a package's sources per edit]]), but none of the
+        unit's derivations. A multi-repl session can't call a unit's C
+        code, also with plain cabal ([[#upstream-bugs][upstream bugs]]). An interpreted
+        module can't have a =foreign export=, so the repl of the
+        extra-sources fixture's =c-main= fails, as plain cabal's does.
       - Install outputs drop the =build= tree and the second copy of
         test and benchmark executables, and haddock's tree moves to
         =share/doc=. Separate, since it touches tests and haddock.
@@ -5166,7 +5209,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       doesn't reach them; check a project with dynamic executables by hand.
 
   Smaller items found at the same time:
-  - *Leftover =multi-out-*= directories.* Multi-repl makes a temporary
+  - *Leftover =multi-out-*= directories.* Done on 2026-12-10 (fork
+    [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::84d3fb4d75ae901d84f5cf48a29f62cc3ff5848a][84d3fb4]]): the directory is in the system's temporary directory now,
+    for both backends. Multi-repl made a temporary
     =multi-out-N= directory in =dist-newstyle= for the units' response
     files ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::524][CmdRepl.hs:524]]). =withTempDirectoryEx= removes it on a normal
     exit or an exception, not when the process is killed, as ghcid kills
