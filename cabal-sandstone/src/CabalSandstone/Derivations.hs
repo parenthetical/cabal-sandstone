@@ -15,6 +15,7 @@ module CabalSandstone.Derivations
   , configurationOutput
   , registrationOutput
   , headersOutput
+  , packageFilesOutput
   , rendered
   , parseDerivingPath
   , renderDerivingPath
@@ -252,6 +253,11 @@ registrationOutput = OutputName $ bad "registration"
 -- its @install-includes@, which its configured entry names.
 headersOutput :: OutputName
 headersOutput = OutputName $ bad "headers"
+
+-- | The output of a package's skeleton derivation with the list of all of
+-- the package's files.
+packageFilesOutput :: OutputName
+packageFilesOutput = OutputName $ bad "package-files"
 
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
 builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName

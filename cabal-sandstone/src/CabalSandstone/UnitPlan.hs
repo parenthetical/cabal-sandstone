@@ -164,6 +164,8 @@ parsePlannedDependency line = case T.splitOn "\t" line of
 data ConfigureUnitInputs = ConfigureUnitInputs
   { configureGhc :: ContextText
   , configureSkeleton :: ContextText
+  , configurePackageFileList :: ContextText
+  -- ^ All of the package's files, which the skeleton doesn't have.
   , configureInstallName :: Text
   -- ^ The name of the unit's install derivation, for the prefix.
   , configurePlanArguments :: [ContextText]
@@ -189,6 +191,7 @@ configureUnitEnvironment :: ConfigureUnitInputs -> [(Text, ContextText)]
 configureUnitEnvironment inputs =
   [ ("ghc", configureGhc inputs)
   , ("skeleton", configureSkeleton inputs)
+  , ("packageFileList", configurePackageFileList inputs)
   , ("installName", textWithoutContext (configureInstallName inputs))
   , ("configureArguments", argumentLines (configurePlanArguments inputs))
   , ("packageDatabase", configurePackageDatabase inputs)
@@ -210,6 +213,7 @@ configureUnitBuilder :: IO ()
 configureUnitBuilder = do
   ghc <- T.pack <$> getEnv "ghc"
   skeleton <- getEnv "skeleton"
+  packageFileList <- getEnv "packageFileList"
   installName <- T.pack <$> getEnv "installName"
   planConfigureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   packageDatabase <- getEnv "packageDatabase"
@@ -233,7 +237,9 @@ configureUnitBuilder = do
   callProcess "cp" ["-r", "--no-preserve=mode", skeleton, work]
   linkDependencyPackageDatabase packageDatabase work
   withCurrentDirectory work $ do
-    runCabalWithHooks buildType $ "configure" : map contextText
+    -- The skeleton doesn't have the Haskell modules, so Cabal finds them
+    -- in this list.
+    runCabalWithHooks buildType $ "configure" : ("--package-files=" <> T.pack packageFileList) : map contextText
       (configureArgumentsFor installName (textWithoutContext ghc)
         (map textWithoutContext planConfigureArguments)
         (textWithoutContext dependencyPackageDatabase))

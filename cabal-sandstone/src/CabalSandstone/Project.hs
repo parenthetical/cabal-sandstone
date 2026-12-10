@@ -235,16 +235,16 @@ projectBuilder = do
           | Just (LocalPackageFiles files) <- Map.lookup (packageSourceKey directory) packageSources -> do
               let packageDirectory = scratchDirectory </> "source-" <> prettyShow (elabUnitId unit)
               liftIO $ copySourceFiles files packageDirectory
-              skeleton <- writeSkeleton unit (T.pack packageDirectory)
-              pure (SourceFiles files, skeleton)
+              (skeleton, packageFileList) <- writeSkeleton unit (T.pack packageDirectory)
+              pure (SourceFiles files, skeleton, packageFileList)
           | null projectRoot || projectRoot `List.isPrefixOf` directory ->
               fail $ "the project does not have the source of the package in " <> packageSourceKey directory
           -- A package of a locked source-repository-package.
           | otherwise -> do
               let packageDirectory = T.pack (dropTrailingPathSeparator (normalise directory))
               packageDirectoryText <- either fail pure (pathInStoreText packageDirectory)
-              skeleton <- writeSkeleton unit packageDirectory
-              pure (SourceDirectory packageDirectoryText, skeleton)
+              (skeleton, packageFileList) <- writeSkeleton unit packageDirectory
+              pure (SourceDirectory packageDirectoryText, skeleton, packageFileList)
         RepoTarballPackage _ tarballPackageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
@@ -284,8 +284,12 @@ projectBuilder = do
         -- derivation of its own writes the skeleton.
         Right skeletonDerivation <- insertDerivation remoteStoreOps $
           builderDerivation builders tools (T.pack name <> "-skeleton")
-            ValueOutput PackageSkeletonBuilder [("source", rendered unpacked)]
-        pure (SourceDirectory (rendered unpacked), built (opaque skeletonDerivation))
+            (ValueOutputs [packageFilesOutput]) PackageSkeletonBuilder [("source", rendered unpacked)]
+        pure
+          ( SourceDirectory (rendered unpacked)
+          , built (opaque skeletonDerivation)
+          , builtOutput packageFilesOutput (opaque skeletonDerivation)
+          )
 
       packageSourceKey directory
         | null projectRoot = dropTrailingPathSeparator (normalise directory)
@@ -296,9 +300,11 @@ projectBuilder = do
       writeSkeleton unit packageDirectory = do
         let name = prettyShow (packageId unit)
             skeletonDirectory = scratchDirectory </> "skeleton-" <> prettyShow (elabUnitId unit)
-        liftIO $ copySkeleton (T.unpack packageDirectory) skeletonDirectory
+            packageFileListPath = scratchDirectory </> "package-files-" <> prettyShow (elabUnitId unit)
+        liftIO $ copySkeleton (T.unpack packageDirectory) skeletonDirectory packageFileListPath
         Right skeleton <- insertFileFromPath remoteStoreOps skeletonDirectory (storeNameify (T.pack name) <> "-skeleton")
-        pure (opaque skeleton)
+        Right packageFileList <- insertFileFromPath remoteStoreOps packageFileListPath (storeNameify (T.pack name) <> "-package-files")
+        pure (opaque skeleton, opaque packageFileList)
 
       -- What @cabal build all@ builds: the libraries and executables of
       -- the packages in the project's directory, and their test suites
@@ -375,7 +381,7 @@ projectBuilder = do
                       (packageDatabaseEnvironment (renderStorePath ghc)
                         [rendered (installedUnit derivation) <> "/package.conf.d" | derivation <- setupDerivations])
                   pure (Just (rendered (built (opaque database))))
-            (source, skeleton) <- lift $ sourceOf unit
+            (source, skeleton, packageFileList) <- lift $ sourceOf unit
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf spec
             let unitLibraryOutputs = libraryOutputsOfUnit spec
                 libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
@@ -488,6 +494,7 @@ projectBuilder = do
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
                           , configureSkeleton = rendered skeleton
+                          , configurePackageFileList = rendered packageFileList
                           , configureInstallName = unitName
                           , configurePlanArguments = planArguments UnderstoodByThisProgram
                           , configurePackageDatabase = rendered (built (opaque plannedDatabase))
