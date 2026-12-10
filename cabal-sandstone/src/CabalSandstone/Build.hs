@@ -247,8 +247,8 @@ buildCommand arguments = do
 
   gitTools <- if null lockedRepositories then pure Nothing else Just <$> gitToolsFromEnvironment
 
-  -- Each package's source is its own store object, so editing one
-  -- package doesn't change the others' plan derivations.
+  -- Each file is its own store object, so editing one package doesn't
+  -- change the others' plan derivations.
   packageSources <- forM packageDirectories $ \directory -> do
     sourceFiles <- packageSourceFiles root files directory
     pure (directory, map (makeRelative directory) sourceFiles)
