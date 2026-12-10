@@ -106,8 +106,17 @@ insertSourceFiles :: MonadIO m => StoreOperations m -> FilePath -> [FilePath] ->
 insertSourceFiles storeOperations directory files =
   for files $ \file -> do
     resolved <- liftIO $ canonicalizePath (directory </> file)
-    inserted <- insertFileFromPath storeOperations resolved (storeNameify (T.pack (takeFileName file)))
+    inserted <- insertFileFromPath storeOperations resolved (sourceObjectName (takeFileName file))
     either (\invalid -> liftIO (fail ("can't add " <> file <> " to the store: " <> show invalid))) (\path -> pure (normalise file, path)) inserted
+
+-- | Nix reads a store path ending in @.drv@ as a derivation, so such a
+-- file's name gets a @-file@ suffix.
+sourceObjectName :: FilePath -> Text
+sourceObjectName fileName
+  | ".drv" `T.isSuffixOf` name = name <> "-file"
+  | otherwise = name
+  where
+    name = storeNameify (T.pack fileName)
 
 -- | The project derivation's variable with the local packages' sources,
 -- passed as a file, since it lists every file of every package.
