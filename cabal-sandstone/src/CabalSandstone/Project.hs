@@ -11,7 +11,6 @@
 module CabalSandstone.Project
   ( projectBuilder
   , libraryOutputsFor
-  , packageSourceLines
   , unitText
   , replConfiguredLink
   , replCallLink
@@ -94,6 +93,7 @@ import CabalSandstone.BuildSpec
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
 import CabalSandstone.ExtraSources (ExtraSourcesInputs (..), extraSourcesEnvironment)
+import CabalSandstone.SourceFiles (LocalPackageSource (..), PackageSourceInput (..), copySourceFiles, readPackageSources)
 import CabalSandstone.LibraryMap
 import CabalSandstone.ModuleMap (plannedInterfaceDirectory)
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
@@ -119,17 +119,6 @@ import CabalSandstone.UnitPlan
 -- package's directory relative to the project root, or for a plan that
 -- cabal made outside a derivation, the package's directory or the sdist
 -- tarball of a source-repository-package.
-packageSourceLines :: [(FilePath, StorePath)] -> ContextText
-packageSourceLines sources =
-  argumentLines [textWithoutContext (T.pack directory <> "\t") <> renderStorePath source | (directory, source) <- sources]
-
-parsePackageSources :: Text -> Either String (Map FilePath StorePath)
-parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLines text)
-  where
-    parseLine line = case T.splitOn "\t" line of
-      [directory, source] -> (,) (T.unpack directory) <$> parseStorePath source
-      _ -> Left $ "not a package source: " <> T.unpack line
-
 data UnitDerivation
   = -- | A unit plan derivation, whose output is the unit's install
     -- derivation, and for a library its package database entry from
@@ -190,7 +179,7 @@ projectBuilder = do
   -- Empty for a plan that cabal made outside a derivation. Its local
   -- packages are in directories outside the store.
   projectRoot <- getEnv "projectDescription"
-  packageSources <- either fail pure . parsePackageSources . T.pack =<< getEnv "packageSources"
+  packageSources <- readPackageSources
   -- The units to link, when they aren't the project's targets.
   requestedUnits <- maybe [] (map (mkUnitId . T.unpack) . fromArgumentLines . T.pack) <$> lookupEnv "units"
   ghc <- either fail pure . parseStorePath . T.pack =<< getEnv "ghc"
@@ -239,13 +228,15 @@ projectBuilder = do
       dependencyClosure :: PlanNodeKey -> [PlanNodeKey]
       dependencyClosure nodeKey = Map.findWithDefault [] nodeKey dependencyClosures
 
-      -- A unit's source directory, with the store object or derivation
-      -- output that it is in as context, and its skeleton.
+      -- A unit's source, with the store objects or derivation output
+      -- that it is in as context, and its skeleton.
       sourceOf unit = case elabPkgSourceLocation unit of
         LocalUnpackedPackage directory
-          | Just source <- Map.lookup (packageSourceKey directory) packageSources -> do
-              skeleton <- writeSkeleton unit (contextText (renderStorePath source))
-              pure (renderStorePath source, skeleton)
+          | Just (LocalPackageFiles files) <- Map.lookup (packageSourceKey directory) packageSources -> do
+              let packageDirectory = scratchDirectory </> "source-" <> prettyShow (elabUnitId unit)
+              liftIO $ copySourceFiles files packageDirectory
+              skeleton <- writeSkeleton unit (T.pack packageDirectory)
+              pure (SourceFiles files, skeleton)
           | null projectRoot || projectRoot `List.isPrefixOf` directory ->
               fail $ "the project does not have the source of the package in " <> packageSourceKey directory
           -- A package of a locked source-repository-package.
@@ -253,7 +244,7 @@ projectBuilder = do
               let packageDirectory = T.pack (dropTrailingPathSeparator (normalise directory))
               packageDirectoryText <- either fail pure (pathInStoreText packageDirectory)
               skeleton <- writeSkeleton unit packageDirectory
-              pure (packageDirectoryText, skeleton)
+              pure (SourceDirectory packageDirectoryText, skeleton)
         RepoTarballPackage _ tarballPackageId _ -> do
           sha256 <- case elabPkgSourceHash unit of
             Just hash -> pure (T.pack (showHashValue hash))
@@ -266,13 +257,13 @@ projectBuilder = do
         -- targets, and fetches remote tarballs. The backend adds them to the
         -- store.
         LocalTarballPackage tarballPath
-          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+          | Just (LocalPackageTarball tarball) <- Map.lookup (packageSourceKey tarballPath) packageSources ->
               unpackTarball unit (opaque tarball)
         RemoteTarballPackage _ (Just tarballPath)
-          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+          | Just (LocalPackageTarball tarball) <- Map.lookup (packageSourceKey tarballPath) packageSources ->
               unpackTarball unit (opaque tarball)
         RemoteSourceRepoPackage _ (Just tarballPath)
-          | Just tarball <- Map.lookup (packageSourceKey tarballPath) packageSources ->
+          | Just (LocalPackageTarball tarball) <- Map.lookup (packageSourceKey tarballPath) packageSources ->
               unpackTarball unit (opaque tarball)
         _ -> fail $ "the source location of this unit is not supported yet: " <> prettyShow (elabUnitId unit)
 
@@ -294,7 +285,7 @@ projectBuilder = do
         Right skeletonDerivation <- insertDerivation remoteStoreOps $
           builderDerivation builders tools (T.pack name <> "-skeleton")
             ValueOutput PackageSkeletonBuilder [("source", rendered unpacked)]
-        pure (rendered unpacked, built (opaque skeletonDerivation))
+        pure (SourceDirectory (rendered unpacked), built (opaque skeletonDerivation))
 
       packageSourceKey directory
         | null projectRoot = dropTrailingPathSeparator (normalise directory)
@@ -384,7 +375,7 @@ projectBuilder = do
                       (packageDatabaseEnvironment (renderStorePath ghc)
                         [rendered (installedUnit derivation) <> "/package.conf.d" | derivation <- setupDerivations])
                   pure (Just (rendered (built (opaque database))))
-            (sourceDirectory, skeleton) <- lift $ sourceOf unit
+            (source, skeleton) <- lift $ sourceOf unit
             (pkgConfigTools, pkgConfigDirectoryLists) <- lift $ pkgConfigInputsOf spec
             let unitLibraryOutputs = libraryOutputsOfUnit spec
                 libraryOutputInputs = List.nub (includeOutputs unitLibraryOutputs <> libraryOutputs unitLibraryOutputs)
@@ -458,7 +449,7 @@ projectBuilder = do
                     builderDerivation builders tools unitName ValueOutput InstallUnitBuilder
                       ( installEnvironment InstallInputs
                           { installGhc = ghcText
-                          , installSource = sourceDirectory
+                          , installSource = source
                           , installConfiguration = ConfigureWith $
                               configureArgumentsFor unitName ghcText
                                 (planArguments $ case inLibraryBuildTypeOf spec of
@@ -547,7 +538,7 @@ projectBuilder = do
                       UnitPlanBuilder
                       ( unitPlanEnvironment UnitPlanInputs
                           { unitGhc = ghcText
-                          , unitSource = sourceDirectory
+                          , unitSource = source
                           , unitSkeleton = rendered skeleton
                           , unitConfigured = rendered configured
                           , unitConfiguration = rendered (builtOutput configurationOutput (opaque configureDerivation))

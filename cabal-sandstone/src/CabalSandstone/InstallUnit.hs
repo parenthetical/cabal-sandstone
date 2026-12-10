@@ -51,6 +51,7 @@ import System.Process (callProcess)
 import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
 import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
+import CabalSandstone.SourceFiles (PackageSourceInput, copyPackageSource, packageSourceEnvironment, readPackageSourceInput)
 import CabalSandstone.SystemDependencies
 
 -- | What a package's own @Setup.hs@ is compiled against, when it states
@@ -85,7 +86,7 @@ data ConfiguredUnit = ConfiguredUnit
 
 data InstallInputs = InstallInputs
   { installGhc :: ContextText
-  , installSource :: ContextText
+  , installSource :: PackageSourceInput
   -- ^ The source directory of the unit's package.
   , installConfiguration :: InstallConfiguration
   , installCompiledModules :: Maybe (ContextText, Text)
@@ -120,8 +121,8 @@ data InstallInputs = InstallInputs
 -- builder gets.
 installEnvironment :: InstallInputs -> [(Text, ContextText)]
 installEnvironment inputs =
+  packageSourceEnvironment "source" (installSource inputs) <>
   [ ("ghc", installGhc inputs)
-  , ("source", installSource inputs)
   , ("configureArguments", argumentLines (case installConfiguration inputs of ConfigureWith arguments -> arguments; TakeConfigured _ -> []))
   , ("configuredBuildDirectory", maybe "" configuredBuildDirectory configuredUnit)
   , ("unitConfiguration", maybe "" configuredConfiguration configuredUnit)
@@ -219,7 +220,7 @@ defaultSetupScript = "import Distribution.Simple\nmain = defaultMain\n"
 installUnitBuilder :: IO ()
 installUnitBuilder = do
   ghc <- getEnv "ghc"
-  source <- getEnv "source"
+  source <- readPackageSourceInput "source"
   configureArguments <- fromArgumentLines . T.pack <$> getEnv "configureArguments"
   configuredBuildDirectoryPath <- getEnv "configuredBuildDirectory"
   unitConfigurationPath <- getEnv "unitConfiguration"
@@ -251,7 +252,7 @@ installUnitBuilder = do
   useProgramsAndSystemDependencies
     (firstProgramDirectories coreutils configureScriptTools inLibraryBuildType)
     buildTools pkgConfigDirectoryLists systemDependencies
-  callProcess "cp" ["-r", "--no-preserve=mode", source, work]
+  copyPackageSource source work
   setCurrentDirectory work
 
   runSetup <- case inLibraryBuildType of

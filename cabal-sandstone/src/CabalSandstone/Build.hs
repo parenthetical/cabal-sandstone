@@ -37,14 +37,13 @@ import Distribution.PackageDescription.Configuration (flattenPackageDescription)
 import Distribution.Solver.Types.ProjectConfigPath (currentProjectConfigPath)
 import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 
-import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), out)
 
 import CabalSandstone.CompilerDescription (compilerDescriptionDerivation)
 import CabalSandstone.Derivations
 import CabalSandstone.LockFile
-import CabalSandstone.Project (packageSourceLines)
+import CabalSandstone.SourceFiles (LocalPackageSource (..), insertSourceFiles, packageSourcesEnvironment)
 import CabalSandstone.Tools
 
 data BuildOptions = BuildOptions
@@ -272,8 +271,7 @@ buildCommand arguments = do
 
     description <- insertListedFiles root planningInputs "project-description"
     sources <- forM packageSources $ \(directory, sourceFiles) ->
-      (,) directory <$> insertListedFiles (root </> directory) sourceFiles
-        (storeNameify $ T.pack $ "source-" <> takeFileName (if directory == "." then "package" else directory))
+      (,) directory . LocalPackageFiles <$> insertSourceFiles declaredStoreOps (root </> directory) sourceFiles
 
     compilerDescription <- insertBuilder $ compilerDescriptionDerivation builders tools ghc systemDependencies
     let compilerDescriptionOutput = built (opaque compilerDescription)
@@ -300,11 +298,10 @@ buildCommand arguments = do
     let planOutput = built (opaque plan)
 
     project <- insertBuilder $
-      builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
+      builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder $
         [ ("plan", rendered planOutput)
         , ("compilerDescription", rendered compilerDescriptionOutput)
         , ("projectDescription", renderStorePath description)
-        , ("packageSources", packageSourceLines sources)
         , ("ghc", rendered ghc)
         , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
         , ("libraryMap", maybe "" rendered libraryMap)
@@ -313,6 +310,7 @@ buildCommand arguments = do
         -- reads.
         , ("sourceRepositories", sourceRepositories)
         ]
+          <> packageSourcesEnvironment sources
     when inBuild $ registerOutput project out
     pure project
   projectDerivation <- either (fail . show) pure added

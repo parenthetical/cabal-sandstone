@@ -39,6 +39,7 @@ library
     CabalSandstone.Tools
     CabalSandstone.ExtraSourceObjects
     CabalSandstone.ExtraSources
+    CabalSandstone.SourceFiles
     CabalSandstone.UnitPlan
   build-depends:
     , aeson

@@ -67,7 +67,8 @@ import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
 import CabalSandstone.InstallUnit (haddockDirectory)
-import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, replCallLink, replConfiguredLink, replExtraSourceObjectsLink, unitText)
+import CabalSandstone.SourceFiles (LocalPackageSource (..), insertSourceFiles, packageSourcesEnvironment)
+import CabalSandstone.Project (libraryOutputsFor, replCallLink, replConfiguredLink, replExtraSourceObjectsLink, unitText)
 import CabalSandstone.Tools
 
 -- | Keep an installed executable's store object alive. A symlink is its own
@@ -475,14 +476,10 @@ buildUnitsCommand = do
       let stagedInstallPlan = InstallPlan.new (InstallPlan.planIndepGoals installPlan) (Graph.fromDistinctList stagedPlanPackages)
       liftIO $ LBS.writeFile planFile (Binary.encode (componentPlan, stagedInstallPlan, sharedConfig))
       plan <- insert planFile "cabal-plan"
-      -- Named after the package, since a package at the project root
-      -- doesn't have a directory name of its own.
-      directorySources <- forM packageSources $ \(sourceKey, sourcePackage, sourceDirectory, sourceFiles) -> do
-        Right inserted <- insertDirectoryWithListedFiles declaredStoreOps sourceDirectory sourceFiles
-          (storeNameify (T.pack ("source-" <> prettyShow sourcePackage)))
-        pure (sourceKey, inserted)
+      directorySources <- forM packageSources $ \(sourceKey, _, sourceDirectory, sourceFiles) ->
+        (,) sourceKey . LocalPackageFiles <$> insertSourceFiles declaredStoreOps sourceDirectory sourceFiles
       tarballSources <- forM packageTarballs $ \tarball ->
-        (,) tarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
+        (,) tarball . LocalPackageTarball <$> insert tarball (storeNameify (T.pack (takeFileName tarball)))
       let sources = directorySources <> tarballSources
 
       -- The same derivation as cabal planned with.
@@ -490,11 +487,10 @@ buildUnitsCommand = do
       let compilerDescriptionOutput = built (opaque compilerDescription)
 
       insertBuilder $
-        builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder
+        builderDerivation builders tools "project.drv" (DerivationOutput []) ProjectBuilder $
           [ ("plan", renderStorePath plan)
           , ("compilerDescription", rendered compilerDescriptionOutput)
           , ("projectDescription", "")
-          , ("packageSources", packageSourceLines sources)
           , ("ghc", rendered ghc)
           , ("pkgConfigMap", maybe "" rendered pkgConfigMap)
           , ("libraryMap", maybe "" rendered libraryMap)
@@ -504,6 +500,7 @@ buildUnitsCommand = do
           -- run them.
           , ("programs", argumentLines (map rendered programStoreObjects))
           ]
+            <> packageSourcesEnvironment sources
     either (fail . show) pure projectDerivationOrError
 
   let installable = contextText (renderStorePath projectDerivation) <> "^out^out"

@@ -72,6 +72,7 @@ import Sandstone.WriteDerivation (StoreOperations (..), bad, out)
 import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations
 import CabalSandstone.ExtraSources (extraSourceCommandsName)
+import CabalSandstone.SourceFiles (PackageSourceInput (..), copyPackageSource, packageSourceEnvironment, readPackageSourceInput)
 import CabalSandstone.GhcArguments
 import CabalSandstone.InstallUnit
 import CabalSandstone.ModuleMap
@@ -87,7 +88,7 @@ data PlannedDependency = PlannedDependency
 
 data UnitPlanInputs = UnitPlanInputs
   { unitGhc :: ContextText
-  , unitSource :: ContextText
+  , unitSource :: PackageSourceInput
   -- ^ The source directory of the unit's package.
   , unitSkeleton :: ContextText
   -- ^ The package's skeleton, for the install derivation.
@@ -132,8 +133,8 @@ data UnitPlanInputs = UnitPlanInputs
 -- builder gets.
 unitPlanEnvironment :: UnitPlanInputs -> [(Text, ContextText)]
 unitPlanEnvironment inputs =
+  packageSourceEnvironment "source" (unitSource inputs) <>
   [ ("ghc", unitGhc inputs)
-  , ("source", unitSource inputs)
   , ("skeleton", unitSkeleton inputs)
   , ("configured", unitConfigured inputs)
   , ("configuration", unitConfiguration inputs)
@@ -385,10 +386,9 @@ unitPlanBuilder = do
   ghc <- storePathFromEnvironment "ghc"
   -- A package of a repository can be in a directory of the store
   -- object with the repository's source.
-  sourceDirectory <- T.pack <$> getEnv "source"
+  source <- readPackageSourceInput "source"
   skeletonDirectory <- T.pack <$> getEnv "skeleton"
   skeletonDirectoryText <- either fail pure (pathInStoreText skeletonDirectory)
-  sourceDirectoryText <- either fail pure (pathInStoreText sourceDirectory)
   configuredDirectory <- getEnv "configured"
   configuration <- storePathFromEnvironment "configuration"
   configured <- either fail pure (storeObjectOf (T.pack configuredDirectory))
@@ -435,7 +435,7 @@ unitPlanBuilder = do
     (map plainStorePathText pkgConfigDirectoryLists)
     (map plainStorePathText searchPathDependencies)
 
-  callProcess "cp" ["-r", "--no-preserve=mode", T.unpack sourceDirectory, work]
+  copyPackageSource source work
   -- The configured build directory has the generated modules and headers
   -- that the compiler's arguments name.
   callProcess "cp" ["-rT", "--no-preserve=mode", configuredDirectory </> "dist", work </> "dist"]
@@ -633,7 +633,7 @@ unitPlanBuilder = do
             -- Linking only checks that the module files exist, so an edit
             -- that leaves the objects alone doesn't link again. Haddock
             -- reads the modules' contents.
-            , installSource = if null haddockArguments then skeletonDirectoryText else sourceDirectoryText
+            , installSource = if null haddockArguments then SourceDirectory skeletonDirectoryText else source
             , installConfiguration = TakeConfigured ConfiguredUnit
                 { configuredBuildDirectory = renderStorePath configured <> "/dist"
                 , configuredConfiguration = renderStorePath configuration
