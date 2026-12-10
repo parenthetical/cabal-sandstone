@@ -3018,6 +3018,24 @@ preferred over a workaround (the user, 2026-11-28).
   node has edges to its setup dependencies (=plannedPackageSetupDeps=),
   and cabal-sandstone takes them from there. The setup script isn't a
   node of its own yet.
+- *Cabal: =listPackageSourcesWithDie= dies on a missing =main-is=.*
+  It calls its die alternative for a missing module or glob, but died
+  directly for a missing =main-is=, module definition file or install
+  include ([[file:cabal/Cabal/src/Distribution/Simple/SrcDist.hs::156][SrcDist.hs:156]]). So =allPackageSourceFiles=, whose
+  alternative skips missing files, failed on a package whose test suite
+  source is missing, and cabal-sandstone couldn't build the package's
+  library, which stock cabal builds. Found with reflex on 2026-12-10.
+  Fixed in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::0ee782563d27e9d9eb36ab84e2080a49eb4222f9][0ee7825]]; [[file:test/missing-test-source.sh][test/missing-test-source.sh]].
+- *cabal-install: =--coverage-for= depends on the command's targets.*
+  =determineCoverageFor= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4596][ProjectPlanning.hs:4596]]) went through the
+  whole plan and kept the local libraries of the packages that the unit
+  depends on, also the siblings that the unit doesn't depend on, when the
+  plan had them. With coverage off too, =exe:report= of the two-packages
+  fixture got another =setup-config= under =cabal build all=, which plans
+  =report-internals=, than under =cabal list-bin report=, so the backend
+  built it twice. Fixed in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::29e38cd79ca0db5475475f12dafb320276124bdf][29e38cd]], which takes the libraries
+  from the unit's dependency closure; [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks
+  that =list-bin= returns what =build all= built.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
