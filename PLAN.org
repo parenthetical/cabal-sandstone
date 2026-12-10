@@ -5197,6 +5197,27 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     static; not measured.
   - *=dist-newstyle/cache=* (12 MB there) is cabal's planning cache; see the
     measurement step of the item above.
+- *A copy of a package's sources in the store per edit.* Not done yet;
+  added 2026-12-10. Every =cabal build=, and every =cabal repl= with our
+  backend, adds each local package's listed files to the store as one
+  object (=insertDirectoryWithListedFiles=, [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::448][BuildUnits.hs:448]]). An
+  unchanged package gives the same content-addressed path, so the daemon
+  only reads and hashes the files again. An edit of one module writes a
+  new object with all of the package's files, and the old one stays until
+  a garbage collection. The project derivation takes the sources as
+  inputs and writes the skeletons from them ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::227][Project.hs:227]]), and
+  each unit plan derivation names its package's source, so a repl after a
+  module edit adds a copy too, although GHCi reads the modules from the
+  checkout. Not measured: the time per call and the store growth per edit
+  on a large package. Ways to reduce it:
+  - Write the skeleton on the host and send only it for a repl. The
+    configure and extra sources derivations read the skeleton, not the
+    modules, so a repl wouldn't need the source in the store at all.
+  - Add the sources per module instead of per package, so an edit writes
+    one file. The unit plan and the compile derivations would then take a
+    module's file instead of the package's directory.
+  - Include superseded source objects in the deletion of superseded
+    outputs (the item below).
 - *Deleting superseded outputs after a build.* Not done yet; added
   2026-12-10. Every build that changes a library writes new outputs for
   its dependents, and the old ones stay until a garbage collection: with
