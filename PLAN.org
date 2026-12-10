@@ -5268,7 +5268,14 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   - Write the skeleton on the host and send only it for a repl. The
     configure and extra sources derivations read the skeleton, not the
     modules, so a repl wouldn't need the source in the store at all.
-  - Add the sources per file instead of per package, so an edit writes
+  - Done on 2026-12-10 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::83afbd51ddb0974f9b858c66be856c70c6598c95][83afbd5]]): the sources per file
+    ([[file:cabal-sandstone/src/CabalSandstone/SourceFiles.hs][SourceFiles.hs]]). On the extra-sources fixture, a module edit
+    changed the store path of that file only among the project
+    derivation's inputs. The project derivation still writes the skeleton
+    from the files, and the unit plan still runs again after an edit. Not
+    measured: the daemon round trip per file on a large package. The
+    design as planned:
+    Add the sources per file instead of per package, so an edit writes
     one file. The compile derivations already take one module's file each
     ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs][CompileModules.hs]]). =build-units= would add each listed file as a
     store object of its own, and the project derivation and the unit plan
