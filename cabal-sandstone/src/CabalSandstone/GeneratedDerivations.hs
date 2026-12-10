@@ -18,7 +18,8 @@ import Data.Text (Text)
 import Data.Text qualified as T
 import System.Exit (ExitCode (..))
 import System.FilePath (takeDirectory, takeFileName, (</>))
-import System.IO (IOMode (WriteMode), hPutStrLn, stderr, withFile)
+import System.IO (hPutStrLn, stderr)
+import System.IO.Temp (withSystemTempFile)
 import System.Process (CreateProcess (..), StdStream (..), createProcess, proc, waitForProcess)
 
 -- | A derivation's input derivations by file name, each with the outputs
@@ -47,54 +48,59 @@ instance FromJSON BuiltOutputs where
     BuiltOutputs . Map.elems <$> (result .: "outputs" :: Parser (Map Text FilePath))
 
 -- | Builds the project's nested inputs one level deep, the least nested
--- first, since one can depend on another's output. Stops at the first
--- failing @nix@ command, and the caller's retry reports the error.
+-- first, since one can depend on another's output. After each depth it
+-- reads the derivations that the builds generated, since a deeper input
+-- can be in one of them. Stops at the first failing @nix@ command, and the
+-- caller's retry reports the error.
 rebuildGeneratedDerivations :: [String] -> FilePath -> IO ()
 rebuildGeneratedDerivations nixArguments projectDerivation =
-  rebuildFrom Set.empty (Set.singleton (T.pack (takeFileName projectDerivation), "out")) [projectDerivation]
+  rebuildFrom Set.empty Map.empty (Set.singleton (T.pack (takeFileName projectDerivation), "out")) [projectDerivation]
   where
     storeDirectory = takeDirectory projectDerivation
 
-    rebuildFrom builtInputs extraInputs derivationsToScan = do
-      shownDerivations <- nixJson (["derivation", "show", "--recursive"] <> derivationsToScan)
-      case shownDerivations of
+    rebuildFrom builtInputs shownSoFar extraInputs derivationsToScan = do
+      maybeNewlyShown <-
+        if null derivationsToScan
+          then pure (Just (ShownDerivations Map.empty))
+          else nixJson (["derivation", "show", "--recursive"] <> derivationsToScan)
+      case maybeNewlyShown of
         Nothing -> pure ()
-        Just (ShownDerivations derivations) -> do
-          let nestedInputs = (extraInputs <> allNestedInputs derivations) `Set.difference` builtInputs
+        Just (ShownDerivations newlyShown) -> do
+          let derivations = shownSoFar <> newlyShown
+              nestedInputs = (extraInputs <> allNestedInputs derivations) `Set.difference` builtInputs
               depths = nestedInputDepths derivations
               inputsByDepth =
-                Map.elems $ Map.fromListWith (<>)
+                Map.toAscList $ Map.fromListWith (<>)
                   [ (Map.findWithDefault 0 derivation depths, [input])
                   | input@(derivation, _) <- Set.toList nestedInputs
                   ]
-          generated <- buildInDepthOrder inputsByDepth []
-          case generated of
-            Just generatedDerivations@(_ : _) ->
-              rebuildFrom (builtInputs <> nestedInputs) Set.empty generatedDerivations
-            _ -> pure ()
-
-    buildInDepthOrder [] generated = pure (Just generated)
-    buildInDepthOrder (inputs : deeperInputs) generated = do
-      built <- nixJson (["build", "--no-link", "--json"] <> map oneLevelDerivingPath inputs)
-      case built of
-        Nothing -> pure Nothing
-        Just results ->
-          buildInDepthOrder deeperInputs
-            (generated <> [output | BuiltOutputs outputs <- results, output <- outputs, ".drv" `isSuffixOf` output])
+          case inputsByDepth of
+            [] -> pure ()
+            (_, shallowestInputs) : _ -> do
+              built <- nixJson (["build", "--no-link", "--json"] <> map oneLevelDerivingPath shallowestInputs)
+              case built of
+                Nothing -> pure ()
+                Just results ->
+                  rebuildFrom
+                    (builtInputs <> Set.fromList shallowestInputs)
+                    derivations
+                    Set.empty
+                    [output | BuiltOutputs outputs <- results, output <- outputs, ".drv" `isSuffixOf` output]
 
     oneLevelDerivingPath (derivation, output) = storeDirectory </> T.unpack derivation <> "^" <> T.unpack output
 
     -- Reads nix's output as bytes: derivations in nixpkgs have UTF-8 text
     -- in their environments.
     nixJson :: FromJSON result => [String] -> IO (Maybe result)
-    nixJson arguments = withFile "/dev/null" WriteMode $ \discarded -> do
+    nixJson arguments = withSystemTempFile "nix-errors" $ \errorsFile errorsHandle -> do
       (_, Just nixOutput, _, nixProcess) <-
-        createProcess (proc "nix" (nixArguments <> arguments)){std_out = CreatePipe, std_err = UseHandle discarded}
+        createProcess (proc "nix" (nixArguments <> arguments)){std_out = CreatePipe, std_err = UseHandle errorsHandle}
       printed <- BS.hGetContents nixOutput
       exitCode <- waitForProcess nixProcess
       case exitCode of
         ExitFailure _ -> do
-          hPutStrLn stderr $ "nix " <> unwords (take 2 arguments) <> " failed while building the generated derivations again"
+          hPutStrLn stderr $ "nix " <> unwords arguments <> " failed while building the generated derivations again:"
+          BS.hPut stderr =<< BS.readFile errorsFile
           pure Nothing
         ExitSuccess -> case Aeson.eitherDecodeStrict printed of
           Right result -> pure (Just result)

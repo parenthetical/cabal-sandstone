@@ -521,18 +521,19 @@ buildUnitsCommand = do
       -- The result link keeps the latest build's result for later commands.
       buildProject = runNixBuild outputStyle (planUnits installPlan)
         (nixArguments <> ["build", "--out-link", resultLink, "--print-out-paths", T.unpack installable])
-  printedOutPaths <- buildProject >>= \case
-    NixBuildSucceeded printedOutput -> pure printedOutput
-    NixBuildFailed nixExit invalidDerivations
-      | Set.null invalidDerivations -> exitWith nixExit
-      | otherwise -> do
-          T.hPutStrLn stderr $
-            "Building the generated derivations again, since garbage collection deleted "
-              <> T.intercalate ", " (Set.toList invalidDerivations)
-          rebuildGeneratedDerivations nixArguments (T.unpack (contextText (renderStorePath projectDerivation)))
-          buildProject >>= \case
-            NixBuildSucceeded printedOutput -> pure printedOutput
-            NixBuildFailed retryExit _ -> exitWith retryExit
+  -- Each rebuild can expose a deleted derivation one level deeper, so this
+  -- retries until the set of deleted derivations stops changing.
+  let buildAfterCollection previouslyInvalid = \case
+        NixBuildSucceeded printedOutput -> pure printedOutput
+        NixBuildFailed nixExit invalidDerivations
+          | Set.null invalidDerivations || invalidDerivations == previouslyInvalid -> exitWith nixExit
+          | otherwise -> do
+              T.hPutStrLn stderr $
+                "Building the generated derivations again, since garbage collection deleted "
+                  <> T.intercalate ", " (Set.toList invalidDerivations)
+              rebuildGeneratedDerivations nixArguments (T.unpack (contextText (renderStorePath projectDerivation)))
+              buildAfterCollection invalidDerivations =<< buildProject
+  printedOutPaths <- buildAfterCollection Set.empty =<< buildProject
   buildResult <- case lines printedOutPaths of
     [path] -> pure path
     _ -> fail $ "nix build printed more than one path: " <> printedOutPaths
