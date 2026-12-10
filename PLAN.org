@@ -5046,11 +5046,15 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       - The extra-source compile derivations, unchanged.
       - The internal libraries and dependencies, as installed units in
         the dependency package database, unchanged.
-      - New, a repl tree derivation: links the configure output's
-        generated sources and the extra-source objects into one tree, the
-        build products root. It waits for neither the unit's Haskell
-        compiles nor its link, so the repl starts once the unit is
-        configured.
+      - No derivation of its own. GHCi reads the generated sources and the
+        extra-source objects as files, and they already are files in the
+        store: the generated sources in the configure output, each object
+        in its compile derivation's output. Cabal passes extra-source
+        objects to GHCi as input files, one path each
+        ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs::155][Link.hs:155]]), so the record's build product paths resolve to
+        those outputs directly, without a tree that combines them. The
+        repl then waits for neither the unit's Haskell compiles nor its
+        link, only for its configure and extra-source derivations.
       - The unit's compile and install derivations aren't built for the
         repl. Install outputs no longer keep a =build= tree, which removes
         the duplicates described above; haddock's tree moves to =share/doc=.
@@ -5065,8 +5069,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
         =UnitEnvironmentRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::325][BuildBackend.hs:325]]) with purpose
         =BuildBackendRepl=. Standard output: =BuildBackendEnvironment=
         ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::380][BuildBackend.hs:380]]) with the repl call record itself, read by
-        the backend from the configure output, the build products root, the
-        dependency package database and the program directories. The
+        the backend from the configure output, the store paths that its
+        build product paths resolve to, the dependency package database and
+        the program directories. The
         configuration file and the configured build tree fields go away.
       - Files that stay: the derivation outputs (the record, the tree);
         the GC root links in the unit's environment directory; for
@@ -5074,8 +5079,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
         arguments only as =-unit @FILE= ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::589][CmdRepl.hs:589]]), in a temporary
         directory that cabal removes.
     - On the host, per repl session: cabal renders each unit's record with
-      the checkout as working directory, the build products root in the
-      store and a writable output directory, appends the user's repl
+      the checkout as working directory, the build products in the store
+      and a writable output directory, appends the user's repl
       options, and starts GHCi, with several =-unit= arguments for
       multi-repl. It doesn't read =setup-config=, run =Setup repl= or
       write into the unit's dist directory.
@@ -5090,9 +5095,10 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
         interprets every module, as plain cabal's repl does (its objects
         are built with =-O1= and the repl with =-O0=, so GHCi doesn't use
         them either). ghcid's =-fno-code= writes nothing.
-      - Compiled code from Nix: a variant of the repl tree derivation that
-        also links the unit's module objects from the compile derivations,
-        and =-odir= and =-hidir= pointing at it, without =-fobject-code=.
+      - Compiled code from Nix: a derivation that links the unit's module
+        objects and interfaces from its compile derivations into one tree,
+        since GHC reads them from a single =-odir= and =-hidir=, and those
+        pointing at it, without =-fobject-code=.
         GHCi loads the unchanged modules' objects and interprets the
         edited ones and the modules that import them; it never writes.
         This needs objects in the way the interactive GHC loads (dynamic)
@@ -5102,6 +5108,24 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       - =-fobject-code= on the host: only with the writable directory. A
         writable directory of links to the Nix objects works only if GHC
         replaces a file instead of writing through the link; not checked.
+      - A GHC change to propose upstream: object search directories. GHC
+        9.14 has no flag for directories it reads objects and interfaces
+        from without writing there (=ghc --show-options= lists only
+        =-odir=, =-hidir= and =-outputdir=). Any build system that builds a
+        project's modules outside GHC's own output directory has this
+        problem: Nix, Bazel's rules_haskell, Buck2, a read-only cache. To
+        reuse the objects in GHCi or in a later =ghc --make=, it must copy
+        or link them into =-odir=, or give up =-fobject-code=, since GHC
+        writes a recompiled module's objects where it found the old ones.
+        The change: a repeatable flag, say =-object-search-dir DIR=
+        (and the =-hi= counterpart), where GHC looks for an up-to-date
+        object and interface of a home module after =-odir= and =-hidir=,
+        while it keeps writing only to =-odir= and =-hidir=. GHCi would then
+        load the unchanged modules' objects from the store and write the
+        edited ones to a writable directory, with =-fobject-code= too. A
+        directory per module or per compile derivation also works, so the
+        derivation that links the objects into one tree goes away. Check
+        GHC's issue tracker for an existing proposal first.
     - Units with a custom =Setup.hs= or an older Cabal don't know
       =--write-repl-call=. A Cabal 3.12 or later =Setup= takes =repl
       --repl-multi-file=, so the derivation can run that and return the
