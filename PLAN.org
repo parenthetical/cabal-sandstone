@@ -2733,10 +2733,15 @@ preferred over a workaround (the user, 2026-11-28).
   [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] failed until the resolver was built
   one level deep. Nix could catch =InvalidPath= there too, or check the
   output path that it takes from the trace. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
-  The fix there: in =resolveDerivedPath= ([[file:nix-fork/src/libstore/misc.cc::402][misc.cc:402]]), throw
-  =MissingRealisation= when a resolved output is a derivation that isn't
-  valid, so the trampoline goal builds that level again. It helps the
-  machine's store only once the machine's daemon runs the fork.
+  Where the fix goes isn't known yet. The trampoline goal already checks
+  that the derivation it resolves is valid, and obtains it when it isn't
+  ([[file:nix-fork/src/libstore/build/derivation-trampoline-goal.cc::110][derivation-trampoline-goal.cc:110]]), so the failure comes from
+  elsewhere: from resolving two levels deep, where reading a deleted
+  derivation's outputs throws =InvalidPath= instead of
+  =MissingRealisation= ([[file:nix-fork/src/libstore/misc.cc::402][misc.cc:402]]), or from the goal that obtains the
+  derivation, if it takes the stale build trace entry as done. A
+  reproduction in the test store with a trace would tell. A fix in the
+  fork helps the machine's store only once the machine's daemon runs it.
   =build-units= works around it by building the nested inputs one level
   deep, one depth at a time and reading what each depth generated, and
   retrying while it finds other deleted derivations
