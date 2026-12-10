@@ -220,9 +220,38 @@ rec {
     libraryMap = testLibraryMap;
   };
 
-  # A shell with the tool's dependencies, for compiling it with cabal.
-  shell = haskellPackages.shellFor {
+  # The fork's cabal with this tree's backend, to try a change to the
+  # backend on a project. It overrides a CABAL_BUILD_BACKEND from the
+  # environment, such as the installed backend's.
+  cabal-with-tree-backend = pkgs.runCommand "cabal-with-tree-backend"
+    { nativeBuildInputs = [ pkgs.makeWrapper ]; }
+    ''
+      makeWrapper ${cabal-fork}/bin/cabal $out/bin/cabal \
+        --set CABAL_BUILD_BACKEND ${cabal-sandstone}/bin/cabal-sandstone-build-backend
+    '';
+
+  # A shell without a GHC, whose cabal builds with this tree's backend.
+  shell = pkgs.mkShell {
+    packages = [ cabal-with-tree-backend ];
+  };
+
+  # A shell with the tool's dependencies, for plain cabal. Its cabal keeps
+  # a store per GHC store path, since the entries link against a GHC that
+  # nothing keeps alive and cabal's store key only depends on the ABI.
+  plainShell = haskellPackages.shellFor {
     packages = p: [ p.cabal-sandstone-unwrapped ];
+    shellHook = ''
+      plainCabalGhc=$(readlink -f "$(command -v ghc)")
+      plainCabalStore=''${XDG_CACHE_HOME:-$HOME/.cache}/cabal-sandstone/plain-store/$(basename "$(dirname "$(dirname "$plainCabalGhc")")")
+      mkdir -p "$TMPDIR/plain-cabal/bin"
+      cat > "$TMPDIR/plain-cabal/bin/cabal" <<EOF
+      #!${pkgs.runtimeShell}
+      export CABAL_BUILD_BACKEND=
+      exec ${haskellPackages.cabalFork.cabal-install}/bin/cabal --store-dir="$plainCabalStore" "\$@"
+      EOF
+      chmod +x "$TMPDIR/plain-cabal/bin/cabal"
+      export PATH=$TMPDIR/plain-cabal/bin:$PATH
+    '';
   };
 
   # The fork's Nix, built from the submodule. packages.<system>.nix is

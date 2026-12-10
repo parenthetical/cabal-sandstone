@@ -81,6 +81,9 @@
         inherit pkgConfigMap libraryMap;
       };
 
-      devShells.${system}.default = project.shell;
+      devShells.${system} = {
+        default = project.shell;
+        plain = project.plainShell;
+      };
     };
 }

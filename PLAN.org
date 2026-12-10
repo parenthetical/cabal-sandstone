@@ -2463,33 +2463,35 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   2026-12-03). =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
   in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
   parallel]]).
-- Typecheck the tool: ghcid through this repository's backend and
-  fork, a multi-repl of the three libraries, since the root project has
-  all the forks' packages. The backend builds the dependencies in Nix,
-  so nothing goes into cabal's store, and the =result-ghcid-*= links
-  keep the backend and the fork alive while ghcid runs. The first load
-  took 230 s on 2026-12-10, with the Nix builds; 233 modules. A compile
-  error in the fork makes the =nix-build= fail and shows the error.
+- Typecheck the tool: ghcid with the installed =cabal= and its backend,
+  a multi-repl of the three libraries, since the root project has all
+  the forks' packages. The backend builds the dependencies in Nix, so
+  nothing goes into cabal's store. The installed pair is pinned, so a
+  broken backend in the working tree doesn't stop ghcid. The first load
+  took 231 s on 2026-12-10, with the Nix builds; 233 modules.
   #+begin_src sh
-  backend=$(nix-build -A cabal-sandstone --out-link result-ghcid-backend)
-  fork=$(nix-build -A cabal-fork --out-link result-ghcid-cabal)
-  CABAL_BUILD_BACKEND=$backend/bin/cabal-sandstone-build-backend PATH=$fork/bin:$PATH \
-    ghcid-client start --target=lib:cabal-sandstone --target=lib:cabal-install --target=lib:cabal-install-solver
+  ghcid-client start --target=lib:cabal-sandstone --target=lib:cabal-install --target=lib:cabal-install-solver
   #+end_src
-  Don't start it in =nix-shell -A shell=: the shell's
-  =ghc-9.14.1-with-packages/bin= has the fork's =cabal= without the
-  backend, ahead of the user's wrapper on =PATH=, so it runs plain cabal
-  whatever =CABAL_BUILD_BACKEND= says. Plain cabal builds what the
-  shell's package database lacks, such as =alex= for Cabal-syntax, into
-  =~/.local/state/cabal/store=, linked against that GHC with the user's
-  =executable-dynamic: True=. Nothing keeps that GHC alive, and its path
-  changes with every fork commit, so after a GC those entries fail to
-  load their libraries, under a store key that is the same for every
-  GHC with the same ABI.
-- The component plan's unit tests, with plain cabal in a build directory
-  of its own:
+- Try this tree's backend: =nix-shell -A shell= (=nix develop=) has a
+  =cabal= that uses it, =cabal-with-tree-backend=, and doesn't have a
+  GHC. Start ghcid with =export TMPDIR=/tmp= inside =--run=, since
+  =ghcid-client start= leaves ghcid running after the shell exits, and
+  the shell's temporary directory goes with the shell. A compile error
+  in the fork makes the shell fail; =nix-build -A cabal-fork= shows it.
+- Plain cabal: =nix-shell -A plainShell= (=nix develop .#plain=) has the
+  tool's dependencies in its GHC, and a =cabal= that turns the backend
+  off and keeps its store in
+  =~/.cache/cabal-sandstone/plain-store/<GHC store path>=. The GHC's
+  =bin= has the fork's =cabal= too, which plain cabal would otherwise
+  run with =~/.local/state/cabal/store=: its entries link against the
+  shell's GHC with the user's =executable-dynamic: True=, nothing keeps
+  that GHC alive, its path changes with every fork commit, and the
+  store's key is the same for every GHC with the same ABI, so after a GC
+  cabal reuses entries that fail to load their libraries. Give plain
+  cabal a =--builddir= of its own ([[#next-backend-mode-switch][switching between the backend and
+  plain cabal]]). The component plan's unit tests:
   #+begin_src sh
-  nix-shell -A shell --run 'CABAL_BUILD_BACKEND= cabal test cabal-install-solver:unit-tests --builddir=dist-plain --test-options="-p ComponentPlan"'
+  nix-shell -A plainShell --run 'cabal test cabal-install-solver:unit-tests --builddir=dist-plain --test-options="-p ComponentPlan"'
   #+end_src
 - Measurement scripts, run only when the user asks:
   [[file:test/measure-cabal-project.sh][measure-cabal-project.sh]], [[file:test/measure-tool-upgrade.sh][measure-tool-upgrade.sh]],
