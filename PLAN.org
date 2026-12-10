@@ -2548,6 +2548,44 @@ with parallel builds. The Nix bug is under [[#upstream-bugs][upstream bugs]].
   this section in PLAN.org's history lists each kill and the causes it
   ruled out.
 
+** Dump files of -ddump-to-file
+:PROPERTIES:
+:CUSTOM_ID: dump-files-lost
+:END:
+
+Reported from the reflex work on 2026-12-10: =cabal build lib:reflex
+--ghc-options='-ddump-stg-final -ddump-to-file'= compiles every module,
+but no =.dump-stg-final= file is kept anywhere. Stock cabal leaves them
+in the unit's build directory, such as
+=dist-newstyle/build/<platform>/ghc-<version>/<package>/build/src/Reflex/Class.dump-stg-final=.
+
+The cause: a compile derivation runs =ghc -c= in a working directory
+laid out like =dist/build=, and its script copies only the object and
+the interface into the =object= and =interface= outputs (=copyOutputs=,
+[[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::207][CompileModules.hs:207]]). GHC writes the dump files into the working
+directory, which Nix deletes with the sandbox. Without =-ddump-to-file=
+the dumps go to standard output, so each module's dump is in its
+compile derivation's log (=nix log=) and in the build's output, mixed
+with the rest.
+
+A possible fix: when a call's =moduleCompileFlags=
+([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::121][CompileModules.hs:121]]) have =-ddump-to-file=, the compile derivation
+gets a third output, =dumps=, with the working directory's =*.dump-*=
+files. Without the flag the derivation doesn't change, and with it every
+module builds again anyway, since the flags are part of the derivation.
+The backend collects a unit's =dumps= outputs the way it collects the
+objects.
+
+Open question: where the user finds them.
+- In the result, as =result/<unit>/dumps/...=: only the backend changes,
+  and the result link keeps them alive. Tools that look in the stock
+  location don't find them.
+- At the stock location: cabal-install copies them into the unit's
+  build directory. Editors and scripts that read dumps find them there,
+  and there is no =list-bin= for dumps. But it's a file in a directory
+  that only the host backend writes ([[#backend-end-design][the end design]]), and the
+  ideals keep each backend's state in its own layout.
+
 ** Ideas
 :PROPERTIES:
 :CUSTOM_ID: ideas
