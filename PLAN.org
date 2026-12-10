@@ -5002,10 +5002,111 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     left: GHCi loads up-to-date objects only from =-odir=; pointing =-odir=
     at the built tree keeps that and rules out =-fobject-code=, a writable
     =-odir= interprets every module.
-  - Further, in the same direction: run =Setup repl= in that derivation
-    with its output written to a file, as multi-repl does, and have cabal
-    only start GHCi with the returned arguments, the working directory
-    replaced by the host's checkout and the user's repl options appended.
+  - *The target design: the repl call from a derivation.* Chosen as the
+    target on 2026-12-10. Cabal's =Setup repl= does two jobs: it prepares
+    the unit (preprocessors, autogen files, extra sources, internal
+    dependencies) and it turns the component into GHCi's arguments. Both
+    move into Nix, and cabal on the host only starts GHCi. The host then
+    doesn't preprocess or compile, so nothing has to be skipped and nothing
+    is copied.
+    - Responsibilities. cabal-install chooses the repl units (target
+      selection, multi-repl's local dependency closure), owns the user's
+      repl options (=--repl-options=, =--with-repl=) and the writable state
+      of a session, and starts GHCi. The Cabal library, run in a
+      derivation, prepares the unit and describes its GHCi call as data,
+      without running it. The backend builds what that call reads and
+      returns the call. GHC runs it.
+    - The Cabal change: a repl call as a value. =runReplOrWriteFlags=
+      ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs::723][Link.hs:723]]) either runs GHCi or writes the rendered arguments to
+      the multi-repl directory. Instead, =Setup build= gets a
+      =--write-repl-call= option, next to =--write-haskell-module-commands=,
+      that writes a =Structured= record: the =GhcCall=
+      ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::699][GHC.hs:699]]) in interactive mode with all of the component's
+      modules, plus the multi-repl extras (=-this-package-name=,
+      =-hidden-module=, =-reexported-module=). Its paths are typed by
+      root: the package directory (source directories, the main module),
+      the build products (autogen and preprocessed sources, stub headers,
+      extra-source objects) and the output directories (=-odir=, =-hidir=,
+      =-hiedir=, =-stubdir=). A Cabal function renders the record for given
+      roots. That also gives HLS and hie-bios the component's arguments
+      without =--with-repl= scripts, so it can go upstream.
+    - Stability. The record depends on the package description, the
+      configuration (flags, dependencies' unit ids, programs) and the list
+      of modules, not on the modules' contents. A module edit doesn't
+      change it, and since the configure derivation reads the skeleton, it
+      doesn't even rerun. A =.cabal= or project change, a dependency or a
+      toolchain change gives a new record. The user's repl options aren't
+      in it, so changing them doesn't rebuild anything.
+    - Derivations per repl unit:
+      - The configure derivation ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::200][configureUnitBuilder]]) already runs
+        =Setup configure= and =Setup build --write-haskell-module-commands=
+        on the skeleton, which preprocesses and writes autogen files. It
+        also passes =--write-repl-call= and puts the record in an output of
+        its own (=repl-call=).
+      - The extra-source compile derivations, unchanged.
+      - The internal libraries and dependencies, as installed units in
+        the dependency package database, unchanged.
+      - New, a repl tree derivation: links the configure output's
+        generated sources and the extra-source objects into one tree, the
+        build products root. It waits for neither the unit's Haskell
+        compiles nor its link, so the repl starts once the unit is
+        configured.
+      - The unit's compile and install derivations aren't built for the
+        repl. Install outputs no longer keep a =build= tree, which removes
+        the duplicates described above; haddock's tree moves to =share/doc=.
+    - Data between the processes. Everything goes through pipes with
+      =Structured= encoding, as =build-units= and =unit-environment= do now;
+      files only where Nix or GHC needs them.
+      - cabal to =build-units= (standard input): the plan and the targets,
+        with the repl units marked, so the backend builds their repl tree
+        derivations instead of their install derivations. Standard output:
+        the result's store path, a root as today.
+      - cabal to =unit-environment= (standard input): the
+        =UnitEnvironmentRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::325][BuildBackend.hs:325]]) with purpose
+        =BuildBackendRepl=. Standard output: =BuildBackendEnvironment=
+        ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::380][BuildBackend.hs:380]]) with the repl call record itself, read by
+        the backend from the configure output, the build products root, the
+        dependency package database and the program directories. The
+        configuration file and the configured build tree fields go away.
+      - Files that stay: the derivation outputs (the record, the tree);
+        the GC root links in the unit's environment directory; for
+        multi-repl, one response file per unit, since GHC takes a unit's
+        arguments only as =-unit @FILE= ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::589][CmdRepl.hs:589]]), in a temporary
+        directory that cabal removes.
+    - On the host, per repl session: cabal renders each unit's record with
+      the checkout as working directory, the build products root in the
+      store and a writable output directory, appends the user's repl
+      options, and starts GHCi, with several =-unit= arguments for
+      multi-repl. It doesn't read =setup-config=, run =Setup repl= or
+      write into the unit's dist directory.
+    - =-odir= and compiled code. GHCi loads a module's object code if
+      =-odir= and =-hidir= have an up-to-date =.o= and =.hi= for it, and
+      interprets it otherwise. =-fobject-code= makes GHCi compile modules
+      to objects and write them into =-odir=. GHC has one directory for
+      both reading and writing objects; a read-only directory to load
+      objects from next to a writable one to write them to would be a GHC
+      feature. Without it:
+      - Default: a writable, empty output directory per unit, and GHCi
+        interprets every module, as plain cabal's repl does (its objects
+        are built with =-O1= and the repl with =-O0=, so GHCi doesn't use
+        them either). ghcid's =-fno-code= writes nothing.
+      - Compiled code from Nix: a variant of the repl tree derivation that
+        also links the unit's module objects from the compile derivations,
+        and =-odir= and =-hidir= pointing at it, without =-fobject-code=.
+        GHCi loads the unchanged modules' objects and interprets the
+        edited ones and the modules that import them; it never writes.
+        This needs objects in the way the interactive GHC loads (dynamic)
+        and built with the repl's flags, since GHCi discards objects whose
+        flags differ (=-fignore-optim-changes= relaxes that for =-O=).
+        Not checked.
+      - =-fobject-code= on the host: only with the writable directory. A
+        writable directory of links to the Nix objects works only if GHC
+        replaces a file instead of writing through the link; not checked.
+    - Units with a custom =Setup.hs= or an older Cabal don't know
+      =--write-repl-call=. A Cabal 3.12 or later =Setup= takes =repl
+      --repl-multi-file=, so the derivation can run that and return the
+      arguments as text, without typed roots; older ones keep the current
+      host path.
   - Medium for the symlink tree with the repl change, large for the input
     tree. Test with a library with an =hsc2hs= source and a C source and a
     test suite depending on it, and check that after =cabal repl= of both
@@ -5036,6 +5137,44 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     through the configuration and build tree that they keep.
   - *=dist-newstyle/cache=* (12 MB there) is cabal's planning cache; see the
     measurement step of the item above.
+- *Deleting superseded outputs after a build.* Not done yet; added
+  2026-12-10. Every build that changes a library writes new outputs for
+  its dependents, and the old ones stay until a garbage collection: with
+  statically linked test suites of 42 MB each (stored twice, see the item
+  above), twenty suites wrote about 1.7 GB per edit of the library. Nix's
+  garbage collection is slow because it works on the whole store: it
+  finds every root, computes the live closure of all of them, and deletes
+  dead paths one by one with a database update each. Our builds make many
+  small paths (a derivation and an output per module).
+  - The backend knows what a build superseded: the outputs that the
+    previous result links to and the new result doesn't. After a
+    successful build it can pass them to =nix-store --delete= in one call.
+    That command deletes only the paths it's given and refuses paths that
+    are still alive, so outputs that another project's or worktree's
+    result keeps are safe.
+  - Choices for what to delete, as a backend option (an environment
+    variable until cabal can pass one, as =CABAL_SANDSTONE_OUTPUT=):
+    - Nothing, as today.
+    - Superseded install outputs only: linked executables and libraries.
+      They are large and cheap to make again, since a relink reuses the
+      compile outputs. Going back to an older revision costs links, not
+      compiles.
+    - Also superseded compile outputs. They are small and expensive to
+      make again; deleting them saves little space and makes going back
+      to an older revision recompile.
+    - Also the generated derivations of superseded units.
+  - Not known yet: how long =nix-store --delete= takes for a few thousand
+    paths (it still finds the roots once per call), and whether deleting
+    outputs of floating content-addressed and dynamic derivations leaves
+    the realisations in a state that the next build handles. Garbage
+    collection already broke nested dynamic derivations once
+    ([[#upstream-bugs][upstream bugs]]), so a test must delete and build again.
+  - Writing less garbage helps too: dynamically linked executables (the
+    item above) and install outputs without a =build= tree. That reduces
+    bytes, not the number of paths.
+  - The Nix setting =min-free= and =max-free= starts a garbage collection
+    when the disk runs low. It is the same whole-store collection, run
+    during a build.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
