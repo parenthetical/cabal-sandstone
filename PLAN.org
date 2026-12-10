@@ -5025,8 +5025,15 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     =.so= files from the store, whose paths in its =RUNPATH= Nix records as
     references, so the closure keeps them alive. Every edit of a library
     relinks each of its test suites, and statically linked that writes
-    about 84 MB per suite to the store. The dependencies' outputs have
-    =.so= files; not tried with our backend.
+    about 84 MB per suite to the store. Checked on 2026-12-10 with our
+    backend and =executable-dynamic: True= in =cabal.project=, on a library
+    depending on =dlist= and =containers= with an executable, a test suite
+    and a benchmark: =cabal build=, =test=, =bench= and =run= work, each
+    binary is about 16 KB and loads its twelve Haskell =.so= files from the
+    store (the project's and =dlist='s outputs, the rest from GHC's), and
+    the test suite's install output is 328 KB. Both the dynamic and the
+    static outputs reference GHC, the C toolchain and every dependency,
+    through the configuration and build tree that they keep.
   - *=dist-newstyle/cache=* (12 MB there) is cabal's planning cache; see the
     measurement step of the item above.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
