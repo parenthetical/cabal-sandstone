@@ -89,8 +89,9 @@ run_cabal() {
   local directory=$1 log=$2
   shift 2
   (cd "$directory" && "$cabal" "$@") > "$log" 2>&1 || { cat "$log"; exit 1; }
-  # ghc --make prints these when cabal compiles modules itself.
-  if grep '^\[[0-9]* of [0-9]*\] Compiling ' "$log" | grep -v 'interpreted'; then
+  # ghc --make prints these when cabal compiles modules itself. GHCi prints
+  # them too, with 'interpreted', or with 'nothing' under -fno-code.
+  if grep '^\[[0-9]* of [0-9]*\] Compiling ' "$log" | grep -v -e 'interpreted' -e ', nothing )'; then
     echo "FAIL: cabal compiled modules itself" >&2
     exit 1
   fi
@@ -465,8 +466,9 @@ if ! ldd "$dynamic_report" | grep -q 'libHS'; then
 fi
 echo "ok: the dynamic executable is linked against Haskell shared libraries"
 
-# REPL uses the generated source and C object from the backend's built tree.
-mkdir -p "$scratch/repl-artifacts/src" "$scratch/repl-artifacts/cbits"
+# cabal repl runs the GHCi call that the unit's configure derivation wrote,
+# with the generated source and the C object from the store.
+mkdir -p "$scratch/repl-artifacts/src" "$scratch/repl-artifacts/cbits" "$scratch/repl-artifacts/test"
 cat > "$scratch/repl-artifacts/repl-artifacts.cabal" <<'EOF'
 cabal-version: 3.0
 name:          repl-artifacts
@@ -476,10 +478,17 @@ extra-source-files: cbits/answer.h
 
 library
   hs-source-dirs:   src
-  exposed-modules:  Generated
+  exposed-modules:  Generated, Plain
   build-depends:    base
   c-sources:        cbits/answer.c
   include-dirs:     cbits
+  default-language: Haskell2010
+
+test-suite answer-test
+  type:             exitcode-stdio-1.0
+  hs-source-dirs:   test
+  main-is:          AnswerTest.hs
+  build-depends:    base, repl-artifacts
   default-language: Haskell2010
 EOF
 cat > "$scratch/repl-artifacts/src/Generated.hsc" <<'EOF'
@@ -493,6 +502,20 @@ foreign import ccall unsafe "repl_answer" c_answer :: IO Int
 generatedAnswer :: IO Int
 generatedAnswer = c_answer
 EOF
+cat > "$scratch/repl-artifacts/src/Plain.hs" <<'EOF'
+module Plain (plainAnswer) where
+
+plainAnswer :: Int
+plainAnswer = 41
+EOF
+cat > "$scratch/repl-artifacts/test/AnswerTest.hs" <<'EOF'
+module Main (main) where
+
+import Generated (generatedAnswer)
+
+main :: IO ()
+main = generatedAnswer >>= print
+EOF
 cat > "$scratch/repl-artifacts/cbits/answer.h" <<'EOF'
 #define REPL_ANSWER 42
 EOF
@@ -504,19 +527,51 @@ int repl_answer(void) {
 }
 EOF
 echo "-- $scratch" >> "$scratch/repl-artifacts/src/Generated.hsc"
+echo "-- $scratch" >> "$scratch/repl-artifacts/src/Plain.hs"
 echo "// $scratch" >> "$scratch/repl-artifacts/cbits/answer.c"
-run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-build.log" build all
-expect_compiled "$scratch/repl-artifacts-build.log" "Generated cbits-answer.c "
-backend_result="$scratch/repl-artifacts/dist-newstyle/build-backend/result"
-backend_object=$(find -L "$backend_result" -path '*/build/build/cbits/answer.o' -print -quit)
-backend_source=$(find -L "$backend_result" -path '*/build/build/Generated.hs' -print -quit)
-if [ -z "$backend_object" ] || [ -z "$backend_source" ]; then
-  echo "FAIL: the backend result lacks the REPL's C object or generated source" >&2
-  exit 1
-fi
+
+# The first repl builds the configure and extra source derivations, not
+# the library's compiles or its install derivation.
 printf 'import Generated\ngeneratedAnswer >>= print\n:quit\n' | run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts.log" repl
 expect_no_host_configure "$scratch/repl-artifacts.log"
 expect_in_log "$scratch/repl-artifacts.log" 'ghci> 42' "cabal repl used the generated source and C object"
+expect_compiled "$scratch/repl-artifacts.log" "cbits-answer.c "
+if grep -q "^building '/nix/store/[a-z0-9]*-repl-artifacts-0.1-inplace\.drv'" "$scratch/repl-artifacts.log"; then
+  echo "FAIL: the repl built the library's install derivation" >&2
+  exit 1
+fi
+echo "ok: the repl didn't build the library's install derivation"
+
+# Nothing is copied into the unit's dist directory, and GHCi interprets
+# the modules without writing there.
+copied_files=$(find "$scratch/repl-artifacts/dist-newstyle/build" -type f 2>/dev/null || true)
+if [ -n "$copied_files" ]; then
+  echo "FAIL: the repl wrote files to dist-newstyle/build: $copied_files" >&2
+  exit 1
+fi
+echo "ok: the repl didn't write files to dist-newstyle/build"
+
+# A module edit changes the package's source, so the project derivation
+# runs again, but the configure and extra source derivations stay.
+sed -i 's/plainAnswer = 41/plainAnswer = 43/' "$scratch/repl-artifacts/src/Plain.hs"
+printf 'import Plain\nplainAnswer\n:quit\n' | run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-edit.log" repl
+expect_in_log "$scratch/repl-artifacts-edit.log" 'ghci> 43' "cabal repl loaded the edited module"
+built_after_edit=$(grep -o "^building '/nix/store/[^']*'" "$scratch/repl-artifacts-edit.log" | grep -v -- "-project\.drv\.drv'" || true)
+if [ -n "$built_after_edit" ]; then
+  echo "FAIL: after a module edit, the repl built: $built_after_edit" >&2
+  exit 1
+fi
+echo "ok: after a module edit, the repl built only the project derivation"
+
+# ghcid passes -fno-code.
+printf ':quit\n' | run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-no-code.log" repl --repl-options=-fno-code
+expect_in_log "$scratch/repl-artifacts-no-code.log" "modules\? loaded" "cabal repl loaded the library with -fno-code"
+
+# A multi-repl session loads the library and the test suite that depends
+# on it as home units.
+printf ':type generatedAnswer\n:quit\n' | run_cabal "$scratch/repl-artifacts" "$scratch/repl-artifacts-multi.log" repl --enable-multi-repl lib:repl-artifacts test:answer-test
+expect_in_log "$scratch/repl-artifacts-multi.log" 'Compiling Generated .*interpreted' "the multi-repl interpreted the library's module"
+expect_in_log "$scratch/repl-artifacts-multi.log" 'ghci> generatedAnswer :: IO Int' "the multi-repl loaded the test suite with the library"
 
 # A build tool of another package stays available to GHCi's preprocessor.
 cp -r "$repository/test/fixtures/build-tool" "$scratch/repl-build-tool"

@@ -12,7 +12,7 @@ module CabalSandstone.BuildUnits
   ) where
 
 import Control.Exception (catch)
-import Control.Monad (forM, forM_, mfilter, unless)
+import Control.Monad (filterM, forM, forM_, mfilter, unless)
 import Control.Monad.IO.Class (liftIO)
 import Data.Traversable (for)
 import System.Nix.DerivedPath (SingleDerivedPath)
@@ -22,7 +22,7 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, getSymbolicLinkTarget, listDirectory, makeAbsolute, removeFile, removePathForcibly)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, doesFileExist, doesPathExist, getSymbolicLinkTarget, listDirectory, makeAbsolute, removeFile, removePathForcibly)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeExtension, takeFileName, (</>))
@@ -50,6 +50,7 @@ import Distribution.Client.Types (PackageLocation (..))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program (ghcProgram, lookupProgram, programPath)
 import Distribution.Simple.Program.Db (configuredPrograms)
+import Distribution.Simple.GHC.ReplCall (readReplCall)
 
 import Sandstone.CompileModules (storeNameify)
 import Sandstone.RemoteStore
@@ -64,7 +65,9 @@ import CabalSandstone.GeneratedDerivations (rebuildGeneratedDerivations)
 import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMap)
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
-import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, unitText)
+import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
+import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, replCallLink, replConfiguredLink, replExtraSourceObjectsLink, unitText)
+import CabalSandstone.UnitPlan (replCallErrorFileName, replCallFileName)
 import CabalSandstone.Tools
 
 -- | Keep an installed executable's store object alive. A symlink is its own
@@ -170,17 +173,49 @@ unitEnvironmentCommand = do
       }
   databaseEnvironment <- dependencyPackageDatabase sharedConfig installPlan buildPlan buildResult requestedUnit (environmentDirectory </> "package-db")
   toolchainEnvironment <- toolchainProgramDirectories sharedConfig environmentDirectory
-  let configurationEnvironment = mempty
-        { buildBackendConfigurationFile = Just (buildResult </> unitIdText </> "configuration" </> "setup-config")
-        , buildBackendConfiguredBuildTree = case purpose of
-            BuildBackendRepl -> Just (buildResult </> unitIdText </> "build")
-            BuildBackendTestBenchmark -> Nothing
-        , buildBackendHaddockDirectory =
-            if null (elabHaddockTargets unit)
-              then Nothing
-              else Just (buildResult </> unitIdText </> "build" </> "doc" </> "html")
-        }
+  let unitResult = buildResult </> unitIdText
+  isReplUnit <- isReplUnitResult unitResult
+  configurationEnvironment <- case purpose of
+    BuildBackendRepl | isReplUnit -> replCallEnvironment unitResult environmentDirectory
+    _ -> pure mempty
+      { buildBackendConfigurationFile = Just (unitResult </> "configuration" </> "setup-config")
+      , buildBackendConfiguredBuildTree = case purpose of
+          BuildBackendRepl -> Just (unitResult </> "build")
+          BuildBackendTestBenchmark -> Nothing
+      , buildBackendHaddockDirectory =
+          if null (elabHaddockTargets unit)
+            then Nothing
+            else Just (unitResult </> "build" </> "doc" </> "html")
+      }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
+
+-- | Whether a unit's entry in a build's result has what its repl reads,
+-- instead of its installed files.
+isReplUnitResult :: FilePath -> IO Bool
+isReplUnitResult unitResult = doesPathExist (unitResult </> replCallLink)
+
+-- | A repl unit's GHCi call and the store paths of what it reads, with
+-- links in the environment directory that keep them alive.
+replCallEnvironment :: FilePath -> FilePath -> IO BuildBackendEnvironment
+replCallEnvironment unitResult environmentDirectory = do
+  createDirectoryIfMissing True environmentDirectory
+  [configured, replCallDirectory, extraSourceObjects] <-
+    for [replConfiguredLink, replCallLink, replExtraSourceObjectsLink] $ \link -> do
+      target <- getSymbolicLinkTarget (unitResult </> link)
+      storePath <- either (\_ -> fail $ "the build's " <> link <> " is not in the Nix store: " <> target) pure $
+        storeObjectOf (T.pack target)
+      buildLinked (environmentDirectory </> link) (opaque storePath)
+  hasError <- doesFileExist (replCallDirectory </> replCallErrorFileName)
+  if hasError
+    then fail =<< readFile (replCallDirectory </> replCallErrorFileName)
+    else do
+      replCall <- either fail pure =<< readReplCall (replCallDirectory </> replCallFileName)
+      builtObjects <- readExtraSourceObjects extraSourceObjects
+      pure mempty
+        { buildBackendReplCall = Just replCall
+        , buildBackendReplBuildProducts = Just (configured </> "dist")
+        , buildBackendReplBuiltObjects = builtObjects
+        }
 
 -- | The directories of the plan's programs and the tools that the
 -- derivations use, with the user's PATH last. A repl wrapper uses the system's
@@ -217,7 +252,9 @@ dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, bui
         , Just dependencySpec <- [Map.lookup (elabUnitId dependency) buildPlanKeysByUnitId >>= (`Map.lookup` buildPlanSpecs)]
         , buildsLibrary dependencySpec
         ]
-  entryDirectories <- for dependencies $ \dependency -> do
+  -- A multi-repl session loads the other repl units as home units.
+  installedDependencies <- filterM (fmap not . isReplUnitResult . (buildResult </>) . T.unpack . unitText) dependencies
+  entryDirectories <- for installedDependencies $ \dependency -> do
     installedFiles <- getSymbolicLinkTarget (buildResult </> T.unpack (unitText dependency))
     storePath <- either (\_ -> fail $ "the build's " <> prettyShow dependency <> " is not in the Nix store: " <> installedFiles) pure $
       storeObjectOf (T.pack installedFiles)

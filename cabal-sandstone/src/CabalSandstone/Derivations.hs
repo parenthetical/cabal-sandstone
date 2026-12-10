@@ -15,6 +15,7 @@ module CabalSandstone.Derivations
   , configurationOutput
   , registrationOutput
   , headersOutput
+  , replCallOutput
   , rendered
   , parseDerivingPath
   , renderDerivingPath
@@ -249,6 +250,11 @@ registrationOutput = OutputName $ bad "registration"
 -- its @install-includes@, which its configured entry names.
 headersOutput :: OutputName
 headersOutput = OutputName $ bad "headers"
+
+-- | The output of a local unit's configure derivation with its GHCi call,
+-- which @Setup repl --write-repl-call@ writes.
+replCallOutput :: OutputName
+replCallOutput = OutputName $ bad "repl-call"
 
 builtOutput :: OutputName -> SingleDerivedPath -> SingleDerivedPath
 builtOutput outputName derivation = SingleDerivedPath_Built derivation outputName

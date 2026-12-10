@@ -13,6 +13,9 @@ module CabalSandstone.Project
   , libraryOutputsFor
   , packageSourceLines
   , unitText
+  , replConfiguredLink
+  , replCallLink
+  , replExtraSourceObjectsLink
   ) where
 
 import Control.Monad (mfilter)
@@ -128,18 +131,33 @@ parsePackageSources text = Map.fromList <$> traverse parseLine (fromArgumentLine
 data UnitDerivation
   = -- | A unit plan derivation, whose output is the unit's install
     -- derivation, and for a library its package database entry from
-    -- before it's built.
-    UnitPlanDerivation StorePath (Maybe SingleDerivedPath)
+    -- before it's built. A local unit also has what a repl reads.
+    UnitPlanDerivation StorePath (Maybe SingleDerivedPath) (Maybe ReplOutputs)
   | InstallDerivation StorePath
+
+-- | What a repl of a unit reads instead of its installed files. The
+-- result links each in a directory named after the unit.
+data ReplOutputs = ReplOutputs
+  { replConfigured :: SingleDerivedPath
+  , replCall :: SingleDerivedPath
+  , replExtraSourceObjects :: SingleDerivedPath
+  }
+
+-- | The names of the links to 'ReplOutputs' in a repl unit's directory of
+-- the result.
+replConfiguredLink, replCallLink, replExtraSourceObjectsLink :: FilePath
+replConfiguredLink = "configured"
+replCallLink = "repl-call"
+replExtraSourceObjectsLink = "extra-source-objects"
 
 installedUnit :: UnitDerivation -> SingleDerivedPath
 installedUnit = \case
-  UnitPlanDerivation plan _ -> built (built (opaque plan))
+  UnitPlanDerivation plan _ _ -> built (built (opaque plan))
   InstallDerivation install -> built (opaque install)
 
 unitDerivationPath :: UnitDerivation -> StorePath
 unitDerivationPath = \case
-  UnitPlanDerivation plan _ -> plan
+  UnitPlanDerivation plan _ _ -> plan
   InstallDerivation install -> install
 
 type UnitDerivations = Map PlanNodeKey UnitDerivation
@@ -391,13 +409,15 @@ projectBuilder = do
                   [ ( dependency
                     , derivation
                     , case derivation of
-                        UnitPlanDerivation plan (Just registration)
+                        UnitPlanDerivation plan (Just registration) _
                           | dependency `notElem` librariesToWaitFor -> Just (plan, registration)
                         _ -> Nothing
                     )
                   | (dependency, derivation) <- zip libraryDependencies dependencyDerivations
                   ]
                 isLibrary = buildsLibrary spec
+                -- A repl can only target a project's own packages.
+                writesReplCall = elabLocalToProject unit
                 buildTools = map installedUnit buildToolDerivations <> pkgConfigTools <> programOutputs unitLibraryOutputs
                 planArguments compatibility =
                   configureArguments compatibility installPlan sharedConfig unitLibraryOutputs unit
@@ -470,7 +490,7 @@ projectBuilder = do
                         ])
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> "-configured")
-                      (ValueOutputs (configurationOutput : if isLibrary then [registrationOutput, headersOutput] else []))
+                      (ValueOutputs (configurationOutput : [replCallOutput | writesReplCall] <> if isLibrary then [registrationOutput, headersOutput] else []))
                       ConfigureUnitBuilder
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
@@ -483,6 +503,7 @@ projectBuilder = do
                           , configureSystemDependencies = searchPathDependencies
                           , configureBuildType = buildType
                           , configureRegistrationUnitName = if isLibrary then Just unitName else Nothing
+                          , configureWritesReplCall = writesReplCall
                           }
                       )
                   -- Written from the plan when the plan knows its include
@@ -545,7 +566,15 @@ projectBuilder = do
                           , unitHaddockArguments = haddockArguments UnderstoodByThisProgram
                           }
                       )
-                  pure (UnitPlanDerivation plan plannedRegistration)
+                  let replOutputs =
+                        if writesReplCall
+                          then Just ReplOutputs
+                            { replConfigured = configured
+                            , replCall = builtOutput replCallOutput (opaque configureDerivation)
+                            , replExtraSourceObjects = extraSourceObjects
+                            }
+                          else Nothing
+                  pure (UnitPlanDerivation plan plannedRegistration replOutputs)
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> contextText (renderStorePath (unitDerivationPath derivation))
             modify $ Map.insert nodeKey derivation
             pure derivation
@@ -559,7 +588,20 @@ projectBuilder = do
     unitDerivations <- flip evalStateT Map.empty $
       traverse (\nodeKey -> (,) nodeKey <$> unitDerivation nodeKey) projectUnits
 
-    let installedUnits = [(unitIdOf nodeKey, installedUnit derivation) | (nodeKey, derivation) <- unitDerivations]
+    -- A repl unit's directory has what its GHCi call reads, and the repl
+    -- doesn't wait for the unit's compiles or link.
+    let unitLinkCommands nodeKey derivation = case derivation of
+          UnitPlanDerivation _ _ (Just ReplOutputs{replConfigured, replCall, replExtraSourceObjects})
+            | Just spec <- Map.lookup nodeKey configuredNodes
+            , not (null (elabReplTarget (buildSpecUnit spec))) ->
+                ("mkdir " <> unitLink)
+                  : [ "ln -s " <> rendered output <> textWithoutContext (" " <> unitLinkText <> "/" <> shellQuote (T.pack link))
+                    | (link, output) <- [(replConfiguredLink, replConfigured), (replCallLink, replCall), (replExtraSourceObjectsLink, replExtraSourceObjects)]
+                    ]
+          _ -> ["ln -s " <> rendered (installedUnit derivation) <> " " <> unitLink]
+          where
+            unitLinkText = "$out/" <> shellQuote (unitText (unitIdOf nodeKey))
+            unitLink = textWithoutContext unitLinkText
     Right linksDerivation <- insertDerivation remoteStoreOps $ ContextDerivation
       { contextDerivationName = bad linksName
       , contextDerivationOutputs = outputsFromList [out]
@@ -569,9 +611,7 @@ projectBuilder = do
           [ "-c"
           , bashBuilderScript $
               ["set -eu", "mkdir -p $out"]
-                <> [ "ln -s " <> rendered installed <> textWithoutContext (" $out/" <> shellQuote (unitText unitId))
-                   | (unitId, installed) <- installedUnits
-                   ]
+                <> concat [unitLinkCommands nodeKey derivation | (nodeKey, derivation) <- unitDerivations]
           ]
       , contextDerivationEnv = Map.fromList
           [ ("out", textWithoutContext $ renderPlaceholder $ createPlaceholder out)
