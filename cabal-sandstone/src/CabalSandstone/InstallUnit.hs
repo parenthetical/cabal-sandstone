@@ -44,11 +44,12 @@ import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatab
 import Distribution.Utils.Path (makeSymbolicPath, relativeSymbolicPath)
 import System.Directory
 import System.Environment (getEnv, setEnv)
-import System.FilePath ((</>))
+import System.FilePath (takeDirectory, (</>))
 import System.Process (callProcess)
 
 import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
+import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
 import CabalSandstone.SystemDependencies
 
 -- | What a package's own @Setup.hs@ is compiled against, when it states
@@ -92,9 +93,8 @@ data InstallInputs = InstallInputs
   -- build tree that they belong in. 'Nothing' for a unit that is built
   -- whole.
   , installCompiledSources :: Maybe ContextText
-  -- ^ For a unit that is built per module and has C, C++, assembly or
-  -- C-- sources: the directory tree with their objects, at their paths in
-  -- the package directory.
+  -- ^ For a unit that is built per module: the index of its extra-source
+  -- objects ("CabalSandstone.ExtraSourceObjects").
   , installInLibraryBuildType :: Maybe BuildType
   -- ^ The build type whose hooks the Cabal library runs in-process.
   -- 'Nothing' for a unit with a custom @Setup.hs@.
@@ -279,8 +279,11 @@ installUnitBuilder = do
   when isBuiltPerModule $ do
     createDirectoryIfMissing True outputDirectory
     callProcess "cp" ["-r", "--no-preserve=mode", compiledModules </> ".", outputDirectory </> "."]
-  unless (null compiledSources) $
-    callProcess "cp" ["-r", "--no-preserve=mode", compiledSources </> ".", "."]
+  unless (null compiledSources) $ do
+    extraSourceObjects <- readExtraSourceObjects compiledSources
+    forM_ extraSourceObjects $ \(objectPath, objectFile) -> do
+      createDirectoryIfMissing True (takeDirectory objectPath)
+      callProcess "cp" ["--no-preserve=mode", objectFile, objectPath]
   runSetup $
     ["build"]
       <> (if isBuiltPerModule then ["--haskell-modules-are-built", "--extra-sources-are-built"] else [])

@@ -76,6 +76,7 @@ data BuilderKind
   | PlannedRegistrationBuilder
   | PackageDatabaseBuilder
   | UnitPlanBuilder
+  | ExtraSourcesPlanBuilder
   | InstallUnitBuilder
   | PkgConfigModuleBuilder
   deriving (Eq, Ord, Show, Enum, Bounded)
@@ -96,6 +97,7 @@ builderKindName = \case
   PlannedRegistrationBuilder -> "planned-registration"
   PackageDatabaseBuilder -> "package-database"
   UnitPlanBuilder -> "unit-plan"
+  ExtraSourcesPlanBuilder -> "extra-sources-plan"
   InstallUnitBuilder -> "install-unit"
   PkgConfigModuleBuilder -> "pkg-config-module"
 
@@ -111,6 +113,7 @@ writtenBuilderKinds = \case
     , PlannedRegistrationBuilder
     , PackageDatabaseBuilder
     , UnitPlanBuilder
+    , ExtraSourcesPlanBuilder
     , InstallUnitBuilder
     , PkgConfigModuleBuilder
     ]

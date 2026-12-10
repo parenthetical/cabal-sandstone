@@ -37,6 +37,8 @@ library
     CabalSandstone.ProjectPlan
     CabalSandstone.SystemDependencies
     CabalSandstone.Tools
+    CabalSandstone.ExtraSourceObjects
+    CabalSandstone.ExtraSources
     CabalSandstone.UnitPlan
   build-depends:
     , aeson
@@ -129,6 +131,10 @@ executable cabal-sandstone-package-database
 executable cabal-sandstone-unit-plan
   import:           builder
   main-is:          unit-plan.hs
+
+executable cabal-sandstone-extra-sources-plan
+  import:           builder
+  main-is:          extra-sources-plan.hs
 
 executable cabal-sandstone-install-unit
   import:           builder

@@ -90,6 +90,7 @@ import System.Nix.Placeholder (createPlaceholder, renderPlaceholder)
 import CabalSandstone.BuildSpec
 import CabalSandstone.CompilerDescription (CompilerDescription (installedPackages), builderVerbosity, readCompilerDescription)
 import CabalSandstone.Derivations
+import CabalSandstone.ExtraSources (ExtraSourcesInputs (..), extraSourcesEnvironment)
 import CabalSandstone.LibraryMap
 import CabalSandstone.ModuleMap (plannedInterfaceDirectory)
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
@@ -504,6 +505,20 @@ projectBuilder = do
                               ]
                           pure (Just (built (opaque registration)))
                   let configured = built (opaque configureDerivation)
+                  Right extraSourcesDerivation <- lift $ insertDerivation remoteStoreOps $
+                    builderDerivation builders tools (unitName <> "-extra-sources.drv") (DerivationOutput []) ExtraSourcesPlanBuilder
+                      ( extraSourcesEnvironment ExtraSourcesInputs
+                          { extraSourcesGhc = ghcText
+                          , extraSourcesSkeleton = rendered skeleton
+                          , extraSourcesConfigured = rendered configured
+                          , extraSourcesInstalledPackageDatabase = built (opaque installedDatabase)
+                          , extraSourcesBuildTools = map rendered buildTools
+                          , extraSourcesPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
+                          , extraSourcesSystemDependencies = map renderStorePath systemDependencies
+                          , extraSourcesLibraryOutputs = map rendered libraryOutputInputs
+                          }
+                      )
+                  let extraSourceObjects = built (built (opaque extraSourcesDerivation))
                   Right plan <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> ".drv")
                       (DerivationOutput (if isLibrary then [modulesOutput] else []))
@@ -520,6 +535,7 @@ projectBuilder = do
                               ]
                           , unitPlannedPackageDatabase = rendered (built (opaque plannedDatabase))
                           , unitInstalledPackageDatabase = built (opaque installedDatabase)
+                          , unitExtraSourceObjects = extraSourceObjects
                           , unitBuildTools = map rendered buildTools
                           , unitPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
                           , unitSystemDependencies = map renderStorePath systemDependencies

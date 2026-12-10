@@ -47,7 +47,7 @@ import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTar
 import Distribution.Types.TargetInfo (TargetInfo (targetCLBI, targetComponent))
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Program.GHC (GhcCall, ghcCallArguments)
-import Distribution.Simple.Setup (ExtraSourceCommand (..), readCommandsFile)
+import Distribution.Simple.Setup (readCommandsFile)
 import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
 import Distribution.Simple.PackageDescription (readGenericPackageDescription)
@@ -68,6 +68,7 @@ import Sandstone.WriteDerivation (StoreOperations (..), bad, out)
 
 import CabalSandstone.CompilerDescription (builderVerbosity)
 import CabalSandstone.Derivations
+import CabalSandstone.ExtraSources (extraSourceCommandsName)
 import CabalSandstone.GhcArguments
 import CabalSandstone.InstallUnit
 import CabalSandstone.ModuleMap
@@ -101,6 +102,9 @@ data UnitPlanInputs = UnitPlanInputs
   -- ^ The package database of the installed dependencies, for the
   -- install derivation and the compile derivations that run code of
   -- the dependencies. The plan doesn't wait for it.
+  , unitExtraSourceObjects :: SingleDerivedPath
+  -- ^ The output of the unit's extra sources derivation, for the install
+  -- derivation. The plan doesn't wait for it.
   , unitBuildTools :: [ContextText]
   -- ^ The store paths of the installed executables that the unit needs
   -- to be built, such as a preprocessor.
@@ -138,6 +142,7 @@ unitPlanEnvironment inputs =
     )
   , ("plannedPackageDatabase", unitPlannedPackageDatabase inputs)
   , ("installedPackageDatabase", derivingPathText (unitInstalledPackageDatabase inputs))
+  , ("extraSourceObjects", derivingPathText (unitExtraSourceObjects inputs))
   , ("buildTools", argumentLines (unitBuildTools inputs))
   , ("pkgConfigDirectoryLists", argumentLines (unitPkgConfigDirectoryLists inputs))
   , ("systemDependencies", argumentLines (unitSystemDependencies inputs))
@@ -303,24 +308,6 @@ linkDependencyPackageDatabase database directory = do
 spliceCommandsName :: FilePath
 spliceCommandsName = "haskell-module-splice-commands"
 
--- | The file of the configure derivation's output with the compiler calls
--- of the unit's C, C++, assembly and C-- sources. Cabal writes it only for
--- a unit that has such sources.
-extraSourceCommandsName :: FilePath
-extraSourceCommandsName = "extra-source-commands"
-
--- | The compiler calls of a unit's extra sources, by source, one call
--- per way.
-readExtraSourceCommands :: FilePath -> IO [(FilePath, [ExtraSourceCommand])]
-readExtraSourceCommands configuredDirectory = do
-  let file = configuredDirectory </> extraSourceCommandsName
-  exists <- doesFileExist file
-  commands <- if exists then either fail pure =<< readCommandsFile file else pure []
-  pure
-    [ (source, filter ((== source) . extraSourceFile) commands)
-    | source <- List.nub (map extraSourceFile commands)
-    ]
-
 -- | Write a library's package database entry from before it is built.
 plannedRegistrationBuilder :: IO ()
 plannedRegistrationBuilder = do
@@ -340,8 +327,6 @@ unitPlanBuilder = do
   -- object with the repository's source.
   sourceDirectory <- T.pack <$> getEnv "source"
   skeletonDirectory <- T.pack <$> getEnv "skeleton"
-  skeleton <- either fail pure (storeObjectOf skeletonDirectory)
-  let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (contextText (renderStorePath skeleton))) skeletonDirectory)
   skeletonDirectoryText <- either fail pure (pathInStoreText skeletonDirectory)
   sourceDirectoryText <- either fail pure (pathInStoreText sourceDirectory)
   configuredDirectory <- getEnv "configured"
@@ -365,7 +350,7 @@ unitPlanBuilder = do
   pkgConfigDirectoryLists <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "pkgConfigDirectoryLists"
   systemDependencies <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "systemDependencies"
   libraryOutputs <- traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv "libraryOutputs"
-  extraSourceCommands <- readExtraSourceCommands configuredDirectory
+  extraSourceObjects <- either fail pure . parseDerivingPath . T.pack =<< getEnv "extraSourceObjects"
 
   dependencyMaps <- fmap Map.fromList $ for plannedDependencies $ \dependency -> do
     text <- T.readFile (T.unpack (contextText (plannedDependencyModules dependency)))
@@ -580,33 +565,6 @@ unitPlanBuilder = do
     moduleDrvs <- writeModuleDerivations (liftIO . T.putStrLn) storeDir remoteStoreOps options work sourcePathOf moduleInputsOf graph lookupVertex
     moduleTree <- writeModuleTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-modules") moduleDrvs
 
-    -- A source can include any file of the package, so it gets the
-    -- skeleton, which has every file but the Haskell modules' contents.
-    -- Its ghc call gets the dependencies' include directories, which only
-    -- their installed entries have.
-    let sourceOptions = options
-          { workingDirectoryEntries =
-              [ WorkingDirectoryEntry "." (opaque skeleton) skeletonSubpath
-              , WorkingDirectoryEntry "dist" (opaque sharedBuildDirectoryObject) ""
-              , installedPackageDatabaseEntry
-              ]
-          }
-    sourceDrvs <- for extraSourceCommands $ \(sourceFile, commands) -> do
-      sourceDrv <- writeSourceDerivation storeDir remoteStoreOps sourceOptions work sourceFile
-        [ SourceCompileCall
-            { sourceCompileArguments = callArguments (extraSourceCall command)
-            , sourceCompileObjectFile = T.pack (extraSourceObjectFile command)
-            }
-        | command <- commands
-        ]
-      liftIO $ T.putStrLn $ "compile " <> T.pack sourceFile <> ": " <> contextText (renderStorePath sourceDrv)
-      pure sourceDrv
-    sourceObjectTree <-
-      if null sourceDrvs
-        then pure Nothing
-        else Just . builtDerivation <$>
-          writeSourceObjectTreeDerivation storeDir remoteStoreOps options (bad $ installName <> "-sources") sourceDrvs
-
     let compiledModules = builtDerivation moduleTree
     Right installDrv <- insertDerivation remoteStoreOps $
       builderDerivation builders tools installName ValueOutput InstallUnitBuilder
@@ -622,7 +580,7 @@ unitPlanBuilder = do
                 , installedPackageDatabase = rendered installedPackageDatabase
                 }
             , installCompiledModules = Just (rendered compiledModules, outputDirectory)
-            , installCompiledSources = rendered <$> sourceObjectTree
+            , installCompiledSources = Just (rendered extraSourceObjects)
             , installInLibraryBuildType = Just buildType
             , installSetupDependencies = SetupDependencies [] Nothing
             , installBuildTools = map renderStorePath buildTools
