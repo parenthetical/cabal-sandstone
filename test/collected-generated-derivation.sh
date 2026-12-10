@@ -34,17 +34,22 @@ run_cabal() {
 run_cabal "$scratch/first.log" build all
 project_derivation=$(sed -n 's|^building \(/nix/store/[^^]*\)\^out\^out$|\1|p' "$scratch/first.log")
 
-# The project derivation's output, and the unit derivations that the unit
-# plans in its nested inputs generate.
+# The project derivation's output and the derivations that generated
+# derivations name as nested inputs, at every level: the unit plans'
+# install derivations and the extra sources derivations' indexes.
 generated_derivations() {
-  local project unit_plan
-  project=$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "$project_derivation^out")
-  echo "$project"
-  nix --extra-experimental-features "$nix_features" derivation show "$project" \
-    | grep -oE '"[a-z0-9]{32}-[^"]*\.drv\.drv":\{"dynamicOutputs":\{"out"' \
+  print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "$project_derivation^out")"
+}
+
+print_generated_derivations() {
+  local generated=$1 nested
+  echo "$generated"
+  nix --extra-experimental-features "$nix_features" derivation show "$generated" \
+    | { grep -oE '"[a-z0-9]{32}-[^"]*\.drv\.drv":\{"dynamicOutputs":\{"out"' || true; } \
     | sed 's/^"\([^"]*\)".*/\1/' \
-    | while read -r unit_plan; do
-        nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "/nix/store/$unit_plan^out"
+    | sort -u \
+    | while read -r nested; do
+        print_generated_derivations "$(nix --extra-experimental-features "$nix_features" build --no-link --print-out-paths "/nix/store/$nested^out")"
       done
 }
 
@@ -53,6 +58,10 @@ delete_generated_derivations() {
   derivations=$(generated_derivations)
   if [ "$(echo "$derivations" | wc -l)" -lt 2 ]; then
     echo "FAIL: expected the project derivation and a unit derivation, found: $derivations" >&2
+    exit 1
+  fi
+  if ! grep -q -- '-extra-sources\.drv$' <<<"$derivations"; then
+    echo "FAIL: expected an extra sources derivation's index, found: $derivations" >&2
     exit 1
   fi
   # shellcheck disable=SC2086
