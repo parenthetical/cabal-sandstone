@@ -107,8 +107,10 @@ import CabalSandstone.InstallUnit
 import CabalSandstone.UnitPlan
   ( ConfigureUnitInputs (..)
   , PlannedDependency (..)
+  , ReplCallInputs (..)
   , UnitPlanInputs (..)
   , configureUnitEnvironment
+  , replCallEnvironment
   , unitPlanEnvironment
   )
 
@@ -490,7 +492,7 @@ projectBuilder = do
                         ])
                   Right configureDerivation <- lift $ insertDerivation remoteStoreOps $
                     builderDerivation builders tools (unitName <> "-configured")
-                      (ValueOutputs (configurationOutput : [replCallOutput | writesReplCall] <> if isLibrary then [registrationOutput, headersOutput] else []))
+                      (ValueOutputs (configurationOutput : if isLibrary then [registrationOutput, headersOutput] else []))
                       ConfigureUnitBuilder
                       ( configureUnitEnvironment ConfigureUnitInputs
                           { configureGhc = ghcText
@@ -503,7 +505,6 @@ projectBuilder = do
                           , configureSystemDependencies = searchPathDependencies
                           , configureBuildType = buildType
                           , configureRegistrationUnitName = if isLibrary then Just unitName else Nothing
-                          , configureWritesReplCall = writesReplCall
                           }
                       )
                   -- Written from the plan when the plan knows its include
@@ -566,14 +567,28 @@ projectBuilder = do
                           , unitHaddockArguments = haddockArguments UnderstoodByThisProgram
                           }
                       )
-                  let replOutputs =
-                        if writesReplCall
-                          then Just ReplOutputs
-                            { replConfigured = configured
-                            , replCall = builtOutput replCallOutput (opaque configureDerivation)
-                            , replExtraSourceObjects = extraSourceObjects
-                            }
-                          else Nothing
+                  replOutputs <-
+                    if not writesReplCall
+                      then pure Nothing
+                      else do
+                        Right replCallDerivation <- lift $ insertDerivation remoteStoreOps $
+                          builderDerivation builders tools (unitName <> "-repl-call") ValueOutput ReplCallBuilder
+                            ( replCallEnvironment ReplCallInputs
+                                { replCallSkeleton = rendered skeleton
+                                , replCallConfigured = rendered configured
+                                , replCallConfiguration = rendered (builtOutput configurationOutput (opaque configureDerivation))
+                                , replCallPackageDatabase = rendered (built (opaque plannedDatabase))
+                                , replCallBuildTools = map rendered buildTools
+                                , replCallPkgConfigDirectoryLists = map rendered pkgConfigDirectoryLists
+                                , replCallSystemDependencies = searchPathDependencies
+                                , replCallBuildType = buildType
+                                }
+                            )
+                        pure $ Just ReplOutputs
+                          { replConfigured = configured
+                          , replCall = built (opaque replCallDerivation)
+                          , replExtraSourceObjects = extraSourceObjects
+                          }
                   pure (UnitPlanDerivation plan plannedRegistration replOutputs)
             liftIO $ T.putStrLn $ "unit " <> unitName <> ": " <> contextText (renderStorePath (unitDerivationPath derivation))
             modify $ Map.insert nodeKey derivation

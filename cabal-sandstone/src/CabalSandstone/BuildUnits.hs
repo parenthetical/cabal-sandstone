@@ -22,7 +22,7 @@ import Data.Map qualified as Map
 import Data.Set qualified as Set
 import Data.Text qualified as T
 import Data.Text.IO qualified as T
-import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, doesFileExist, doesPathExist, getSymbolicLinkTarget, listDirectory, makeAbsolute, removeFile, removePathForcibly)
+import System.Directory (canonicalizePath, copyFile, createDirectoryIfMissing, createFileLink, doesPathExist, getSymbolicLinkTarget, listDirectory, makeAbsolute, removeFile, removePathForcibly)
 import System.Environment (lookupEnv)
 import System.Exit (ExitCode (ExitFailure), exitWith)
 import System.FilePath (dropTrailingPathSeparator, isAbsolute, normalise, takeDirectory, takeExtension, takeFileName, (</>))
@@ -67,7 +67,6 @@ import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, replCallLink, replConfiguredLink, replExtraSourceObjectsLink, unitText)
-import CabalSandstone.UnitPlan (replCallErrorFileName, replCallFileName)
 import CabalSandstone.Tools
 
 -- | Keep an installed executable's store object alive. A symlink is its own
@@ -199,23 +198,19 @@ isReplUnitResult unitResult = doesPathExist (unitResult </> replCallLink)
 replCallEnvironment :: FilePath -> FilePath -> IO BuildBackendEnvironment
 replCallEnvironment unitResult environmentDirectory = do
   createDirectoryIfMissing True environmentDirectory
-  [configured, replCallDirectory, extraSourceObjects] <-
+  [configured, replCallFile, extraSourceObjects] <-
     for [replConfiguredLink, replCallLink, replExtraSourceObjectsLink] $ \link -> do
       target <- getSymbolicLinkTarget (unitResult </> link)
       storePath <- either (\_ -> fail $ "the build's " <> link <> " is not in the Nix store: " <> target) pure $
         storeObjectOf (T.pack target)
       buildLinked (environmentDirectory </> link) (opaque storePath)
-  hasError <- doesFileExist (replCallDirectory </> replCallErrorFileName)
-  if hasError
-    then fail =<< readFile (replCallDirectory </> replCallErrorFileName)
-    else do
-      replCall <- either fail pure =<< readReplCall (replCallDirectory </> replCallFileName)
-      builtObjects <- readExtraSourceObjects extraSourceObjects
-      pure mempty
-        { buildBackendReplCall = Just replCall
-        , buildBackendReplBuildProducts = Just (configured </> "dist")
-        , buildBackendReplBuiltObjects = builtObjects
-        }
+  replCall <- either fail pure =<< readReplCall replCallFile
+  builtObjects <- readExtraSourceObjects extraSourceObjects
+  pure mempty
+    { buildBackendReplCall = Just replCall
+    , buildBackendReplBuildProducts = Just (configured </> "dist")
+    , buildBackendReplBuiltObjects = builtObjects
+    }
 
 -- | The directories of the plan's programs and the tools that the
 -- derivations use, with the user's PATH last. A repl wrapper uses the system's

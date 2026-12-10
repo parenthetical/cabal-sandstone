@@ -13,12 +13,12 @@ module CabalSandstone.UnitPlan
   , plannedRegistrationBuilder
   , configureUnitEnvironment
   , ConfigureUnitInputs (..)
-  , replCallFileName
-  , replCallErrorFileName
+  , replCallBuilder
+  , replCallEnvironment
+  , ReplCallInputs (..)
   , PlannedDependency (..)
   ) where
 
-import Control.Exception (SomeException, try)
 import Control.Monad (forM_, unless, when)
 import Control.Monad.IO.Class (liftIO)
 import Data.ByteString qualified as BS
@@ -57,7 +57,7 @@ import Distribution.Simple.PackageDescription (readGenericPackageDescription)
 import Distribution.Utils.Path (getSymbolicPath, makeSymbolicPath)
 import Distribution.Verbosity (defaultVerbosityHandles, mkVerbosity, silent)
 import System.Directory
-import System.Environment (getEnv, lookupEnv)
+import System.Environment (getEnv)
 import System.FilePath (normalise, takeDirectory, takeExtension, (</>))
 import System.Nix.DerivedPath (SingleDerivedPath)
 import Sandstone.StringContext (ContextText, contextText, textWithoutContext)
@@ -177,8 +177,6 @@ data ConfigureUnitInputs = ConfigureUnitInputs
   , configureRegistrationUnitName :: Maybe Text
   -- ^ For a library: the name of its package database entry, which the
   -- derivation writes to its @registration@ output.
-  , configureWritesReplCall :: Bool
-  -- ^ Write the unit's GHCi call to the @repl-call@ output.
   }
 
 -- | The variables of a configure derivation. The package database's
@@ -199,8 +197,6 @@ configureUnitEnvironment inputs =
   , ("buildType", textWithoutContext (T.pack (prettyShow (configureBuildType inputs))))
   , ("registrationUnitName", maybe "" textWithoutContext (configureRegistrationUnitName inputs))
   ]
-    -- Only for local units, so the other units' derivations stay the same.
-    <> [("writesReplCall", "1") | configureWritesReplCall inputs]
 
 -- | Configure a unit on its package's skeleton and write its compiler
 -- calls. The output has the configured build directory, without the
@@ -225,7 +221,6 @@ configureUnitBuilder = do
   outputPath <- getEnv "out"
   configurationPath <- getEnv "configuration"
   registrationUnitName <- getEnv "registrationUnitName"
-  writesReplCall <- maybe False (not . null) <$> lookupEnv "writesReplCall"
   buildTop <- getEnv "NIX_BUILD_TOP"
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
@@ -267,30 +262,68 @@ configureUnitBuilder = do
   hasExtraSourceCommands <- doesFileExist extraSourceCommandsFile
   when hasExtraSourceCommands $
     copyFile extraSourceCommandsFile (outputPath </> extraSourceCommandsName)
-  -- After the copy of dist, since Setup repl adds the internal package
-  -- database to it.
-  when writesReplCall $ do
-    replCallPath <- getEnv "repl-call"
-    writeReplCallOutput buildType work replCallPath
   unless (null registrationUnitName) $ do
     registrationPath <- getEnv "registration"
     headersPath <- getEnv "headers"
     withCurrentDirectory work $
       writeConfiguredRegistration registrationUnitName registrationPath headersPath
 
--- | Write the unit's GHCi call to @repl-call@ in the output, or @error@
--- when Setup repl fails, so the configure derivation still succeeds and the
--- repl reports the error.
-writeReplCallOutput :: BuildType -> FilePath -> FilePath -> IO ()
-writeReplCallOutput buildType work outputPath = do
-  createDirectoryIfMissing True outputPath
-  replCallResult <- try $ withCurrentDirectory work $
-    runCabalWithHooks buildType ["repl", "--write-repl-call=" <> T.pack (outputPath </> replCallFileName)]
-  case replCallResult of
-    Right () -> pure ()
-    Left (failure :: SomeException) ->
-      writeFile (outputPath </> replCallErrorFileName) $
-        "Setup repl failed in the configure derivation (" <> show failure <> "); its log has the error.\n"
+data ReplCallInputs = ReplCallInputs
+  { replCallSkeleton :: ContextText
+  , replCallConfigured :: ContextText
+  -- ^ The output of the unit's configure derivation, with its build
+  -- directory.
+  , replCallConfiguration :: ContextText
+  -- ^ The configure derivation's output with the configuration.
+  , replCallPackageDatabase :: ContextText
+  -- ^ The package database that the unit was configured against.
+  , replCallBuildTools :: [ContextText]
+  , replCallPkgConfigDirectoryLists :: [ContextText]
+  , replCallSystemDependencies :: [ContextText]
+  , replCallBuildType :: BuildType
+  }
+
+replCallEnvironment :: ReplCallInputs -> [(Text, ContextText)]
+replCallEnvironment inputs =
+  [ ("skeleton", replCallSkeleton inputs)
+  , ("configured", replCallConfigured inputs)
+  , ("configuration", replCallConfiguration inputs)
+  , ("packageDatabase", replCallPackageDatabase inputs)
+  , ("buildTools", argumentLines (replCallBuildTools inputs))
+  , ("pkgConfigDirectoryLists", argumentLines (replCallPkgConfigDirectoryLists inputs))
+  , ("systemDependencies", argumentLines (replCallSystemDependencies inputs))
+  , ("buildType", textWithoutContext (T.pack (prettyShow (replCallBuildType inputs))))
+  ]
+
+-- | Write a unit's GHCi call to @$out@ with @Setup repl --write-repl-call@,
+-- on the configured unit. Only a repl builds it, so @cabal build@ doesn't
+-- run Setup repl.
+replCallBuilder :: IO ()
+replCallBuilder = do
+  skeleton <- getEnv "skeleton"
+  configuredDirectory <- getEnv "configured"
+  configurationDirectory <- getEnv "configuration"
+  packageDatabase <- getEnv "packageDatabase"
+  buildTools <- fromArgumentLines . T.pack <$> getEnv "buildTools"
+  pkgConfigDirectoryLists <- fromArgumentLines . T.pack <$> getEnv "pkgConfigDirectoryLists"
+  systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
+  coreutilsPath <- T.pack <$> getEnv "coreutils"
+  configureScriptTools <- T.pack <$> getEnv "configureScriptTools"
+  buildType <- parseBuildType =<< getEnv "buildType"
+  outputPath <- getEnv "out"
+  buildTop <- getEnv "NIX_BUILD_TOP"
+  let work = buildTop </> "work"
+  useProgramsAndSystemDependencies
+    (firstProgramDirectories coreutilsPath configureScriptTools (Just buildType))
+    buildTools pkgConfigDirectoryLists systemDependencies
+  callProcess "cp" ["-r", "--no-preserve=mode", skeleton, work]
+  -- Copied after the skeleton, so the configuration is newer than the
+  -- package description and Setup doesn't configure again.
+  callProcess "cp" ["-rT", "--no-preserve=mode", configuredDirectory </> "dist", work </> "dist"]
+  copyFile (configurationDirectory </> "setup-config") (work </> "dist" </> "setup-config")
+  linkDependencyPackageDatabase packageDatabase work
+  withCurrentDirectory work $
+    runCabalWithHooks buildType ["repl", "--write-repl-call=" <> T.pack outputPath]
 
 -- | Write a library's package database entry from its configuration, before
 -- it's built, and copy its @install-includes@ to the headers output. The
@@ -329,12 +362,6 @@ linkDependencyPackageDatabase database directory = do
   let link = directory </> T.unpack dependencyPackageDatabase
   createDirectoryIfMissing True (takeDirectory link)
   createDirectoryLink database link
-
--- | The files of the configure derivation's @repl-call@ output: the
--- 'ReplCall', or why Setup repl failed.
-replCallFileName, replCallErrorFileName :: FilePath
-replCallFileName = "repl-call"
-replCallErrorFileName = "error"
 
 -- | Cabal's calls for the unit's modules when they have splices, which
 -- also build objects in the compiler's own way for the splices to load.

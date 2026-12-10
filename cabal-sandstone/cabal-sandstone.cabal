@@ -136,6 +136,10 @@ executable cabal-sandstone-extra-sources-plan
   import:           builder
   main-is:          extra-sources-plan.hs
 
+executable cabal-sandstone-repl-call
+  import:           builder
+  main-is:          repl-call.hs
+
 executable cabal-sandstone-install-unit
   import:           builder
   main-is:          install-unit.hs

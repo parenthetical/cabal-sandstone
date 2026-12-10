@@ -134,6 +134,11 @@ echo "ok: cabal stopped on -w"
 
 run_cabal "$scratch/project" "$scratch/first.log" build all
 expect_compiled "$scratch/first.log" "Main Report Report.Internal Shapes Shapes.Area "
+if grep -q -- "-repl-call\.drv'" "$scratch/first.log"; then
+  echo "FAIL: cabal build ran Setup repl" >&2
+  exit 1
+fi
+echo "ok: cabal build didn't run Setup repl"
 expect_one_command_result "$scratch/project"
 garbage_collector_roots=$(nix-store --gc --print-roots)
 unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
