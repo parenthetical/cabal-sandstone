@@ -4943,9 +4943,9 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   protocol, the lock file update in the backend, and a test in
   [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] that checks that
   =dist-newstyle/src= doesn't exist after the build.
-- *Repl's build trees in the store, not in =dist-newstyle=.* Three of
-  the four steps of the target design below are done (2026-12-10); install
-  outputs still keep their =build= tree. Added 2026-12-10. A project with one library and twenty test suites had
+- *Repl's build trees in the store, not in =dist-newstyle=.* Done on
+  2026-12-10 with the steps of the target design below. Added
+  2026-12-10. A project with one library and twenty test suites had
   a 659 MB =dist-newstyle= after a multi-target repl (ghcid) with our
   backend, although every unit was built in the store:
   - 596 MB were the twenty test executables, 42 MB each because GHC links
@@ -5196,7 +5196,13 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
         extra-sources fixture's =c-main= fails, as plain cabal's does.
       - Install outputs drop the =build= tree and the second copy of
         test and benchmark executables, and haddock's tree moves to
-        =share/doc=. Separate, since it touches tests and haddock.
+        =share/doc=. Separate, since it touches tests and haddock. Done
+        ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::4d2956bbecd27115ee504c5fca02446712eb81ee][4d2956b]]) for units built per module;
+        units built whole keep the tree, which their host repl copies.
+        Haddock's tree is =share/doc/html= in Cabal's =dist/doc/html=
+        layout. Not checked: whether =Setup copy= also installs a
+        library's documentation to its =htmldir=, which would be a second
+        copy of it.
       - Later, not part of this work: compiled code from Nix, the
         =--repl-multi-file= path for custom Setups, the GHC proposal.
     - Tests: the repl checks of [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] (library,
@@ -5276,6 +5282,18 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     for a derivation's environment.
   - Include superseded source objects in the deletion of superseded
     outputs (the item below).
+  - The skeleton is a workaround, not a design (the user, 2026-12-10). It
+    exists because Cabal's steps take the package directory and check
+    that module files exist instead of stating what they read: configure,
+    =Setup build= while preprocessing and linking, and =Setup repl=. The
+    backend gives them a copy with the modules emptied. It is also
+    imprecise: it keeps every other file whole, so an edit of any C file
+    or header configures the unit again and compiles all of its extra
+    sources ([[file:test/extra-sources.sh][test/extra-sources.sh]] checks that). The fix is in the fork:
+    each Cabal step states the files it reads and runs with only those
+    present, taking the module list from the package description where
+    it only needs the names. With the sources as a file per store
+    object, each derivation then gets exactly its inputs.
 - *Deleting superseded outputs after a build.* Not done yet; added
   2026-12-10. Every build that changes a library writes new outputs for
   its dependents, and the old ones stay until a garbage collection: with
