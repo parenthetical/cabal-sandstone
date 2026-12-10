@@ -3,10 +3,10 @@
     "cabal-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1796906294,
-        "narHash": "sha256-tQAAoM/813jLvRJFaiDZFPuVxiwIOIYhXwJXmXNR2aE=",
+        "lastModified": 1796923145,
+        "narHash": "sha256-/8HB9hUrSXUCUGG5fwe1t/96/ft/JGDEvI4Y+bXhi8M=",
         "ref": "cabal-graph-planning",
-        "rev": "419f5534329ff18a4d79028e4cd360b42101a7cc",
+        "rev": "29e38cd79ca0db5475475f12dafb320276124bdf",
         "shallow": true,
         "type": "git",
         "url": "https://github.com/parenthetical/cabal"
