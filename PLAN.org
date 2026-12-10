@@ -72,7 +72,7 @@ first. The branch is pushed, and the flake's =hnix-store-source= names it
 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::51131b0b0db0be923e264715beec9d128cce84f1][51131b0]]).
 
 - Text with string context: =Sandstone.StringContext=
-  ([[file:sandstone/src/Sandstone/StringContext.hs][StringContext.hs]]) has =StringContextElem=, which mirrors Nix's
+  ([[file:sandstone/sandstone/src/Sandstone/StringContext.hs][StringContext.hs]]) has =StringContextElem=, which mirrors Nix's
   =NixStringContextElem= ([[file:hnix-store/upstream-nix/src/libexpr/include/nix/expr/value/context.hh][context.hh]]) and reads and writes Nix's text form, =ContextText=, and
   =derivationFromContext=, which takes a derivation's inputs from the
   context of its builder, args and env. sandstone's =insertDerivation=
@@ -151,7 +151,7 @@ instances ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::4
   parsers don't see =.p_o= or =.p_hi=.
 - A compile derivation runs each of a module's calls in Cabal's order
   and copies the object and interface of every way ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::0179d8b4f6f13b30ce3d7cc3e5731b7ce903606c][0179d8b]]).
-  sandstone's =ModuleCompileCall= ([[file:sandstone/src/Sandstone/CompileModules.hs::121][CompileModules.hs:121]]) has the
+  sandstone's =ModuleCompileCall= ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::121][CompileModules.hs:121]]) has the
   flags and the suffixes, so the script doesn't parse =-osuf=, =-hisuf=
   and =-dynamic-too=. Profiling works: [[file:test/profiling.sh][test/profiling.sh]] builds the
   two-packages fixture with =profiling: True= and runs the executable
@@ -1945,7 +1945,7 @@ Argument list too long". A compile derivation runs =bash -c SCRIPT=, and
 for =Paths_haskell_language_server= the script is 132,323 bytes; Linux
 limits one argument to 131,072 bytes (=MAX_ARG_STRLEN=), however much
 room the whole list has (=ARG_MAX= is 2.5 MB here). Sandstone's
-=writeModuleDerivation= ([[file:sandstone/src/Sandstone/CompileModules.hs::207][CompileModules.hs:207]]) passes interfaces as
+=writeModuleDerivation= ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::207][CompileModules.hs:207]]) passes interfaces as
 separate arguments already, so they don't grow the script, but writes a
 =mkdir= and a =cp= line into it for every working directory entry (here
 the package databases of 209 dependencies) and all GHC flags (a
@@ -2059,7 +2059,7 @@ build.
   their own.
 - *A module name that isn't ASCII.* A module =Ärger=: =storeNameify= keeps
   the =Ä=, sandstone can't add a store object with that name, and the
-  unit plan fails on a pattern match at [[file:sandstone/src/Sandstone/CompileModules.hs::164][CompileModules.hs:164]]. Fix:
+  unit plan fails on a pattern match at [[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::188][CompileModules.hs:188]]. Fix:
   store names of ASCII characters only, by hnix-store's validator.
 - *A module name with an apostrophe.* A module =Helper'=: the compile
   derivation's script copies =dist/build/.../Helper'.o= without quotes,
@@ -2359,7 +2359,7 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
 - *=-fno-code=.* =cabal build --ghc-options=-fno-code=, which type-checks
   without generating code, fails: the flag reaches every module's compile
   derivation, whose script copies the object file to an output
-  ([[file:sandstone/src/Sandstone/CompileModules.hs::240][CompileModules.hs:240]]), and GHC wrote none. Plain cabal fails too, as
+  ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::212][CompileModules.hs:212]]), and GHC wrote none. Plain cabal fails too, as
   tried on 2026-11-27 with a library and an executable: Cabal links the
   library anyway, and GHC gets no input files. So it isn't a gap in
   parity with cabal. Cabal itself uses =-fno-code= only for Backpack's
@@ -2520,7 +2520,7 @@ succeeded fail with signal 9. Under load =cp= is more likely to be
 preempted between the =close= and the exit, which is why the kills came
 with parallel builds. The Nix bug is under [[#upstream-bugs][upstream bugs]].
 - The fix: every =bash -c= builder script ends with the builtin =true=
-  (=bashBuilderScript=, [[file:sandstone/src/Sandstone/WriteDerivation.hs::244][WriteDerivation.hs:244]]), so bash runs the last
+  (=bashBuilderScript=, [[file:sandstone/sandstone/src/Sandstone/WriteDerivation.hs::247][WriteDerivation.hs:247]]), so bash runs the last
   command as a child and stays the builder. Bash doesn't close its
   standard output before =exit_group=, so the log's EOF comes while the
   builder exits, and the kernel ignores a kill of an exiting process. A
@@ -3067,7 +3067,7 @@ Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
 - =splitPackageImports= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::102][GhcArguments.hs:102]]) recovers the importing module and
   the dependency's unit from interface paths under
   =sandstone-dependencies/UNIT/interfaces=.
-- sandstone's Makefile parser ([[file:sandstone/src/Sandstone/GhcMakefile/Parse.hs::23][Parse.hs:23]]), which doesn't know
+- sandstone's Makefile parser ([[file:sandstone/sandstone/src/Sandstone/GhcMakefile/Parse.hs::23][Parse.hs:23]]), which doesn't know
   =.hsig= files.
 - Empty interface files for planned dependencies ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::395][UnitPlan.hs:395]]) let
   =ghc -M= find their modules. Plugins break it ([[#problem-annotations][their problem]]). A =ghc -M=
@@ -3080,8 +3080,8 @@ Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
 
 GHC's file names:
 - Object, interface, boot and stub file names and suffixes, in the
-  compile derivation's script ([[file:sandstone/src/Sandstone/CompileModules.hs::181][CompileModules.hs:181]]) and
-  [[file:sandstone/src/Sandstone/GhcMakefile/Graph.hs::36][Graph.hs:36]]. GHC has =mkObjPath=, =mkHiPath= and =mkStubPaths=
+  compile derivation's script ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::203][CompileModules.hs:203]]) and
+  [[file:sandstone/sandstone/src/Sandstone/GhcMakefile/Graph.hs::36][Graph.hs:36]]. GHC has =mkObjPath=, =mkHiPath= and =mkStubPaths=
   (=GHC/Unit/Finder.hs=). The script copies the object and interface of
   each way, by the suffixes that the tool takes from the call's options
   with GHC's defaults (=callOutputs=, [[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::114][GhcArguments.hs:114]]), and loses
@@ -3223,7 +3223,7 @@ Common libraries:
   ([[file:cabal-sandstone/src/CabalSandstone/PackageIndex.hs::99][PackageIndex.hs:99]]), and the line protocol between the fork's
   =BuildBackend.hs= and the tool's =BuildUnits.hs=, which a tab in a path
   breaks. aeson is a dependency already.
-- =shellQuote= ([[file:sandstone/src/Sandstone/CompileModules.hs::480][CompileModules.hs:480]]) quotes the values of generated
+- =shellQuote= ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::488][CompileModules.hs:488]]) quotes the values of generated
   scripts. Module paths went in unquoted, which broke on a module name
   with an apostrophe ([[#code-reading-bugs][a bug]]); sandstone's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::af2153860381f55bb15bcf14f2c573bbd6c8af2e][af21538]] quotes them. Passing
   paths as arguments or structured attributes would avoid quoting.
@@ -3491,7 +3491,7 @@ So most of the time goes to the daemon.
 The builder inserts each unit's derivations, about six for a Hackage unit
 and four for a local one, some 870 in all, though most of them already
 exist: only 82 were new in the clean build. sandstone inserts them with
-=addToStoreScanning= ([[file:sandstone/src/Sandstone/RemoteStore.hs::111][RemoteStore.hs:111]]), which makes the daemon scan
+=addToStoreScanning= ([[file:sandstone/sandstone/src/Sandstone/RemoteStore.hs::111][RemoteStore.hs:111]]), which makes the daemon scan
 the derivation for references to every path that the build may refer
 to, before it looks whether the derivation exists ([[#upstream-bugs][a Nix deficiency]]).
 For the project derivation, that is its input closure of 16,212 paths:
@@ -3721,7 +3721,7 @@ passes and no =DerivationResolutionGoal=.
   the plan's program paths as inputs
   ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::194][programStoreObjects]], [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]]), and
   sandstone fails when the path of a derivation it adds differs from the
-  one its inputs give ([[file:sandstone/src/Sandstone/RemoteStore.hs::192][requireInputsAsReferences]],
+  one its inputs give (=requireInputsAsReferences= in
   [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::45c9c483ac411b60116d33bec660d8e7f9de3fb2][45c9c48]]). *Potential upstream issue (Nix):* the realisation is
   registered under one path and looked up under another. Nix could look
   it up under the file's path for a derivation that it doesn't resolve,
@@ -4630,7 +4630,7 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   every file of every local package, and the build command also the
   planning inputs, into a temporary directory and added the copies to
   the store. Both now stream each directory to the daemon as a NAR with
-  =insertDirectoryWithListedFiles= ([[file:sandstone/src/Sandstone/RemoteStore.hs][RemoteStore.hs]]), whose =NarEffects= list
+  =insertDirectoryWithListedFiles= ([[file:sandstone/sandstone/src/Sandstone/RemoteStore.hs][RemoteStore.hs]]), whose =NarEffects= list
   only the given files and the directories on their paths, and follow
   symlinks as =copyFile= did: what Nix does for =builtins.path= and a
   =path:= flake, without state of our own. The source store paths of a
@@ -4738,7 +4738,7 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Modules.hs::351][Modules.hs:351]]). Make that copy a real-compile side effect and expose the
       HPC directories and duplication between ways as build data for the
       backend. A compile derivation currently returns only objects and
-      interfaces ([[file:sandstone/src/Sandstone/CompileModules.hs::214][CompileModules.hs:214]]), so extend =ModuleCompileCall= and the module
+      interfaces ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::232][CompileModules.hs:232]]), so extend =ModuleCompileCall= and the module
       tree to preserve the =.mix= files under each component's
       =extra-compilation-artifacts/hpc/WAY/mix=. Return the relevant built HPC
       layout for tests too; =unitEnvironmentCommand= currently returns the
