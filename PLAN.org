@@ -2733,8 +2733,17 @@ preferred over a workaround (the user, 2026-11-28).
   [[file:test/cabal-build-backend-pkg-config.sh][test/cabal-build-backend-pkg-config.sh]] failed until the resolver was built
   one level deep. Nix could catch =InvalidPath= there too, or check the
   output path that it takes from the trace. Not fixed yet; our Nix fork is [[file:nix-fork][nix-fork]].
+  The fix there: in =resolveDerivedPath= ([[file:nix-fork/src/libstore/misc.cc::402][misc.cc:402]]), throw
+  =MissingRealisation= when a resolved output is a derivation that isn't
+  valid, so the trampoline goal builds that level again. It helps the
+  machine's store only once the machine's daemon runs the fork.
   =build-units= works around it by building the nested inputs one level
-  deep and retrying ([[file:cabal-sandstone/src/CabalSandstone/GeneratedDerivations.hs][GeneratedDerivations.hs]]).
+  deep, one depth at a time and reading what each depth generated, and
+  retrying while it finds other deleted derivations
+  ([[file:cabal-sandstone/src/CabalSandstone/GeneratedDerivations.hs][GeneratedDerivations.hs]], [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::557306677e78fe8e995031141498f8841013ac13][5573066]]). A collection of the machine's
+  store on 2026-12-10 deleted a pkg-config resolver inside another
+  resolver and an extra sources index inside an install derivation, which
+  the single retry before that commit didn't reach.
 
 - *Nix: a builder that closes its output before it exits can fail with
   signal 9.* Once a builder's log reaches EOF, =unprepareBuild= kills
@@ -5293,11 +5302,16 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     for a derivation's environment.
   - Include superseded source objects in the deletion of superseded
     outputs (the item below).
-  - The skeleton is a workaround, not a design (the user, 2026-12-10). It
-    exists because Cabal's steps take the package directory and check
+  - The skeleton was a workaround, not a design (the user, 2026-12-10).
+    Its emptied module files are gone (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::419f5534329ff18a4d79028e4cd360b42101a7cc][419f553]],
+    [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ba2c84ecfdeac09f94ba97fe12582a50c32dbb88][ba2c84e]]): Cabal's configure takes a list of the package's files
+    (=--package-files=), and preprocessing and the =main-is= lookup find a
+    listed module there, so the skeleton leaves the modules out. Cabal's
+    steps still take the package directory, and the rest below holds. It
+    existed because Cabal's steps take the package directory and check
     that module files exist instead of stating what they read: configure,
     =Setup build= while preprocessing and linking, and =Setup repl=. The
-    backend gives them a copy with the modules emptied. It is also
+    backend gave them a copy with the modules emptied. It is also
     imprecise: it keeps every other file whole, so an edit of any C file
     or header configures the unit again and compiles all of its extra
     sources ([[file:test/extra-sources.sh][test/extra-sources.sh]] checks that). The fix is in the fork:
