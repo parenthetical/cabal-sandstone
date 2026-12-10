@@ -147,6 +147,13 @@ for unit_output in "$scratch/project/dist-newstyle/build-backend/result/"*; do
   fi
 done
 echo "ok: the install outputs don't have a build tree"
+built_report=$(readlink -f "$scratch/project/dist-newstyle/build-backend/result/report-0.1-inplace-report/bin/report")
+if ! grep -q -F ":exe:report at $built_report" "$scratch/first.log"; then
+  grep '^Built ' "$scratch/first.log" >&2 || true
+  echo "FAIL: cabal build didn't print where exe:report is, $built_report" >&2
+  exit 1
+fi
+echo "ok: cabal build printed where exe:report is"
 expect_one_command_result "$scratch/project"
 garbage_collector_roots=$(nix-store --gc --print-roots)
 unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
