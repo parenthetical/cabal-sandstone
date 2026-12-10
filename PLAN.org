@@ -5172,8 +5172,12 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
         =elabReplTarget=, which multi-repl's =InMemory= units have too; the
         project builder reads them. A repl unit's entry in the result is a
         directory with links to its configure output, its repl call and its
-        extra-source object index. A unit that =Setup repl= fails for gets
-        an =error= file in =repl-call=, so =cabal build= doesn't fail on it.
+        extra-source object index. Changed after review (the user,
+        2026-12-10, [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::c9f0143232c514524491bebf11d4356f145934a7][c9f0143]]): the repl call isn't an output of the
+        configure derivation, which made every =cabal build= run =Setup
+        repl=. A =repl-call= derivation per local unit runs only =Setup repl
+        --write-repl-call= on the configured unit, and only a repl builds
+        it.
       - =unit-environment= returns the record and its store paths, and the
         fork's host side renders it and starts GHCi, for one unit and for
         multi-repl, instead of copying the build tree and running =Setup
@@ -5258,9 +5262,18 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   - Write the skeleton on the host and send only it for a repl. The
     configure and extra sources derivations read the skeleton, not the
     modules, so a repl wouldn't need the source in the store at all.
-  - Add the sources per module instead of per package, so an edit writes
-    one file. The unit plan and the compile derivations would then take a
-    module's file instead of the package's directory.
+  - Add the sources per file instead of per package, so an edit writes
+    one file. The compile derivations already take one module's file each
+    ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs][CompileModules.hs]]). =build-units= would add each listed file as a
+    store object of its own, and the project derivation and the unit plan
+    would get a list of relative path and store path instead of a
+    directory, and make their working directories from it. The unit plan
+    still runs =ghc -M= over all modules, since an edit can change the
+    imports; it takes the module graph, each module's source file, its
+    CPP-included files and its imports of planned dependencies from it.
+    Not measured: one store path per file instead of per package, which
+    also makes garbage collection slower, and a list that may be too long
+    for a derivation's environment.
   - Include superseded source objects in the deletion of superseded
     outputs (the item below).
 - *Deleting superseded outputs after a build.* Not done yet; added
