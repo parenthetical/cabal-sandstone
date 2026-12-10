@@ -112,7 +112,7 @@ expect_one_command_result() {
 
 expect_backend_documentation() {
   local project=$1 relative_path=$2 marker=$3 documentation
-  documentation=$(find -L "$project/dist-newstyle/build-backend/result" -type f -path "*/build/doc/html/$relative_path" -print -quit)
+  documentation=$(find -L "$project/dist-newstyle/build-backend/result" -type f -path "*/share/doc/html/$relative_path" -print -quit)
   if [ -z "$documentation" ] || ! grep -R -q -F "$marker" "$(dirname "$documentation")"; then
     echo "FAIL: the backend did not return $relative_path with '$marker' in its component directory" >&2
     exit 1
@@ -139,6 +139,14 @@ if grep -q -- "-repl-call\.drv'" "$scratch/first.log"; then
   exit 1
 fi
 echo "ok: cabal build didn't run Setup repl"
+# The units are built per module, so their repls don't read a build tree.
+for unit_output in "$scratch/project/dist-newstyle/build-backend/result/"*; do
+  if [ -e "$unit_output/build" ]; then
+    echo "FAIL: $unit_output has a build tree" >&2
+    exit 1
+  fi
+done
+echo "ok: the install outputs don't have a build tree"
 expect_one_command_result "$scratch/project"
 garbage_collector_roots=$(nix-store --gc --print-roots)
 unit_links=$(find "$scratch/project/dist-newstyle/build-backend" -type l -lname '/nix/store/*')
@@ -188,7 +196,7 @@ expect_backend_documentation "$scratch/project" report/index.html "Report librar
 expect_backend_documentation "$scratch/project" report/report/index.html "Report executable documentation marker."
 expect_backend_documentation "$scratch/project" shapes/area/index.html "Area test documentation marker."
 expect_backend_documentation "$scratch/project" shapes/area-bench/index.html "Area benchmark documentation marker."
-hoogle=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/build/doc/html/report/report.txt' -print -quit)
+hoogle=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/share/doc/html/report/report.txt' -print -quit)
 [ -n "$hoogle" ] || { echo "FAIL: --haddock-hoogle did not produce report.txt" >&2; exit 1; }
 css=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -name '*.css' -exec grep -l -F '.backend-haddock-css-marker' {} +)
 [ -n "$css" ] || { echo "FAIL: --haddock-css did not use the requested stylesheet" >&2; exit 1; }
@@ -229,7 +237,7 @@ browser_index=$(cat "$scratch/browser-index")
 # names, not the link.
 build_result=$(readlink "$scratch/project/dist-newstyle/build-backend/result")
 case "$browser_index" in
-  "$build_result/"*"/build/doc/html/report/report/index.html") ;;
+  "$build_result/"*"/share/doc/html/report/report/index.html") ;;
   *) echo "FAIL: cabal opened $browser_index instead of the executable's returned index" >&2; exit 1 ;;
 esac
 [ -f "$browser_index" ] || { echo "FAIL: the returned browser index does not exist" >&2; exit 1; }

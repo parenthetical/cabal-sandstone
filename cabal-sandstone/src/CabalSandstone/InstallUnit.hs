@@ -19,6 +19,7 @@ module CabalSandstone.InstallUnit
   , firstProgramDirectories
   , configureArgumentsFor
   , useProgramsAndSystemDependencies
+  , haddockDirectory
   ) where
 
 import Control.Monad (forM_, mfilter, unless, when)
@@ -313,10 +314,20 @@ installUnitBuilder = do
         forM_ entries $ \entry -> copyFile (registration </> entry) (packageDb </> entry)
       else copyFile registration (packageDb </> T.unpack name <> ".conf")
 
-  -- REPL reuses generated sources and the objects of internal libraries and
-  -- C sources, which the configure derivation's dist tree doesn't have.
-  callProcess "cp" ["-r", "--no-preserve=mode", "dist", outputPath </> "build"]
+  -- In Cabal's layout, which cabal haddock presents. Setup copy installs
+  -- only a library's documentation.
+  unless (null haddockArguments) $ do
+    createDirectoryIfMissing True (outputPath </> "share" </> "doc")
+    callProcess "cp" ["-r", "--no-preserve=mode", "dist" </> "doc" </> "html", outputPath </> haddockDirectory]
+  -- A unit built whole has no repl call, so its repl copies this tree and
+  -- runs Setup repl on it.
+  unless isBuiltPerModule $
+    callProcess "cp" ["-r", "--no-preserve=mode", "dist", outputPath </> "build"]
   replaceInFiles (T.encodeUtf8 (T.pack prefix)) (T.encodeUtf8 (T.pack outputPath)) outputPath
+
+-- | The directory of an install output with the unit's documentation.
+haddockDirectory :: FilePath
+haddockDirectory = "share" </> "doc" </> "html"
 
 -- | Put the configure derivation's build directory and configuration in
 -- place, with the installed dependencies' package database instead of

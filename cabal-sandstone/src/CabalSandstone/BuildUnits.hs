@@ -66,6 +66,7 @@ import CabalSandstone.LibraryMap (LibraryMap, LibraryOutputs (..), readLibraryMa
 import CabalSandstone.PackageDatabase (packageDatabaseEnvironment)
 import CabalSandstone.PkgConfigMap (PkgConfigMap (..), pkgConfigResolver, readPkgConfigMap, resolvedPkgConfigDirectories)
 import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
+import CabalSandstone.InstallUnit (haddockDirectory)
 import CabalSandstone.Project (libraryOutputsFor, packageSourceLines, replCallLink, replConfiguredLink, replExtraSourceObjectsLink, unitText)
 import CabalSandstone.Tools
 
@@ -184,7 +185,7 @@ unitEnvironmentCommand = do
       , buildBackendHaddockDirectory =
           if null (elabHaddockTargets unit)
             then Nothing
-            else Just (unitResult </> "build" </> "doc" </> "html")
+            else Just (unitResult </> haddockDirectory)
       }
   LBS.putStr (structuredEncode (pkgConfigEnvironment <> libraryEnvironment <> databaseEnvironment <> toolchainEnvironment <> configurationEnvironment))
 

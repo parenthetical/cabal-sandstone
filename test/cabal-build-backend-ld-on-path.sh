@@ -96,7 +96,7 @@ echo "ok: cabal repl didn't run a compiler on PATH"
 
 (cd "$scratch/project" && "$cabal" haddock) > "$scratch/haddock.log" 2>&1 || { cat "$scratch/haddock.log"; exit 1; }
 expect_no_host_configure "$scratch/haddock.log"
-documentation=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/build/doc/html/simple-library/index.html' -print -quit)
+documentation=$(find -L "$scratch/project/dist-newstyle/build-backend/result" -type f -path '*/share/doc/html/simple-library/index.html' -print -quit)
 [ -n "$documentation" ] || { echo "FAIL: the backend did not return the library's documentation" >&2; exit 1; }
 echo "ok: cabal haddock didn't run a compiler on PATH"
 
