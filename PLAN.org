@@ -2463,23 +2463,29 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   2026-12-03). =test/run-tests.sh [-j JOBS] [TEST...]= runs tests
   in parallel, by default every test but the measurements ([[#next-parallel-tests][tests in
   parallel]]).
-- Typecheck the tool: ghcid in =nix-shell -A shell=, with a target such
-  as =--target=lib:cabal-sandstone=, since the root project has all the
-  forks' packages; add =--target=lib:cabal-install= and
-  =--target=lib:cabal-install-solver= for changes to the fork. The shell doesn't set =CABAL_BUILD_BACKEND=, which comes from the
-  user's home-manager environment, so a shell without it runs plain
-  cabal, and plain cabal in a =dist-newstyle= that the backend built
-  doesn't find the backend's units ([[#next-backend-mode-switch][switching between the backend and
-  plain cabal]]); give plain cabal a =--builddir= of its own. Or
-  =nix-build -A cabal-sandstone=. Start ghcid with =export TMPDIR=/tmp=
-  inside =--run=, since nix-shell sets its own: =ghcid-client start=
-  leaves ghcid running after =nix-shell --run= exits, and the shell's
-  temporary directory goes with the shell. The shell builds the fork
-  first, so a compile error in the fork makes the shell fail;
-  =nix-build -A cabal-fork= shows the error.
+- Typecheck the tool: ghcid through this repository's backend and
+  fork, a multi-repl of the three libraries, since the root project has
+  all the forks' packages. The backend builds the dependencies in Nix,
+  so nothing goes into cabal's store, and the =result-ghcid-*= links
+  keep the backend and the fork alive while ghcid runs. The first load
+  took 230 s on 2026-12-10, with the Nix builds; 233 modules. A compile
+  error in the fork makes the =nix-build= fail and shows the error.
   #+begin_src sh
-  nix-shell -A shell --run 'export TMPDIR=/tmp; unset CABAL_BUILD_BACKEND; ghcid-client start --target=lib:cabal-sandstone --target=lib:cabal-install --target=lib:cabal-install-solver'
+  backend=$(nix-build -A cabal-sandstone --out-link result-ghcid-backend)
+  fork=$(nix-build -A cabal-fork --out-link result-ghcid-cabal)
+  CABAL_BUILD_BACKEND=$backend/bin/cabal-sandstone-build-backend PATH=$fork/bin:$PATH \
+    ghcid-client start --target=lib:cabal-sandstone --target=lib:cabal-install --target=lib:cabal-install-solver
   #+end_src
+  Don't start it in =nix-shell -A shell=: the shell's
+  =ghc-9.14.1-with-packages/bin= has the fork's =cabal= without the
+  backend, ahead of the user's wrapper on =PATH=, so it runs plain cabal
+  whatever =CABAL_BUILD_BACKEND= says. Plain cabal builds what the
+  shell's package database lacks, such as =alex= for Cabal-syntax, into
+  =~/.local/state/cabal/store=, linked against that GHC with the user's
+  =executable-dynamic: True=. Nothing keeps that GHC alive, and its path
+  changes with every fork commit, so after a GC those entries fail to
+  load their libraries, under a store key that is the same for every
+  GHC with the same ABI.
 - The component plan's unit tests, with plain cabal in a build directory
   of its own:
   #+begin_src sh
