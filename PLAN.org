@@ -4934,6 +4934,101 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
   protocol, the lock file update in the backend, and a test in
   [[file:test/cabal-build-backend-source-repository.sh][cabal-build-backend-source-repository.sh]] that checks that
   =dist-newstyle/src= doesn't exist after the build.
+- *Repl's build trees in the store, not in =dist-newstyle=.* Not done yet;
+  added 2026-12-10. A project with one library and twenty test suites had
+  a 659 MB =dist-newstyle= after a multi-target repl (ghcid) with our
+  backend, although every unit was built in the store:
+  - 596 MB were the twenty test executables, 42 MB each because GHC links
+    Haskell libraries statically, and 36 MB the library's objects, =.a=
+    and =.so=. They are writable copies of the store outputs. For a repl
+    target, =unit-environment= returns the unit's =build= tree from its
+    install output ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::175][BuildUnits.hs:175]]), and =runBuildBackendUnitTargets=
+    deletes the unit's builddir and copies that tree into it
+    ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::950][UnpackedPackage.hs:950]]). Every repl replaces the copy, so it doesn't
+    grow, but it is as large as the store tree. =cabal test= doesn't copy;
+    it runs the executable in the store.
+  - The repl doesn't read most of it. GHCi loads the target from source and
+    needs the configuration, the generated sources (autogen, preprocessor
+    output), the objects of C sources and internal libraries, and the
+    internal libraries' =package.conf.inplace=. It doesn't need the linked
+    executable or the target library's own =.a= and =.so=.
+  - The install output keeps the whole =dist= tree for the repl
+    ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::315][InstallUnit.hs:315]]), for every unit, dependencies included, which are
+    never a repl target. In that project's result the =build= trees took
+    1142 MiB and the installed files (=lib=, =bin=) 881 MiB. A test
+    executable is there twice, in =bin= ([[file:cabal-sandstone/src/CabalSandstone/InstallUnit.hs::338][copyTestAndBenchmarkExecutables]])
+    and in =build=, and a library's =.so= is in =lib= and in =build=.
+  - The repl also builds the target unit whole first, Haskell modules and
+    link included, since its tree comes from the install output. Plain
+    cabal's repl builds only the target's dependencies.
+
+  Ways to fix it:
+  - *A tree of symlinks instead of a copy.* Directories stay real and
+    writable, files link into the store, as sandstone's compile scripts do
+    with =cp -rs=. Small, in =restoreBuildTreeAfterCreation=. It breaks on
+    Cabal's mtime checks: store files have mtime 1, so =Setup repl= finds
+    every preprocessor output older than its source ([[file:cabal/Cabal/src/Distribution/Simple/PreProcess.hs::341][PreProcess.hs:341]]) and
+    every C object older than its source ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/ExtraSources.hs::239][ExtraSources.hs:239]]), reruns them
+    on the host and fails to write through a link into the read-only
+    store. The copy hides this only because =copyFile= gives new mtimes.
+    Autogen files are fine: =rewriteFileLBS= writes only changed contents
+    and renames over the link ([[file:cabal/Cabal/src/Distribution/Simple/Utils.hs::2063][Utils.hs:2063]]). GHCi's =-odir=, =-hidir=
+    and =-hiedir= point into the tree; with =-fno-code= or interpreted code
+    GHCi doesn't write there, with =-fobject-code= or =-fwrite-interface=
+    it would overwrite linked files and fail. So this option also needs
+    the repl change below that skips preprocessing and extra sources.
+    The links need a GC root: a link in the unit's environment directory,
+    as its package database has, not only the result link that the next
+    =cabal build= of other targets replaces.
+  - *Copy only what the repl reads.* Leave out linked executables and the
+    target's own library archives. Still a copy, of objects and interfaces.
+  - *A read-only input tree in Cabal (the principled fix).* Cabal derives
+    every path of a unit (autogen, preprocessor output, objects, GHCi's
+    output directories, =setup-config=) from one =distPref=, so it reads
+    and writes the same tree. The fork change gives a =LocalBuildInfo= a
+    second root, the built tree: search paths, include paths, objects and
+    the internal package database come from it, and only what the repl
+    writes (=setup-config=, GHCi's output directories, response files)
+    goes to =distPref=. Both roots are the same for plain cabal. =Setup
+    repl= then skips preprocessors, autogen files, extra sources and the
+    =buildComponent= of internal dependencies ([[file:cabal/Cabal/src/Distribution/Simple/Build.hs::403][Build.hs:403]]) for a built
+    tree, as the build's =UseBuiltHaskellModules= and
+    =UseBuiltExtraSources= modes do ([[file:cabal/Cabal/src/Distribution/Simple/Setup.hs::205][Setup.hs:205]]), so the host doesn't
+    compile anything. On the backend side, a derivation per repl unit
+    gives the built tree: configure, preprocessors, autogen, extra sources
+    and internal libraries, without compiling or linking the unit's
+    Haskell modules. The repl then doesn't wait for the target's compile
+    and link, and install outputs drop their =build= trees. One choice is
+    left: GHCi loads up-to-date objects only from =-odir=; pointing =-odir=
+    at the built tree keeps that and rules out =-fobject-code=, a writable
+    =-odir= interprets every module.
+  - Further, in the same direction: run =Setup repl= in that derivation
+    with its output written to a file, as multi-repl does, and have cabal
+    only start GHCi with the returned arguments, the working directory
+    replaced by the host's checkout and the user's repl options appended.
+  - Medium for the symlink tree with the repl change, large for the input
+    tree. Test with a library with an =hsc2hs= source and a C source and a
+    test suite depending on it, and check that after =cabal repl= of both
+    =dist-newstyle= holds links and small files only.
+
+  Smaller items found at the same time:
+  - *Leftover =multi-out-*= directories.* Multi-repl makes a temporary
+    =multi-out-N= directory in =dist-newstyle= for the units' response
+    files ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::524][CmdRepl.hs:524]]). =withTempDirectoryEx= removes it on a normal
+    exit or an exception, not when the process is killed, as ghcid kills
+    the repl on a restart (not checked). There were 89 of 172–180 KB each.
+    Plain cabal does the same, so this is upstream cabal's: put the
+    directory under the system's temporary directory, or remove stale ones
+    at startup.
+  - *Dynamically linked test executables and benchmarks.* With
+    =executable-dynamic: True= each executable loads its dependencies'
+    =.so= files from the store, whose paths in its =RUNPATH= Nix records as
+    references, so the closure keeps them alive. Every edit of a library
+    relinks each of its test suites, and statically linked that writes
+    about 84 MB per suite to the store. The dependencies' outputs have
+    =.so= files; not tried with our backend.
+  - *=dist-newstyle/cache=* (12 MB there) is cabal's planning cache; see the
+    measurement step of the item above.
 - *Towards the graph.* Each record that the fork writes (=GhcCall=, the
   splice calls, the extra-source calls) is the command of a step;
   preprocessor runs, links, the =Setup.hs= compile and the components'
