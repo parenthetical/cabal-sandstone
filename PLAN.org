@@ -5018,9 +5018,8 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       returns the call. GHC runs it.
     - The Cabal change: a repl call as a value. =runReplOrWriteFlags=
       ([[file:cabal/Cabal/src/Distribution/Simple/GHC/Build/Link.hs::723][Link.hs:723]]) either runs GHCi or writes the rendered arguments to
-      the multi-repl directory. Instead, =Setup build= gets a
-      =--write-repl-call= option, next to =--write-haskell-module-commands=,
-      that writes a =Structured= record: the =GhcCall=
+      the multi-repl directory. A third case, a =--write-repl-call=FILE=
+      option of =Setup repl=, writes a =Structured= record instead: the =GhcCall=
       ([[file:cabal/Cabal/src/Distribution/Simple/Program/GHC.hs::699][GHC.hs:699]]) in interactive mode with all of the component's
       modules, plus the multi-repl extras (=-this-package-name=,
       =-hidden-module=, =-reexported-module=). Its paths are typed by
@@ -5040,9 +5039,10 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     - Derivations per repl unit:
       - The configure derivation ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::200][configureUnitBuilder]]) already runs
         =Setup configure= and =Setup build --write-haskell-module-commands=
-        on the skeleton, which preprocesses and writes autogen files. It
-        also passes =--write-repl-call= and puts the record in an output of
-        its own (=repl-call=).
+        on the skeleton, which preprocesses and writes autogen files. For
+        a local unit it then runs =Setup repl --write-repl-call= and puts
+        the record in an output of its own (=repl-call=). Dependencies
+        don't get it, so their configure derivations stay the same.
       - The extra-source compile derivations, unchanged.
       - The internal libraries and dependencies, as installed units in
         the dependency package database, unchanged.
@@ -5062,25 +5062,30 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       =Structured= encoding, as =build-units= and =unit-environment= do now;
       files only where Nix or GHC needs them.
       - cabal to =build-units= (standard input): the plan and the targets,
-        with the repl units marked, so the backend builds their repl tree
-        derivations instead of their install derivations. Standard output:
+        with the repl units marked, so the backend builds their configure
+        and extra-source derivations instead of their install derivations.
+        Multi-repl's local dependencies, which cabal marks =InMemory=, are
+        repl units too. Standard output:
         the result's store path, a root as today.
       - cabal to =unit-environment= (standard input): the
         =UnitEnvironmentRequest= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::325][BuildBackend.hs:325]]) with purpose
         =BuildBackendRepl=. Standard output: =BuildBackendEnvironment=
         ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/BuildBackend.hs::380][BuildBackend.hs:380]]) with the repl call record itself, read by
         the backend from the configure output, the store paths that its
-        build product paths resolve to, the dependency package database and
-        the program directories. The
+        build product paths resolve to (the configure output's =dist= for
+        the generated sources, and each extra-source object's compile
+        output by the object path that =extra-source-commands= names), the
+        dependency package database and the program directories. The
         configuration file and the configured build tree fields go away.
-      - Files that stay: the derivation outputs (the record, the tree);
+      - Files that stay: the derivation outputs;
         the GC root links in the unit's environment directory; for
         multi-repl, one response file per unit, since GHC takes a unit's
         arguments only as =-unit @FILE= ([[file:cabal/cabal-install/src/Distribution/Client/CmdRepl.hs::589][CmdRepl.hs:589]]), in a temporary
         directory that cabal removes.
     - On the host, per repl session: cabal renders each unit's record with
       the checkout as working directory, the build products in the store
-      and a writable output directory, appends the user's repl
+      and a writable output directory (the unit's dist directory, empty
+      unless the user passes =-fobject-code=), appends the user's repl
       options, and starts GHCi, with several =-unit= arguments for
       multi-repl. It doesn't read =setup-config=, run =Setup repl= or
       write into the unit's dist directory.
@@ -5130,11 +5135,35 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       =--write-repl-call=. A Cabal 3.12 or later =Setup= takes =repl
       --repl-multi-file=, so the derivation can run that and return the
       arguments as text, without typed roots; older ones keep the current
-      host path.
-  - Medium for the symlink tree with the repl change, large for the input
-    tree. Test with a library with an =hsc2hs= source and a C source and a
-    test suite depending on it, and check that after =cabal repl= of both
-    =dist-newstyle= holds links and small files only.
+      host path, so their install outputs keep the =build= tree.
+    - Steps, each committed once its tests pass:
+      - The fork's Cabal: the repl call record, =Setup repl
+        --write-repl-call= and the function that renders the record for
+        given roots.
+      - The backend: the configure derivation's =repl-call= output for
+        local units; =build-units= takes the repl marks and builds the repl
+        units' configure and extra-source derivations only.
+      - =unit-environment= returns the record and its store paths, and the
+        fork's host side renders it and starts GHCi, for one unit and for
+        multi-repl, instead of copying the build tree and running =Setup
+        repl=. The copy stays for units on the host path.
+      - Install outputs drop the =build= tree and the second copy of
+        test and benchmark executables, and haddock's tree moves to
+        =share/doc=. Separate, since it touches tests and haddock.
+      - Later, not part of this work: compiled code from Nix, the
+        =--repl-multi-file= path for custom Setups, the GHC proposal.
+    - Tests: the repl checks of [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] (library,
+      executable with an internal library, test and benchmark targets, an
+      older custom Setup, an =.hsc= source, C objects, =build-tool-depends=,
+      a second repl that builds nothing, the wrapper's =PATH=) and
+      [[file:test/cabal-build-backend-ld-on-path.sh][test/cabal-build-backend-ld-on-path.sh]], plus new checks: after
+      =cabal repl= the unit's dist directory has no copied build tree;
+      the first repl builds neither the target's compile nor its install
+      derivations; a module edit followed by a repl builds nothing;
+      =--repl-options=-fno-code= as ghcid passes it; a multi-repl of a
+      library and a test suite that depends on it, which isn't tested yet.
+      Those tests set =CABAL_DIR=, so a user's global =executable-dynamic=
+      doesn't reach them; check a project with dynamic executables by hand.
 
   Smaller items found at the same time:
   - *Leftover =multi-out-*= directories.* Multi-repl makes a temporary
@@ -5159,6 +5188,13 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
     the test suite's install output is 328 KB. Both the dynamic and the
     static outputs reference GHC, the C toolchain and every dependency,
     through the configuration and build tree that they keep.
+    =executable-dynamic: True= in cabal's global config file makes it the
+    default for every project, plain cabal's too, where an installed
+    executable then loads =.so= files from cabal's store. Dynamically
+    linked Haskell code is somewhat slower (position-independent code,
+    calls between libraries through the PLT) and starts slower, so
+    benchmarks that stand for a static production binary should stay
+    static; not measured.
   - *=dist-newstyle/cache=* (12 MB there) is cabal's planning cache; see the
     measurement step of the item above.
 - *Deleting superseded outputs after a build.* Not done yet; added
