@@ -171,6 +171,12 @@ case $report in
   /nix/store/*) echo "ok: list-bin names the backend's output" ;;
   *) echo "FAIL: list-bin printed $report" >&2; exit 1 ;;
 esac
+# A unit's derivations don't depend on the command's other targets.
+if [ "$report" != "$built_report" ]; then
+  echo "FAIL: list-bin built exe:report again, as $report instead of $built_report" >&2
+  exit 1
+fi
+echo "ok: list-bin returned the exe:report that cabal build all built"
 expect_output "$("$report")" "total area: 16"
 
 run_cabal "$scratch/project" "$scratch/run.log" run report
