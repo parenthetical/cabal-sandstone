@@ -2442,6 +2442,10 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
 - Tests in a separate store: =test/test-store.sh test/NAME.sh= for the
   tests whose usage line says so. The store is at
   =/tmp/cabal-sandstone-test-store= and is made again when it's missing.
+  The =nix= that the command gets uses the machine's store unless it's
+  given =--store=; collect the test store's garbage with
+  [[file:test/collect-test-store-garbage.sh][test/collect-test-store-garbage.sh]]. A =nix store gc= through
+  =test-store.sh= collected the machine's store on 2026-12-10.
 - Tests in the machine's store, run directly: =test/cabal-build-backend*.sh=,
   =test/older-compiler.sh= and =test/self-build.sh=. cabal reads the units
   through links into the store. The self-build reads Hackage from the

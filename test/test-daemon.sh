@@ -7,10 +7,12 @@ test_daemon_socket=$test_store_root/nix/var/nix/daemon-socket/socket
 test_nix_package=$(nix-build "$repository" -A nix --no-out-link)
 test_daemon_features='nix-command ca-derivations dynamic-derivations'
 
-# Runs a command with a `nix` that talks to the test store, the store in
-# TEST_STORE_ROOT and the daemon's socket in TEST_DAEMON_SOCKET. The
-# machine's Nix configuration names settings that only its own daemon
-# understands, so the command reads the test store's.
+# Runs a command with the test store in TEST_STORE_ROOT, the daemon's
+# socket in TEST_DAEMON_SOCKET and a `nix` that reads the test store's
+# settings, since the machine's configuration names settings that only its
+# own daemon understands. That `nix` still uses the machine's store unless
+# a command passes --store: the tests build the tool there and copy it to
+# the test store.
 in_test_store() {
   env PATH="$test_nix_package/bin:$PATH" \
     NIX_CONF_DIR="$test_store_root/etc" NIX_USER_CONF_FILES= \
