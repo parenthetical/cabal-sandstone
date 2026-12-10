@@ -545,8 +545,8 @@ variable at all.
 [[#backend-end-design][The end design]] settles this: our backend registers nothing into
 =dist-newstyle/packagedb= and keeps no store there, so the two modes
 don't meet, and each builds what only the other built. Until then, run
-ghcid with the backend, as =nix-shell -A shell= sets it, or plain cabal
-with a =--builddir= of its own.
+ghcid with the backend ([[#running-things][running things]]), or plain cabal with a
+=--builddir= of its own.
 
 ** Skip nix build when the result is current
 :PROPERTIES:
