@@ -24,7 +24,7 @@ else
   for file in "$repository"/test/*.sh; do
     name=$(basename "$file" .sh)
     case $name in
-      lib | test-daemon | test-store | build-fixture | run-tests | self-build | measure-* \
+      lib | test-daemon | test-store | collect-test-store-garbage | build-fixture | run-tests | self-build | measure-* \
         | nix-timestamped-json-log | no-op-build-split) ;;
       *) tests+=("$name") ;;
     esac
