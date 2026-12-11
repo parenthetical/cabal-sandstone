@@ -3044,6 +3044,48 @@ preferred over a workaround (the user, 2026-11-28).
   built it twice. Fixed in the fork's [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::29e38cd79ca0db5475475f12dafb320276124bdf][29e38cd]], which takes the libraries
   from the unit's dependency closure; [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]] checks
   that =list-bin= returns what =build all= built.
+- *GHC: =-dynamic-too= writes the static way's flags fingerprint into
+  =.dyn_hi=.* So a dynamic GHCi rejects the =.dyn_o= files with "[Flags
+  changed]" and compiles the modules again, even with =-osuf dyn_o -hisuf
+  dyn_hi= and the same =-O= level. Found on 2026-12-12 with GHC 9.14.1 on
+  x86_64-linux, with plain =ghc= on a two-module library:
+  =ghc --make -static -dynamic-too -dynosuf dyn_o -dynhisuf dyn_hi=, then
+  =ghc --interactive -osuf dyn_o -hisuf dyn_hi=. With
+  =-fwrite-if-self-recomp-flags=, =--show-iface= shows that the =.dyn_hi=
+  has the =.hi='s fingerprint, and that the only difference from a
+  =-dynamic= compile's =.dyn_hi= is =-U__PIC__ -D__PIC__= in the CPP
+  options (=picPOpts= in =fingerprintDynFlags=,
+  =GHC/Iface/Recomp/Flags.hs=). Objects from a =-dynamic= compile load.
+  Reported before as [[https://gitlab.haskell.org/ghc/ghc/-/issues/8736][#8736]] (GHCi doesn't load .dyn_o files
+  appropriately), closed for 8.0.1, and [[https://gitlab.haskell.org/ghc/ghc/-/issues/11118][#11118]] (Very hard to load
+  previously compiled .o files in ghci), closed in 2015; not checked
+  yet whether 9.14 has a regression or the fix missed this case. The
+  open [[https://gitlab.haskell.org/ghc/ghc/-/issues/27593][#27593]] (Kill -dynamic-too and the dynamic way) would remove
+  the cause. The fix: compute the fingerprint of the =.dyn_hi= from the
+  dynamic way's flags.
+- *cabal-install: =cabal repl= doesn't load the objects that =cabal
+  build= wrote.* Cabal compiles a library with =-static -dynamic-too=,
+  and the repl gives a dynamic GHCi the default suffixes, so GHCi
+  finds the static =.o= and =.hi=, and the =.dyn_hi= has the wrong
+  fingerprint anyway (the entry before). GHCi interprets every module,
+  and with =-fobject-code= it compiles them all again
+  ([[https://github.com/haskell/cabal/issues/3565][cabal #3565]]). [[https://github.com/haskell/cabal/issues/2048][cabal #2048]] ('cabal repl' recompiles objects with
+  recent ghc) was closed in 2014 as GHC's bug, but its second half, the
+  repl passing =-osuf dyn_o -hisuf dyn_hi=, was never done. Workaround,
+  tested on 2026-12-12 with plain cabal on a two-module library:
+  =library-vanilla: False= and =shared: True= in the cabal config, so
+  Cabal compiles with =-dynamic= only, and =:set -osuf dyn_o -hisuf
+  dyn_hi= in a GHCi script. GHCi then loads all objects, with and
+  without =-fobject-code=, although the build used =-O1= and the repl
+  =-O0=. The fix in cabal: pass the dynamic suffixes to a dynamic GHCi,
+  and compile without =-dynamic-too= until GHC's fix is out.
+- *cabal-install: repl options exist only on the command line.* There
+  is no =repl-options= field in =cabal.project= or the global config;
+  only =multi-repl= is a project field ([[file:cabal/cabal-install/src/Distribution/Client/ProjectConfig/Legacy.hs::1498][Legacy.hs:1498]]). A
+  top-level =repl-options= field only gets a parse warning, and one in a
+  =package= stanza has no effect. So the workaround above needs
+  =~/.ghci=, which every GHCi session reads. Open as [[https://github.com/haskell/cabal/issues/3033][cabal #3033]]
+  (GHCi-Options, a =.cabal= field).
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
@@ -5199,19 +5241,30 @@ Steps towards [[#backend-end-design][the end design]], in the suggested order, r
       objects from next to a writable one to write them to would be a GHC
       feature. Without it:
       - Default: a writable, empty output directory per unit, and GHCi
-        interprets every module, as plain cabal's repl does (its objects
-        are built with =-O1= and the repl with =-O0=, so GHCi doesn't use
-        them either). ghcid's =-fno-code= writes nothing.
+        interprets every module, as plain cabal's repl does. Plain cabal's
+        repl doesn't load its build's objects either, because of the
+        suffixes and GHC's =-dynamic-too= fingerprint, not because the
+        build used =-O1= ([[#upstream-bugs][upstream bugs]]). ghcid's =-fno-code= writes
+        nothing.
       - Compiled code from Nix: a derivation that links the unit's module
         objects and interfaces from its compile derivations into one tree,
         since GHC reads them from a single =-odir= and =-hidir=, and those
         pointing at it, without =-fobject-code=.
         GHCi loads the unchanged modules' objects and interprets the
         edited ones and the modules that import them; it never writes.
-        This needs objects in the way the interactive GHC loads (dynamic)
-        and built with the repl's flags, since GHCi discards objects whose
-        flags differ (=-fignore-optim-changes= relaxes that for =-O=).
-        Not checked.
+        This needs objects in the way the interactive GHC loads (dynamic),
+        the repl call's =-osuf dyn_o -hisuf dyn_hi=, and flags that match
+        the fingerprint in the interfaces. A different =-O= level doesn't
+        matter: plain cabal's dynamic-only =-O1= objects loaded into an
+        =-O0= repl. The compile derivations run Cabal's recorded calls
+        with =-dynamic-too= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::97][GhcArguments.hs:97-103]]), whose =.dyn_hi= has
+        the static way's fingerprint, so GHCi would reject these objects
+        too ([[#upstream-bugs][upstream bugs]]). Until GHC fixes that, the repl's
+        objects need a =-dynamic= compile, a second compile of each module
+        when the install needs static objects too. The repl would then
+        also wait for the unit's compiles, which the repl unit avoids now
+        ([[file:cabal-sandstone/src/CabalSandstone/Project.hs::603][Project.hs:603-604]]). Tested on 2026-12-12 with plain cabal
+        only, not with objects from Nix.
       - =-fobject-code= on the host: only with the writable directory. A
         writable directory of links to the Nix objects works only if GHC
         replaces a file instead of writing through the link; not checked.
