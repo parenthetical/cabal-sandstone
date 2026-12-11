@@ -2573,8 +2573,28 @@ the interface into the =object= and =interface= outputs (=copyOutputs=,
 [[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::207][CompileModules.hs:207]]). GHC writes the dump files into the working
 directory, which Nix deletes with the sandbox. Without =-ddump-to-file=
 the dumps go to standard output, so each module's dump is in its
-compile derivation's log (=nix log=) and in the build's output, mixed
-with the rest.
+compile derivation's log (=nix log=).
+
+The build's output doesn't have the whole dump of a large module. The
+default output style keeps only the last 2001 lines of each build's log
+([[file:cabal-sandstone/src/CabalSandstone/BuildOutput.hs::338][BuildOutput.hs:338]]). On 2026-12-12 =Reflex.Spider.Internal='s
+dump was 99,075 lines in =nix log=, and the build's output had only its
+last 1,978 lines, mixed with the logs of other modules.
+=CABAL_SANDSTONE_OUTPUT=logs= prints every line, with Nix's prefix on
+each.
+
+To get one module's dump until there's a fix:
+1. Build with a flag that marks the build, such as
+   =--ghc-options='-ddump-simpl -dppr-cols=200'=, and with a
+   =--builddir= of its own.
+2. Find the module's compile derivations:
+   =grep -l 'dppr-cols=200' /nix/store/*-compile-Reflex.Spider.Internal.drv=.
+   Builds of other sources with the same flags match too, so pick by
+   the source in the log. =nix-store -q --requisites= of the =project=
+   derivation doesn't list the compile derivations, and =find -mmin=
+   doesn't find new ones, since store paths have a modification time
+   of 1970.
+3. =nix log= on the derivation prints the whole dump.
 
 A possible fix: when a call's =moduleCompileFlags=
 ([[file:sandstone/sandstone/src/Sandstone/CompileModules.hs::121][CompileModules.hs:121]]) have =-ddump-to-file=, the compile derivation
