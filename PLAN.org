@@ -744,8 +744,8 @@ level, but not whether the module needs its imports' object code. GHC's
 downsweep computes that (=need_obj_set= in =GHC/Driver/Downsweep.hs=, from
 =isTemplateHaskellOrQQNonBoot=). Propose a field for it to GHC, for
 splices and also for annotations and plugins, with =-dep-json='s author.
-It replaces our pragma scan (=sourceEnablesSplices=) and covers =ANN= and
-plugins. For GHC 9.14 the unit plan's builder could call the ghc library
+It replaces our pragma scan (=sourceRunsImportedCode=), which also looks
+for =ANN= and plugins. For GHC 9.14 the unit plan's builder could call the ghc library
 for the module summaries instead ([[#reimplemented-ghc-cabal][GHC and Cabal knowledge]]).
 
 Not to work on: =cabal sandstone= on its own, such as its imports by URL,
@@ -1620,6 +1620,27 @@ the three forms. It is still a scan of our own, listed in
 [[#reimplemented-ghc-cabal][the GHC and Cabal knowledge we re-implement]] to be replaced by GHC's
 answer; annotations and plugins should go to GHC directly rather than
 get more scanning.
+
+Plugins and annotations are fixed in [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::ce1b728e6e50179c4570388d32186e060a758a6d][ce1b728]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::ce1b728e6e50179c4570388d32186e060a758a6d][review]]), on
+2026-12-13, with the same scan. GHC 9.14 loads the plugins of the
+command line at startup in every mode (=initializeSessionPlugins= in
+=ghc/Main.hs=), so =ghc -M= read the empty planned interface. A plugin in
+=OPTIONS_GHC= is only an import to =ghc -M= (=ms_plugin_imps= in
+=GHC/Unit/Module/ModSummary.hs=), which the empty interface satisfies.
+So the unit plan doesn't wait for the plugin's package, unlike the
+mitigation above: =ghc -M= runs with =-fclear-plugins= last
+(=moduleGraphArguments=, [[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::68][GhcArguments.hs:68]]), and a module whose call or
+=OPTIONS_GHC= names =-fplugin=, or that has an =ANN= pragma, compiles like
+a module with splices: with the installed dependencies and its imports'
+objects (=callRunsImportedCode=, [[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::74][GhcArguments.hs:74]];
+=sourceRunsImportedCode=, [[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::733][UnitPlan.hs:733]]). Such modules lose early cutoff
+on their dependencies, as modules with splices do. A driver plugin
+that changes the flags would change the module graph, which =ghc -M=
+then doesn't see. Test: [[file:test/compile-time-code.sh][compile-time-code.sh]], with a plugin in a library's
+=ghc-options=, one in an =OPTIONS_GHC= pragma, and =ANN= pragmas with a
+value of another package and one of a module of the same executable.
+Without the fix each fails as above, the last with "cannot find object
+file for module =HomeMarker=". The harness's packages weren't built again.
 
 *** One-shot compiles of modules near .hs-boot cycles
 :PROPERTIES:
@@ -3236,16 +3257,18 @@ is done:
 - *hnix-store fixes*, in [[#reimplemented-nix][the list for Nix]].
 
 Which modules run code at compile time:
-- =sourceEnablesSplices= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::684][UnitPlan.hs:684]]) scans pragmas for
-  =TemplateHaskell= and =QuasiQuotes=. GHC's =getOptionsFromFile=
+- =sourceRunsImportedCode= ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::733][UnitPlan.hs:733]]) scans pragmas for
+  =TemplateHaskell=, =QuasiQuotes=, =-fplugin= and =ANN=. GHC's =getOptionsFromFile=
   (=GHC/Parser/Header.hs=) turns a module's pragmas into flags, and
   =isTemplateHaskellOrQQNonBoot= answers the question from the module
   summary that =ghc -M= already builds. Ways to reuse it: link the ghc
   library into the unit plan's builder, as a builder built with the
   project's own GHC, since the library has to match it; or the
   =-dep-json= field above.
-- =callEnablesSplices= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::80][GhcArguments.hs:80]]) checks the call's
-  extensions and looks for =-XTemplateHaskell= in the =ghc-options=.
+- =callRunsImportedCode= ([[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::74][GhcArguments.hs:74]]) checks the call's
+  extensions and looks for =-XTemplateHaskell= and =-fplugin= in the
+  =ghc-options= (=namesPlugin=, [[file:cabal-sandstone/src/CabalSandstone/GhcArguments.hs::87][GhcArguments.hs:87]]), where GHC's flag
+  parser knows every form.
   Cabal has =usesTemplateHaskellOrQQ= (=BuildInfo.hs=), over the
   component's =BuildInfo=, which the call doesn't have.
 - Done: =withDynamicObjects= added =-dynamic-too= for splices without
@@ -3279,7 +3302,8 @@ Cabal's GHC call, parsed from text until [[#next-ghc-call-record][the record]]:
 - sandstone's Makefile parser ([[file:sandstone/sandstone/src/Sandstone/GhcMakefile/Parse.hs::23][Parse.hs:23]]), which doesn't know
   =.hsig= files.
 - Empty interface files for planned dependencies ([[file:cabal-sandstone/src/CabalSandstone/UnitPlan.hs::395][UnitPlan.hs:395]]) let
-  =ghc -M= find their modules. Plugins break it ([[#problem-annotations][their problem]]). A =ghc -M=
+  =ghc -M= find their modules. =-fclear-plugins= keeps =ghc -M= from
+  loading plugins from them ([[#problem-annotations][their problem]]). A =ghc -M=
   that resolves imports from the package database alone needs a GHC
   change.
 - The module map (=neededInterfaces=, [[file:cabal-sandstone/src/CabalSandstone/ModuleMap.hs::79][ModuleMap.hs:79]]) approximates which
