@@ -86,11 +86,11 @@
     "sandstone-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1796340380,
-        "narHash": "sha256-NUxQPN40vfU4d+3Kpzaf9IwTu0D5sv+5d3cTi2sC2hE=",
+        "lastModified": 1797167740,
+        "narHash": "sha256-7qLdtKOOfXwY7zhboaHkDhK+2RhOO8fFzxhTQh7IK7U=",
         "ref": "cabal-sandstone-backend-wip",
-        "rev": "790dbf7927e67f8b4d9e46055fb2c68be0fad3e4",
-        "revCount": 113,
+        "rev": "4e4bfc957437130197f1839ea87d3b36251fc37c",
+        "revCount": 114,
         "type": "git",
         "url": "https://github.com/obsidiansystems/sandstone"
       },

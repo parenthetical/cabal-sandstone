@@ -6,6 +6,6 @@ build-type:    Simple
 executable consumer
   hs-source-dirs:   app
   main-is:          Main.hs
-  other-modules:    Doubling, LowercasePragma, MultilinePragma, OptionsGhcPragma
-  build-depends:    base, generator, template-haskell
+  other-modules:    Doubling, LowercasePragma, MultilinePragma, OptionsGhcPragma, PackageDirectory
+  build-depends:    base, directory, filepath, generator, template-haskell
   default-language: Haskell2010
