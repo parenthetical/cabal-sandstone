@@ -485,9 +485,11 @@ and executables are with a =Maybe StoreDirLayout=: =Just= for cabal's
 store, =Nothing= for a program backend (=buildBackendStore=,
 [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs::113][BuildBackend.hs:113]]). A caller that gets =Nothing= falls back to the
 host's inplace layout, which the backend doesn't fill, and the failure
-shows up far from the cause. That's where the [[#known-gaps][known gaps]] of =cabal
-exec=, a backend program without a package database, Hackage
-=build-tool-depends= on =PATH= and =cabal haddock-project= come from.
+shows up far from the cause. That's where the [[#known-gaps][known gaps]] of a backend
+program without a package database, Hackage =build-tool-depends= on
+=PATH= and =cabal haddock-project= come from, and the environment file
+of =cabal exec=, which named the empty inplace database until
+2026-12-13.
 Executables are handled one call site at a time: =binDirectoryFor= and
 =binDirectories= check =buildBackendBinDirectory= first
 ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4553][ProjectPlanning.hs:4553]]), =plannedBinDirectoryFor= doesn't. Package
@@ -2314,6 +2316,15 @@ On 2026-11-26, with GHC 9.14.1:
   derivations and links each unit's installed files where cabal looks for
   them. =cabal build=, =run=, =list-bin=, =test=, =bench= and =repl=
   work. The standalone =cabal sandstone= plans in a derivation too.
+- =cabal exec= and =--write-ghc-environment-files=, since 2026-12-13
+  (fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone_cabal-graph-planning/cabal/::3b800f18cb70988842ba5fe990b2ff94af212e48][3b800f1]]). Before, the GHC environment file named the inplace
+  package database, which the backend doesn't create. Now the fork's
+  =buildBackendGhcEnvironment= asks the backend's =package-database=
+  command for one database with the libraries of the local packages'
+  dependency closure that the latest build's result has
+  (=packageDatabaseCommand=, [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs][BuildUnits.hs]]). A link next to the
+  environment file keeps the database alive.
+  [[file:test/cabal-build-backend-exec.sh][test/cabal-build-backend-exec.sh]] checks both.
 - The derivation chain: compiler description, project derivation, and
   per unit a configure derivation, a planned package database entry, a
   unit plan whose output is a derivation, one compile derivation per
@@ -2459,25 +2470,6 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   works with.
 - Using the self-built tool as the backend day to day needs a wrapper
   script written by hand ([[#dogfooding][Developing the tool with itself]]).
-- *=cabal exec= and =--write-ghc-environment-files=.* The GHC environment
-  file names =dist-newstyle/packagedb/ghc-VERSION=, which the backend
-  doesn't create, so GHC stops before it compiles anything. The file's
-  package databases come from =selectGhcEnvironmentFilePackageDbs=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs::1021][ProjectPlanOutput.hs:1021]]), which takes each unit's =elabPackageDBStack=
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::407][Types.hs:407]]). A program backend has no store (=buildBackendStore=,
-  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs::113][BuildBackend.hs:113]]), so that's the global database and the inplace
-  one. A filled inplace database wouldn't be enough: it has only the
-  local packages, not the ones from Hackage. Pointing =GHC_PACKAGE_PATH=
-  at the results' =package.conf.d= directories doesn't work either:
-  =InstallUnit= doesn't run =ghc-pkg recache=, and GHC reads only
-  =package.cache=. The fix: a backend query for one database with every
-  library unit of the build's result, built like =dependencyPackageDatabase=
-  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::239][BuildUnits.hs:239]]) builds a unit's, which the environment file uses
-  instead of the inplace database ([[#backend-review-fixes][the environment and executable
-  operations]]). Reported by an agent on 2026-12-13, which copied the
-  =.conf= files into a database of its own and ran =ghc-pkg recache=.
-  [[#backend-unit-locations][The unit locations as a type]] would have caught it.
-
 The next four were found by reading the cabal fork on 2026-12-13 for
 places that use the inplace package database or cabal's store when a
 program backend has neither. None were tried. The global package
@@ -5672,9 +5664,8 @@ Work deliberately left to the refactorings above:
   must cover store-style as well as inplace =build-tool-depends=:
   =plannedBinDirectoryFor= currently returns =Nothing= for a store-style
   unit when a program backend has no store. =cabal exec= and
-  =--write-ghc-environment-files= also need the backend's package
-  databases instead of the unfilled conventional inplace database
-  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs][ProjectPlanOutput.hs]]). The operation replaces the unreachable
+  =--write-ghc-environment-files= get the backend's package database
+  from =buildBackendGhcEnvironment= since 2026-12-13. The operation replaces the unreachable
   host-configure fallback, its installed-package read and the
   include/lib configure fields in =BuildBackendEnvironment=. A
   per-component executable answer replaces the duplicate test/benchmark

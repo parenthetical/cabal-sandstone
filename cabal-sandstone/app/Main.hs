@@ -3,7 +3,7 @@ module Main (main) where
 import System.Environment (getArgs)
 
 import CabalSandstone.Build (buildCommand)
-import CabalSandstone.BuildUnits (buildUnitsCommand, compilerDescriptionCommand, installExecutableCommand, pkgConfigModulesCommand, unitEnvironmentCommand)
+import CabalSandstone.BuildUnits (buildUnitsCommand, compilerDescriptionCommand, installExecutableCommand, packageDatabaseCommand, pkgConfigModulesCommand, unitEnvironmentCommand)
 
 main :: IO ()
 main = do
@@ -14,6 +14,7 @@ main = do
     ["build-backend", "pkg-config-modules"] -> pkgConfigModulesCommand
     ["build-backend", "install-executable"] -> installExecutableCommand
     ["build-backend", "unit-environment"] -> unitEnvironmentCommand
+    ["build-backend", "package-database"] -> packageDatabaseCommand
     ["build-backend", "build-units"] -> buildUnitsCommand
     -- Older versions of cabal pass the name of an external command as
     -- its first argument.

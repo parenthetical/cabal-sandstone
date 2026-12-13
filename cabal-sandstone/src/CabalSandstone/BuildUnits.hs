@@ -7,6 +7,7 @@ module CabalSandstone.BuildUnits
   ( buildUnitsCommand
   , compilerDescriptionCommand
   , installExecutableCommand
+  , packageDatabaseCommand
   , pkgConfigModulesCommand
   , unitEnvironmentCommand
   ) where
@@ -39,7 +40,7 @@ import System.Process (readProcess)
 import Data.Binary qualified as Binary
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
-import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsAnswer (..), BuildUnitsRequest (..), InstallExecutableRequest (..), UnitEnvironmentRequest (..))
+import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsAnswer (..), BuildUnitsRequest (..), InstallExecutableRequest (..), PackageDatabaseAnswer (..), PackageDatabaseRequest (..), UnitEnvironmentRequest (..))
 import Distribution.Client.Types.InstallMethod (InstallMethod (..))
 import Distribution.Compat.Graph qualified as Graph
 import Distribution.Types.PkgconfigName (mkPkgconfigName)
@@ -251,9 +252,32 @@ dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, bui
         ]
   -- A multi-repl session loads the other repl units as home units.
   installedDependencies <- filterM (fmap not . isReplUnitResult . (buildResult </>) . T.unpack . unitText) dependencies
-  entryDirectories <- for installedDependencies $ \dependency -> do
-    installedFiles <- getSymbolicLinkTarget (buildResult </> T.unpack (unitText dependency))
-    storePath <- either (\_ -> fail $ "the build's " <> prettyShow dependency <> " is not in the Nix store: " <> installedFiles) pure $
+  databasePath <- resultPackageDatabase sharedConfig buildResult installedDependencies (unitText requestedUnit <> "-environment-package-db") databaseLink
+  pure mempty{buildBackendPackageDatabase = Just databasePath}
+
+-- | Build a package database for a GHC environment file from the
+-- requested units that the build's result has, and print its path and
+-- those units. A unit that the latest build didn't build, or built for a
+-- repl, has no entries in the result.
+packageDatabaseCommand :: IO ()
+packageDatabaseCommand = do
+  PackageDatabaseRequest
+    { packageDatabaseSharedConfig = sharedConfig
+    , packageDatabaseResult = buildResult
+    , packageDatabaseRequestedUnits = requestedUnits
+    , packageDatabaseLink = databaseLink
+    } <- readRequest
+  registeredUnits <- filterM (\unit -> doesPathExist (buildResult </> prettyShow unit </> "package.conf.d")) requestedUnits
+  databasePath <- resultPackageDatabase sharedConfig buildResult registeredUnits "ghc-environment-package-db" databaseLink
+  LBS.putStr (structuredEncode (PackageDatabaseAnswer databasePath registeredUnits))
+
+-- | Build the package database of the given units' entries in a build's
+-- result, link it at the given path and return its path.
+resultPackageDatabase :: ElaboratedSharedConfig -> FilePath -> [UnitId] -> T.Text -> FilePath -> IO FilePath
+resultPackageDatabase sharedConfig buildResult units databaseName databaseLink = do
+  entryDirectories <- for units $ \unit -> do
+    installedFiles <- getSymbolicLinkTarget (buildResult </> T.unpack (unitText unit))
+    storePath <- either (\_ -> fail $ "the build's " <> prettyShow unit <> " is not in the Nix store: " <> installedFiles) pure $
       storeObjectOf (T.pack installedFiles)
     pure (rendered (opaque storePath) <> "/package.conf.d")
   ghc <- plannedGhc sharedConfig
@@ -262,13 +286,12 @@ dependencyPackageDatabase sharedConfig installPlan BuildPlan{buildPlanSpecs, bui
   daemon <- daemonConnection =<< lookupEnv "CABAL_SANDSTONE_DAEMON_SOCKET"
   databaseOrError <- runStoreRpc daemon $ do
     Right database <- insertDerivation declaredStoreOps $
-      builderDerivation builders tools (unitText requestedUnit <> "-environment-package-db") ValueOutput PackageDatabaseBuilder
+      builderDerivation builders tools databaseName ValueOutput PackageDatabaseBuilder
         (packageDatabaseEnvironment (rendered ghc) entryDirectories)
     pure database
   database <- either (fail . show) pure databaseOrError
   createDirectoryIfMissing True (takeDirectory databaseLink)
-  databasePath <- buildLinked databaseLink (built (opaque database))
-  pure mempty{buildBackendPackageDatabase = Just databasePath}
+  buildLinked databaseLink (built (opaque database))
 
 -- | Build the compiler description of the backend's GHC, with the
 -- programs of its system dependencies, make the link point at it, and
