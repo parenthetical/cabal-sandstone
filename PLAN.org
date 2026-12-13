@@ -357,8 +357,9 @@ register --gen-pkg-config= writes into its =package.conf.d= by hand
 As [[#axes][the axes]] say, these come before fixes for single packages:
 - [[#problem-backpack][Backpack's indefinite units]] (raaz). The package database entries
   above give a planned entry its instantiations.
-- Plugins and =ANN= ([[#problem-annotations][code that GHC runs at compile time]]), from GHC's answer
-  ([[#next-ghc-objects-needed][below]]) rather than more scanning.
+- Plugins and =ANN= ([[#problem-annotations][code that GHC runs at compile time]]) build, found by
+  our scan of the sources; they should come from GHC's answer
+  ([[#next-ghc-objects-needed][below]]) instead.
 - The toolchain from the backend: [[#next-backend-toolchain][its own section]].
 - Registration after the link ([[#known-gaps][the known gaps]]): [[#backend-end-design][the end design]] removes the
   store for our backend.
@@ -1057,8 +1058,6 @@ fails too, for another reason.
 | Candidates blocked | Sample, plain cabal builds | Sample, plain cabal fails too | Problem                                         | Packages that fail on it                                   |
 |--------------------+----------------------------+-------------------------------+-------------------------------------------------+------------------------------------------------------------|
 |                166 |                          8 |                             5 | [[#problem-extra-libraries][C libraries]], names that haskell.nix's map lacks | curl, pcre-light, lmdb, snappy and 6 more                  |
-|                 76 |                          3 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], =ANN=       | streamly-core                                              |
-|                 26 |                          8 |                             0 | [[#problem-annotations][Code that GHC runs at compile time]], plugins     | atelier-core, checked-literals, ox-arrays                  |
 |                 24 |                          1 |                             1 | [[#problem-extra-libraries][C libraries]] that need a per-package rule        | readline, load-font                                        |
 |                 22 |                          3 |                             0 | [[#problem-ghc-panic][One-shot compiles near .hs-boot cycles]]          | Agda, vulkan                                               |
 |                 21 |                          4 |                             0 | [[#problem-sandbox-programs][Programs that the sandbox doesn't have]]          | hlibsass, liquidhaskell, nix-paths, cpython                |
@@ -1070,6 +1069,12 @@ fails too, for another reason.
 |                  1 |                          1 |                             0 | [[#problem-stub-headers][Stub headers]]                                    | erebos-tester                                              |
 |                  1 |                          1 |                             0 | Not examined                                    | ymonad                                                     |
 
+- The fixes of [[#problem-annotations][plugins and =ANN=]] on 2026-12-13 took two problems off
+  the list, which blocked 76 and 26 candidates. Of their 11 sample
+  packages, streamly-core, streamly, streamly-fsevents, ox-arrays,
+  horde-ad, atelier-core, tricorder-types, tricorder and tricorder-mcp
+  pass. clash-lib and clash-ghc, which fail on checked-literals, weren't
+  built again.
 - The fixes of [[#problem-main-module-path][the main module named with ./]], which blocked 63
   candidates, and of the pragma scan, which blocked 201, took two
   problems off the list. Of their 13 sample packages, pandoc,
@@ -2295,10 +2300,9 @@ then fixes for packages and system dependencies.
 
 - *What the backend doesn't implement yet:*
   - [[#problem-backpack][Backpack's indefinite units]] (raaz).
-  - [[#problem-annotations][Code that GHC runs at compile time]]: plugins (8 sample packages that
-    plain cabal builds, 26 candidates) and =ANN= (streamly-core, 76
-    candidates). Both should come from GHC's answer, not from more
-    scanning.
+  - [[#problem-annotations][Code that GHC runs at compile time]]: plugins and =ANN= build, found by
+    our scan of the sources. Both should come from GHC's answer
+    instead.
   - [[#problem-external-boot-imports][SOURCE imports in a dependency's interfaces]] (ghc-lib), [[#problem-splice-module-source][a splice
     that reads another module's source]] (haskell-debugger), [[#problem-stub-headers][stub
     headers]] (erebos-tester) and [[#problem-include-root][headers relative to an include root]].
