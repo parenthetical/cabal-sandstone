@@ -2433,6 +2433,23 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   works with.
 - Using the self-built tool as the backend day to day needs a wrapper
   script written by hand ([[#dogfooding][Developing the tool with itself]]).
+- *=cabal exec= and =--write-ghc-environment-files=.* The GHC environment
+  file names =dist-newstyle/packagedb/ghc-VERSION=, which the backend
+  doesn't create, so GHC stops before it compiles anything. The file's
+  package databases come from =selectGhcEnvironmentFilePackageDbs=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs::1021][ProjectPlanOutput.hs:1021]]), which takes each unit's =elabPackageDBStack=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::407][Types.hs:407]]). A program backend has no store (=buildBackendStore=,
+  [[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs::113][BuildBackend.hs:113]]), so that's the global database and the inplace
+  one. A filled inplace database wouldn't be enough: it has only the
+  local packages, not the ones from Hackage. Pointing =GHC_PACKAGE_PATH=
+  at the results' =package.conf.d= directories doesn't work either:
+  =InstallUnit= doesn't run =ghc-pkg recache=, and GHC reads only
+  =package.cache=. The fix: a backend query for one database with every
+  library unit of the build's result, built like =dependencyPackageDatabase=
+  ([[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::239][BuildUnits.hs:239]]) builds a unit's, which the environment file uses
+  instead of the inplace database ([[#backend-review-fixes][the environment and executable
+  operations]]). Reported by an agent on 2026-12-13, which copied the
+  =.conf= files into a database of its own and ran =ghc-pkg recache=.
 
 ** Running things
 :PROPERTIES:
@@ -3106,6 +3123,16 @@ preferred over a workaround (the user, 2026-11-28).
   =package= stanza has no effect. So the workaround above needs
   =~/.ghci=, which every GHCi session reads. Open as [[https://github.com/haskell/cabal/issues/3033][cabal #3033]]
   (GHCi-Options, a =.cabal= field).
+- *cabal-install: =builddir= in =cabal.project= has no effect.* The
+  documentation lists the field ([[file:cabal/doc/cabal-project-description-file.rst::841][cabal-project-description-file.rst:841]]),
+  but =establishProjectBaseContextWithRoot= makes the =DistDirLayout= from
+  the command line's =projectConfigDistDir= only
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::365][ProjectOrchestration.hs:365]]), so only =--builddir= works. Upstream
+  has the same code (haskell/master at 4588fff, 2026-12-05). It isn't a
+  one-line fix: =rebuildProjectConfig= reads the project files with that
+  layout, whose =cache= directory holds the parsed project config. The
+  fix reads =builddir= from the project files before it makes the layout.
+  Not fixed yet.
 
 * Re-implemented upstream knowledge
 :PROPERTIES:
