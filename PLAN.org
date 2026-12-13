@@ -1666,8 +1666,7 @@ library, which fails on objects without =-fPIC=. Plain cabal links with
 [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::aa722950d044fedc6d634a82cf3d068e7f3a80ae][aa72295]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::aa722950d044fedc6d634a82cf3d068e7f3a80ae][review]]), superproject [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::687a5717464898521706f1d40fe28f4b16b845f0][687a571]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::687a5717464898521706f1d40fe28f4b16b845f0][review]]): an
 executable's link of built modules runs ghc with =-fclear-plugins= after
 the program's arguments. [[file:test/compile-time-code.sh][compile-time-code.sh]] has an executable with
-=-fplugin= and =-threaded= in its =ghc-options=. flake.lock still names
-fork 3b800f1: it locks the fork from GitHub, so it waits for a push.
+=-fplugin= and =-threaded= in its =ghc-options=.
 
 With the link fix, tricorder-mcp builds. tricorder built all of its
 units and then failed in cabal on the host: "The build of the build
