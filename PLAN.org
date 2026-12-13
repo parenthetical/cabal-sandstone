@@ -1653,6 +1653,18 @@ executables, whose =ghc-options= have =-fplugin=Effectful.Plugin
 -fPIC". Plain cabal's build of them was stopped before it ended.
 clash-lib 1.10.4 and clash-ghc 1.10.4 (checked-literals) weren't built.
 
+The link failure was the fork's: a link of built modules names their
+objects, and with =-fplugin= in the call ghc starts its interpreter for
+the plugin and loads those objects into it, as a temporary shared
+library, which fails on objects without =-fPIC=. Plain cabal links with
+=ghc --make= and module names, so ghc doesn't load objects. Fixed in fork
+[[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::aa722950d044fedc6d634a82cf3d068e7f3a80ae][aa72295]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::aa722950d044fedc6d634a82cf3d068e7f3a80ae][review]]), superproject [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::687a5717464898521706f1d40fe28f4b16b845f0][687a571]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::687a5717464898521706f1d40fe28f4b16b845f0][review]]): an
+executable's link of built modules runs ghc with =-fclear-plugins= after
+the program's arguments. [[file:test/compile-time-code.sh][compile-time-code.sh]] has an executable with
+=-fplugin= and =-threaded= in its =ghc-options=. flake.lock still names
+fork 3b800f1: it locks the fork from GitHub, so it waits for a push.
+tricorder wasn't built again.
+
 *** One-shot compiles of modules near .hs-boot cycles
 :PROPERTIES:
 :CUSTOM_ID: problem-ghc-panic
