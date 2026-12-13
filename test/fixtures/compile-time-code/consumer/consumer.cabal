@@ -16,3 +16,10 @@ executable consumer
   other-modules:    Annotated, HomeMarker, PragmaPlugin
   build-depends:    base, annotation-marker, consumer, no-op-plugin
   default-language: Haskell2010
+
+executable command-line-plugin
+  hs-source-dirs:   plugin-app
+  main-is:          Main.hs
+  build-depends:    base, consumer, no-op-plugin
+  ghc-options:      -fplugin=NoOp.Plugin -threaded
+  default-language: Haskell2010
