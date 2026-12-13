@@ -1,0 +1,10 @@
+cabal-version: 3.0
+name:          no-op-plugin
+version:       0.1
+build-type:    Simple
+
+library
+  hs-source-dirs:   src
+  exposed-modules:  NoOp.Plugin
+  build-depends:    base, ghc
+  default-language: Haskell2010

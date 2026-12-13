@@ -4,7 +4,9 @@
 module CabalSandstone.GhcArguments
   ( dependencyCall
   , moduleCall
-  , callEnablesSplices
+  , moduleGraphArguments
+  , callRunsImportedCode
+  , namesPlugin
   , outputDirectoryOf
   , packageIncludeDirectories
   , moduleCompileCall
@@ -58,16 +60,32 @@ moduleCall = overOptions (\options -> options
 overOptions :: (GhcOptions -> GhcOptions) -> GhcCall -> GhcCall
 overOptions change call = call {ghcCallOptions = change (ghcCallOptions call)}
 
--- | Whether the call turns on an extension with splices for every module:
--- in the component's extensions, its @ghc-options@ or the project's.
-callEnablesSplices :: GhcCall -> Bool
-callEnablesSplices call =
+-- | The arguments of @ghc -M@ for the call. ghc loads the plugins named on
+-- its command line before anything else, and reads their interfaces,
+-- which planned dependencies don't have yet. The plugins don't change the
+-- module graph, and @-fclear-plugins@ goes last to clear those of the
+-- program's arguments too.
+moduleGraphArguments :: GhcCall -> [String]
+moduleGraphArguments call = ghcCallArguments (dependencyCall call) <> ["-fclear-plugins"]
+
+-- | Whether the call makes every module run code at compile time: it turns
+-- on an extension with splices or names a plugin, in the component's
+-- extensions, its @ghc-options@ or the project's.
+callRunsImportedCode :: GhcCall -> Bool
+callRunsImportedCode call =
   any (`elem` map EnableExtension [TemplateHaskell, QuasiQuotes]) (fromNubListR (ghcOptExtensions options))
-    || any (`elem` ["-XTemplateHaskell", "-XQuasiQuotes"])
-      (ghcOptExtra options <> map T.pack (programDefaultArgs program <> programOverrideArgs program))
+    || any (`elem` ["-XTemplateHaskell", "-XQuasiQuotes"]) extraArguments
+    || namesPlugin extraArguments
   where
     options = ghcCallOptions call
     program = ghcCallProgram call
+    extraArguments = ghcOptExtra options <> map T.pack (programDefaultArgs program <> programOverrideArgs program)
+
+-- | Whether GHC arguments load a plugin, with @-fplugin=M@ or @-fplugin M@.
+-- This also counts a plugin that a later @-fclear-plugins@ drops, since an
+-- extra one only makes modules wait for their dependencies' objects.
+namesPlugin :: [Text] -> Bool
+namesPlugin = any (\argument -> argument == "-fplugin" || "-fplugin=" `T.isPrefixOf` argument)
 
 -- | The directory of the objects and interfaces, which Cabal always gives.
 outputDirectoryOf :: GhcCall -> Either String Text

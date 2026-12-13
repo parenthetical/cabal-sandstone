@@ -49,7 +49,7 @@ import Distribution.Types.ComponentLocalBuildInfo (ComponentLocalBuildInfo (comp
 import Distribution.Types.LocalBuildInfo (LocalBuildInfo (localPkgDescr), allTargetsInBuildOrder')
 import Distribution.Types.TargetInfo (TargetInfo (targetCLBI, targetComponent))
 import Distribution.Pretty (prettyShow)
-import Distribution.Simple.Program.GHC (GhcCall, ghcCallArguments)
+import Distribution.Simple.Program.GHC (GhcCall)
 import Distribution.Simple.Setup (readCommandsFile)
 import Distribution.Types.BuildType (BuildType)
 import Distribution.Simple.Glob (matchDirFileGlob)
@@ -371,8 +371,9 @@ linkDependencyPackageDatabase database directory = do
   createDirectoryIfMissing True (takeDirectory link)
   createDirectoryLink database link
 
--- | Cabal's calls for the unit's modules when they have splices, which
--- also build objects in the compiler's own way for the splices to load.
+-- | Cabal's calls for the unit's modules when they run code at compile
+-- time, which also build objects in the compiler's own way for that code
+-- to load.
 spliceCommandsName :: FilePath
 spliceCommandsName = "haskell-module-splice-commands"
 
@@ -473,7 +474,7 @@ unitPlanBuilder = do
       firstCall : _ -> do
         callProcess (ghcBin </> "ghc") $
           ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"]
-            <> ghcCallArguments (dependencyCall firstCall)
+            <> moduleGraphArguments firstCall
         T.readFile (buildTop </> "module-graph.mk")
 
     let (unitMakefile, packageImports) = splitPackageImports moduleGraphMakefile
@@ -538,16 +539,17 @@ unitPlanBuilder = do
   callProcess "cp" ["-rT", "--no-preserve=mode", configuredDirectory </> "dist", sharedBuildDirectory]
   forM_ generatedSources $ \generated -> removePathForcibly (sharedBuildDirectory </> generated)
 
-  let unitHasSplices = any callEnablesSplices (take 1 recordedCalls)
-  modulesWithSplices <- fmap (Set.fromList . concat) $ for (map moduleOf (vertices graph)) $ \module' -> do
+  let unitRunsImportedCode = any callRunsImportedCode (take 1 recordedCalls)
+  modulesRunningImportedCode <- fmap (Set.fromList . concat) $ for (map moduleOf (vertices graph)) $ \module' -> do
     moduleSource <- T.decodeUtf8Lenient <$> BS.readFile (work </> sourcePathOf module')
-    pure [module' | unitHasSplices || sourceEnablesSplices moduleSource]
+    pure [module' | unitRunsImportedCode || sourceRunsImportedCode moduleSource]
 
   -- Cabal builds objects in the compiler's own way for splices only when
   -- the component's extensions turn on Template Haskell, so the
-  -- configure derivation asks for those calls separately.
+  -- configure derivation asks for those calls separately. Annotations
+  -- load objects the same way.
   moduleCalls <- map moduleCall <$>
-    if Set.null modulesWithSplices
+    if Set.null modulesRunningImportedCode
       then pure recordedCalls
       else either fail pure =<< readCommandsFile (configuredDirectory </> spliceCommandsName)
 
@@ -593,10 +595,11 @@ unitPlanBuilder = do
           WorkingDirectoryEntry dependencyPackageDatabase (opaque plannedPackageDatabasePath) ""
         installedPackageDatabaseEntry =
           WorkingDirectoryEntry dependencyPackageDatabase installedPackageDatabase ""
-        -- A splice runs code from its imports, so it needs installed
-        -- dependencies, not just interfaces.
+        -- A splice, an annotation or a plugin runs code from the module's
+        -- dependencies, so it needs installed dependencies, not just
+        -- interfaces.
         moduleInputsOf module'
-          | module' `Set.member` modulesWithSplices = ModuleInputs
+          | module' `Set.member` modulesRunningImportedCode = ModuleInputs
               { externalInterfaces = []
               , moduleEntries = installedPackageDatabaseEntry : spliceInputEntries <> includedFileEntriesOf module'
               , runsImportedCode = True
@@ -722,16 +725,19 @@ nonHaskellFilesBelow directory = filter (not . isHaskellSource) <$> filesBelow d
             else filesBelow path
           else pure [path]
 
--- | Whether a module's @LANGUAGE@ or @OPTIONS_GHC@ pragmas turn on an
--- extension with splices. This also counts pragmas that GHC ignores or
--- CPP drops, since an extra one only makes the module wait for its
--- dependencies' objects.
-sourceEnablesSplices :: Text -> Bool
-sourceEnablesSplices source = any enablesSplices (sourcePragmas source)
+-- | Whether a module's pragmas make it run code at compile time: its
+-- @LANGUAGE@ or @OPTIONS_GHC@ pragmas turn on an extension with splices,
+-- its @OPTIONS_GHC@ pragmas name a plugin, or it has an @ANN@ pragma.
+-- This also counts pragmas that GHC ignores or CPP drops, since an extra
+-- one only makes the module wait for its dependencies' objects.
+sourceRunsImportedCode :: Text -> Bool
+sourceRunsImportedCode source = any runsImportedCode (sourcePragmas source)
   where
-    enablesSplices (name, contents)
+    runsImportedCode (name, contents)
       | name == "language" = any (`elem` ["TemplateHaskell", "QuasiQuotes"]) (T.split isExtensionSeparator contents)
-      | name `elem` ["options_ghc", "options"] = any (`elem` ["-XTemplateHaskell", "-XQuasiQuotes"]) (T.words contents)
+      | name `elem` ["options_ghc", "options"] =
+          any (`elem` ["-XTemplateHaskell", "-XQuasiQuotes"]) (T.words contents) || namesPlugin (T.words contents)
+      | name == "ann" = True
       | otherwise = False
     isExtensionSeparator character = character == ',' || isSpace character
 
