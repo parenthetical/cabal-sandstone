@@ -1,0 +1,11 @@
+cabal-version: 3.0
+name:          user
+version:       0.1
+build-type:    Simple
+
+executable user
+  hs-source-dirs:     app
+  main-is:            Main.hs
+  build-depends:      base
+  build-tool-depends: tools:tools, tools:tools-version
+  default-language:   Haskell2010
