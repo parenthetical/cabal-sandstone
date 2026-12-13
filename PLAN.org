@@ -475,6 +475,32 @@ named. Those that bear on the backend:
   for John ([[#backend-questions-for-john][the questions for John]]).
 The others don't bear on the backend.
 
+** The unit locations as a type
+:PROPERTIES:
+:CUSTOM_ID: backend-unit-locations
+:END:
+
+The cabal fork says where a unit's package database, install directories
+and executables are with a =Maybe StoreDirLayout=: =Just= for cabal's
+store, =Nothing= for a program backend (=buildBackendStore=,
+[[file:cabal/cabal-install/src/Distribution/Client/BuildBackend.hs::113][BuildBackend.hs:113]]). A caller that gets =Nothing= falls back to the
+host's inplace layout, which the backend doesn't fill, and the failure
+shows up far from the cause. That's where the [[#known-gaps][known gaps]] of =cabal
+exec=, a backend program without a package database, Hackage
+=build-tool-depends= on =PATH= and =cabal haddock-project= come from.
+Executables are handled one call site at a time: =binDirectoryFor= and
+=binDirectories= check =buildBackendBinDirectory= first
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4553][ProjectPlanning.hs:4553]]), =plannedBinDirectoryFor= doesn't. Package
+databases aren't handled at all: =elabPackageDBStack=
+([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning/Types.hs::407][Types.hs:407]]) doesn't look at the backend.
+
+The fix: replace the =Maybe= with a type that has a case for cabal's
+store and a case for the backend's build result, and pass it to
+=elabPackageDBStack=, =elabInstallDirs=, =plannedBinDirectoryFor= and
+their callers. The compiler then points at every call site that handles
+only the host, and the =buildBackendBinDirectory= checks become the
+backend case of one function. Not done yet.
+
 ** Planned registrations from the configure derivation
 :PROPERTIES:
 :CUSTOM_ID: next-registration-from-configure
@@ -2450,6 +2476,44 @@ Read from the code on 2026-11-27; the ones marked so weren't tried.
   instead of the inplace database ([[#backend-review-fixes][the environment and executable
   operations]]). Reported by an agent on 2026-12-13, which copied the
   =.conf= files into a database of its own and ran =ghc-pkg recache=.
+  [[#backend-unit-locations][The unit locations as a type]] would have caught it.
+
+The next four were found by reading the cabal fork on 2026-12-13 for
+places that use the inplace package database or cabal's store when a
+program backend has neither. None were tried. The global package
+database isn't one of them: it holds GHC's boot packages, which the
+plan has as =PreExisting= and the backend's GHC has too.
+- *A backend program that returns no package database.*
+  =runBuildBackendUnitTargets= then uses =elabPackageDBStack distDirLayout
+  Nothing= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::950][UnpackedPackage.hs:950]]), whose only database besides the
+  global one is the empty inplace one. Setup then fails on a missing
+  dependency instead of on the backend's answer. Our backend always
+  returns a database (=dependencyPackageDatabase=,
+  [[file:cabal-sandstone/src/CabalSandstone/BuildUnits.hs::175][BuildUnits.hs:175]]), so only other backend programs hit it. The fix:
+  fail when the database is missing.
+- *=build-tool-depends= from Hackage aren't on =cabal run='s =PATH=.*
+  =plannedBinDirectoryFor= checks =buildBackendBinDirectory= only for an
+  inplace unit, through =binDirectoryFor=. For a =BuildAndInstall= unit
+  it asks =elabInstallDirs= without a store and gets =Nothing=
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4566][ProjectPlanning.hs:4566]]), so =elabExeDependencyPaths= drops the tool,
+  and =cabal run= doesn't put it on =PATH= ([[file:cabal/cabal-install/src/Distribution/Client/CmdRun.hs::335][CmdRun.hs:335]]). The fix: check
+  =buildBackendBinDirectory= first, as =binDirectoryFor= does
+  ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::4553][ProjectPlanning.hs:4553]]). Also in [[#backend-review-fixes][the environment and executable
+  operations]].
+- *=cabal haddock-project=.* It doesn't branch on the backend. It reads
+  the documentation of a package that isn't local from cabal's store
+  (=storePackageDirectory=, [[file:cabal/cabal-install/src/Distribution/Client/CmdHaddockProject.hs::314][CmdHaddockProject.hs:314]]), while the backend
+  writes it to the unit's =haddockDirectory= in the build's result, so
+  it should warn "not found in the store" for every dependency. It reads
+  a local package's documentation from =distBuildDirectory=
+  ([[file:cabal/cabal-install/src/Distribution/Client/CmdHaddockProject.hs::250][CmdHaddockProject.hs:250]]), which works only if the backend path
+  copies the haddock output there ([[file:cabal/cabal-install/src/Distribution/Client/ProjectBuilding/UnpackedPackage.hs::676][UnpackedPackage.hs:676]]); not checked.
+- *Output that names directories the backend doesn't fill.* The
+  =--dry-run= listing shows configure flags with the empty inplace
+  database, from =elabPackageDBStack= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectOrchestration.hs::1272][ProjectOrchestration.hs:1272]]).
+  plan.json's =dist-dir= is =distBuildDirectory= ([[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanOutput.hs::300][ProjectPlanOutput.hs:300]]),
+  which tools such as hie-bios read; its =bin-file= already points at
+  the build's result.
 
 ** Running things
 :PROPERTIES:
