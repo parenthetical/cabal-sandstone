@@ -1663,7 +1663,20 @@ executable's link of built modules runs ghc with =-fclear-plugins= after
 the program's arguments. [[file:test/compile-time-code.sh][compile-time-code.sh]] has an executable with
 =-fplugin= and =-threaded= in its =ghc-options=. flake.lock still names
 fork 3b800f1: it locks the fork from GitHub, so it waits for a push.
-tricorder wasn't built again.
+
+With the link fix, tricorder-mcp builds. tricorder built all of its
+units and then failed in cabal on the host: "The build of the build
+backend ... doesn't have .../tricorder-1.1.0.0-e-help-.../bin/tricorder".
+The harness's stub names =tricorder:help=, =tricorder:tricorder= and
+=tricorder:tricorder-daemon= in its =build-tool-depends=. Planning gives
+every unit of a package with reverse executable dependencies a target
+for the executable named after the package (=exeTargetsRequiredForRevDeps=
+in [[file:cabal/cabal-install/src/Distribution/Client/ProjectPlanning.hs::3718][ProjectPlanning.hs:3718]]), and the fork's =noticeBuiltExecutables=
+looked for each target's executable in the unit. Plain cabal ignores
+targets of a per-component unit (=setupHsBuildArgs=), so this is only the
+fork's. Fixed in fork [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::3163e13f1ee5b8f439aaa081c2013d5ba2f0cf89][3163e13]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/cabal/::3163e13f1ee5b8f439aaa081c2013d5ba2f0cf89][review]]), superproject [[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::42d89b342489717c69e1632ca7f3a7588f112e81][42d89b3]] ([[diff-review:/home/adriaan/mywork/cabal-build-with-sandstone/::42d89b342489717c69e1632ca7f3a7588f112e81][review]]):
+it skips targets of other components. Test:
+[[file:test/cabal-build-backend-two-build-tools.sh][cabal-build-backend-two-build-tools.sh]]. tricorder then builds.
 
 *** One-shot compiles of modules near .hs-boot cycles
 :PROPERTIES:
