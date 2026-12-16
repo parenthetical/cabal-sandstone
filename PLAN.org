@@ -6704,3 +6704,7 @@ Later. Every change in the forks is committed on its working branch:
   (=cabal-sandstone-backend-wip=), haskell.nix's on [[https://github.com/parenthetical/haskell.nix/tree/cabal-sandstone][parenthetical/haskell.nix]]
   (=cabal-sandstone=), and this repository on [[https://github.com/parenthetical/cabal-sandstone][parenthetical/cabal-sandstone]]
   (=main=).
+
+PLEASE MOVE THIS TO THE RIGHT SECTION!
+
+There has been some dynamic derivations work done upstream in Nix that you should be aware of. We should be periodically merging/rebasing our Nix fork.
