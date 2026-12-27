@@ -10,6 +10,7 @@ module CabalSandstone.PackageSkeleton
   ) where
 
 import Control.Monad (forM, unless)
+import Data.List qualified as List
 import Data.Set (Set)
 import Data.Set qualified as Set
 import System.Directory
@@ -53,7 +54,7 @@ copySkeleton source target packageFileListPath = do
                   copyFile (source </> relativePath) (target </> relativePath)
                 pure [normalise relativePath]
   packageFiles <- copyDirectory ""
-  writeFile packageFileListPath (unlines packageFiles)
+  writeFile packageFileListPath (unlines (List.sort packageFiles))
 
 -- | Boot files stay: when Cabal configures a unit, it copies the boot file
 -- of a preprocessed module, such as an @.hsc@ one, into the build

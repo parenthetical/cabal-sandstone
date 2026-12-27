@@ -21,6 +21,7 @@ library
     CabalSandstone.BuildSpec
     CabalSandstone.BuildUnits
     CabalSandstone.CompilerDescription
+    CabalSandstone.CompilerPrograms
     CabalSandstone.Derivations
     CabalSandstone.GeneratedDerivations
     CabalSandstone.GhcArguments

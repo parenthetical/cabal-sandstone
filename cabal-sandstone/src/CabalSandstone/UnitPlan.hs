@@ -70,12 +70,14 @@ import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, out)
 
 import CabalSandstone.CompilerDescription (builderVerbosity)
+import CabalSandstone.CompilerPrograms
 import CabalSandstone.Derivations
 import CabalSandstone.ExtraSources (extraSourceCommandsName)
 import CabalSandstone.SourceFiles (PackageSourceInput (..), copyPackageSource, packageSourceEnvironment, readPackageSourceInput)
 import CabalSandstone.GhcArguments
 import CabalSandstone.InstallUnit
 import CabalSandstone.ModuleMap
+import CabalSandstone.SystemDependencies (systemDependencyConfigureArguments)
 import CabalSandstone.Tools
 
 -- | A library that the unit depends on, directly or not, which isn't
@@ -228,6 +230,7 @@ configureUnitBuilder = do
   configurationPath <- getEnv "configuration"
   registrationUnitName <- getEnv "registrationUnitName"
   buildTop <- getEnv "NIX_BUILD_TOP"
+  compilerPrograms <- findCompilerPrograms (T.unpack ghc)
   let work = buildTop </> "work"
       commandsFile = buildTop </> "haskell-module-commands"
       spliceCommandsFile = buildTop </> spliceCommandsName
@@ -241,9 +244,11 @@ configureUnitBuilder = do
     -- The skeleton doesn't have the Haskell modules, so Cabal finds them
     -- in this list.
     runCabalWithHooks buildType $ "configure" : ("--package-files=" <> T.pack packageFileList) : map contextText
-      (configureArgumentsFor installName (textWithoutContext ghc)
+      (configureArgumentsFor installName
         (map textWithoutContext planConfigureArguments)
         (textWithoutContext dependencyPackageDatabase))
+        <> systemDependencyConfigureArguments systemDependencies
+        <> compilerConfigureArguments compilerPrograms
     runCabalWithHooks buildType
       [ "build"
       , "--write-haskell-module-commands=" <> T.pack commandsFile
@@ -426,11 +431,11 @@ unitPlanBuilder = do
     pure (plannedDependencyName dependency, moduleMap)
 
   let ghcText = renderStorePath ghc
-      ghcBin = T.unpack (contextText ghcText) </> "bin"
       workingDirectoryName = "work"
       work = buildTop </> workingDirectoryName
       haskellModuleCommands = configuredDirectory </> "haskell-module-commands"
       programInputs = buildTools <> systemDependencies
+  compilerPrograms <- findCompilerPrograms (T.unpack (contextText ghcText))
 
   -- Cabal runs preprocessors, and ghc runs the programs that a module
   -- names with -pgmF. Like the configure derivation, they find the library
@@ -472,7 +477,7 @@ unitPlanBuilder = do
     moduleGraphMakefile <- case recordedCalls of
       [] -> pure ""
       firstCall : _ -> do
-        callProcess (ghcBin </> "ghc") $
+        callProcess (compilerGhc compilerPrograms) $
           ["-M", "-include-pkg-deps", "-include-cpp-deps", "-dep-makefile", buildTop </> "module-graph.mk"]
             <> moduleGraphArguments firstCall
         T.readFile (buildTop </> "module-graph.mk")
@@ -612,6 +617,7 @@ unitPlanBuilder = do
 
     let options = CompileOptions
           { ghcPath = opaque ghc
+          , ghcProgramName = T.pack (compilerGhcName compilerPrograms)
           , bashPath = opaque (bash tools)
           , coreutilsPath = opaque (coreutils tools)
           , buildPlatform = platform

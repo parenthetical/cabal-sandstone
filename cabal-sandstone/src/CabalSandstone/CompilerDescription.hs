@@ -9,26 +9,27 @@ module CabalSandstone.CompilerDescription
   , builderVerbosity
   ) where
 
-import Control.Monad (when)
+import Control.Monad (filterM, when)
 import Distribution.Client.IndexUtils (getInstalledPackages)
 import Distribution.Client.ProjectBuilding.BuildBackend qualified as BuildBackend
 import Distribution.Pretty (prettyShow)
 import Distribution.Simple.Compiler (Compiler, CompilerFlavor (GHC), PackageDBX (GlobalPackageDB), compilerId, compilerVersion)
 import Distribution.Simple.Configure (configCompilerEx)
 import Distribution.Simple.PackageIndex (InstalledPackageIndex)
-import Distribution.Simple.Program.Db (ProgramDb, configureAllKnownPrograms, defaultProgramDb)
+import Distribution.Simple.Program.Db (ProgramDb, configureAllKnownPrograms, defaultProgramDb, userSpecifyPaths)
 import Distribution.System (Platform)
 import Distribution.Verbosity (Verbosity, defaultVerbosityHandles, mkVerbosity, normal)
 import Distribution.Version (mkVersion)
 import Data.List qualified as List
 import Data.Text qualified as T
+import System.Directory (doesFileExist)
 import System.Environment (getEnv, setEnv)
 import System.Exit (die)
-import System.FilePath ((</>))
 import System.Nix.Derivation (DerivationOutputs)
 import System.Nix.DerivedPath (SingleDerivedPath)
 import Sandstone.StringContext (ContextDerivation)
 
+import CabalSandstone.CompilerPrograms
 import CabalSandstone.Derivations (BuilderKind (CompilerDescriptionBuilder), Builders, OutputKind (ValueOutput), argumentLines, builderDerivation, fromArgumentLines, rendered)
 import CabalSandstone.SystemDependencies
 import CabalSandstone.Tools (Tools)
@@ -67,12 +68,17 @@ compilerDescriptionBuilder = do
   systemDependencies <- fromArgumentLines . T.pack <$> getEnv "systemDependencies"
   searchPath <- getEnv "PATH"
   setEnv "PATH" $ List.intercalate ":" (searchPath : map T.unpack (programDirectories systemDependencies))
+  compilerPrograms <- findCompilerPrograms ghc
+  auxiliaryPrograms <- filterM (doesFileExist . snd)
+    [ (name, compilerProgram compilerPrograms name)
+    | name <- ["hsc2hs", "haddock", "hpc", "runghc"]
+    ]
   (configuredCompiler, configuredPlatform, compilerProgramDb) <-
     configCompilerEx
       (Just GHC)
-      (Just (ghc </> "bin/ghc"))
-      (Just (ghc </> "bin/ghc-pkg"))
-      defaultProgramDb
+      (Just (compilerGhc compilerPrograms))
+      (Just (compilerGhcPkg compilerPrograms))
+      (userSpecifyPaths auxiliaryPrograms defaultProgramDb)
       builderVerbosity
   requireSupportedCompiler configuredCompiler
   configuredProgramDb <- configureAllKnownPrograms builderVerbosity compilerProgramDb

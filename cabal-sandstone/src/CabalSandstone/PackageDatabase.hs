@@ -20,6 +20,7 @@ import System.FilePath (takeExtension, (</>))
 import Sandstone.StringContext (ContextText)
 
 import CabalSandstone.CompilerDescription (builderVerbosity)
+import CabalSandstone.CompilerPrograms (compilerGhcPkg, findCompilerPrograms)
 import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
 
 -- | An entry that names @${pkgroot}@ resolves it against the database's
@@ -46,5 +47,6 @@ packageDatabaseBuilder = do
       when linkedAlready $
         fail $ "two of the package databases' directories have the entry " <> entry <> ", the second is " <> directory
       createFileLink (directory </> entry) link
-  let ghcPkg = simpleConfiguredProgram "ghc-pkg" (FoundOnSystem (ghc </> "bin/ghc-pkg"))
+  compilerPrograms <- findCompilerPrograms ghc
+  let ghcPkg = simpleConfiguredProgram "ghc-pkg" (FoundOnSystem (compilerGhcPkg compilerPrograms))
   HcPkg.recache ghcPkg builderVerbosity Nothing (SpecificPackageDB (makeSymbolicPath outputPath))

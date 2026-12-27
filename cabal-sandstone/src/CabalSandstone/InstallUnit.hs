@@ -18,6 +18,7 @@ module CabalSandstone.InstallUnit
   , parseBuildType
   , firstProgramDirectories
   , configureArgumentsFor
+  , compilerConfigureArguments
   , useProgramsAndSystemDependencies
   , haddockDirectory
   ) where
@@ -39,16 +40,19 @@ import Distribution.Parsec (eitherParsec)
 import Distribution.Simple (defaultMainWithSetupHooksArgs)
 import Distribution.Simple.Utils (tryFindPackageDesc)
 import Distribution.Types.BuildType (BuildType (Simple))
+import Distribution.Types.LocalBuildInfo (hostPlatform)
 import Distribution.Verbosity (defaultVerbosityHandles)
+import Distribution.Simple.BuildPaths qualified as BuildPaths
 import Distribution.Simple.Compiler (PackageDBX (GlobalPackageDB, SpecificPackageDB))
-import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatabases, writePersistBuildConfig)
+import Distribution.Simple.Configure (getPersistBuildConfig, replacePackageDatabases, tryGetPersistBuildConfig, writePersistBuildConfig)
 import Distribution.Utils.Path (makeSymbolicPath, relativeSymbolicPath)
 import System.Directory
 import System.Environment (getEnv, setEnv)
-import System.FilePath (takeDirectory, (</>))
+import System.FilePath (takeDirectory, (<.>), (</>))
 import System.Process (callProcess)
 
 import CabalSandstone.CompilerDescription (builderVerbosity)
+import CabalSandstone.CompilerPrograms
 import CabalSandstone.Derivations (argumentLines, fromArgumentLines)
 import CabalSandstone.ExtraSourceObjects (readExtraSourceObjects)
 import CabalSandstone.SourceFiles (PackageSourceInput, copyPackageSource, packageSourceEnvironment, readPackageSourceInput)
@@ -152,8 +156,8 @@ placeholderPrefix :: Text -> Text
 placeholderPrefix name = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> name
 
 -- | The arguments of a configure call of a unit: those from cabal's
--- plan, then the prefix, the package databases and the compiler. The
--- plan's arguments name a compiler too, and the last one counts.
+-- plan, then the prefix and the package databases. The builder appends
+-- 'compilerConfigureArguments', so they override the plan's compiler.
 --
 -- -fobject-determinism keeps an object independent of the order in which
 -- ghc numbers its internal names. That order changes with parallel
@@ -162,19 +166,24 @@ placeholderPrefix name = "/nix/store/eeeeeeeeeeeeeeeeeeeeeeeeeeeeeeee-" <> name
 configureArgumentsFor
   :: Text
   -- ^ The name of the unit's install derivation.
-  -> ContextText
-  -- ^ The store path of @ghc@.
   -> [ContextText]
   -- ^ The arguments from cabal's plan.
   -> ContextText
   -- ^ The package database of the unit's dependencies.
   -> [ContextText]
-configureArgumentsFor name ghc planArguments packageDatabase =
+configureArgumentsFor name planArguments packageDatabase =
   planArguments
     <> ["--prefix=" <> textWithoutContext (placeholderPrefix name), "--package-db=clear", "--package-db=global"]
     <> ["--package-db=" <> packageDatabase]
-    <> ["--with-ghc=" <> ghc <> "/bin/ghc", "--with-ghc-pkg=" <> ghc <> "/bin/ghc-pkg"]
     <> ["--ghc-option=-fobject-determinism"]
+
+-- | Configure with the actual executables of the installation, which are
+-- target-prefixed for a cross compiler.
+compilerConfigureArguments :: CompilerPrograms -> [Text]
+compilerConfigureArguments programs =
+  [ "--with-ghc=" <> T.pack (compilerGhc programs)
+  , "--with-ghc-pkg=" <> T.pack (compilerGhcPkg programs)
+  ]
 
 -- | Put the build tools and the programs of the system dependencies on
 -- @PATH@, after the given directories, and set the variables that make
@@ -241,9 +250,9 @@ installUnitBuilder = do
   haddockArguments <- fromArgumentLines . T.pack <$> getEnv "haddockArguments"
   outputPath <- getEnv "out"
   buildTop <- getEnv "NIX_BUILD_TOP"
+  compilerPrograms <- findCompilerPrograms ghc
 
-  let ghcBin = ghc </> "bin"
-      work = buildTop </> "work"
+  let work = buildTop </> "work"
       destination = buildTop </> "destination"
       registration = buildTop </> "package-registration"
       prefix = T.unpack (placeholderPrefix name)
@@ -270,13 +279,13 @@ installUnitBuilder = do
                   <> concat [["-package-db", setupPackageDatabasePath] | not (null setupPackageDatabasePath)]
                   <> concat [["-package-id", T.unpack packageId] | packageId <- setupPackageIdArguments]
           setupExecutable = buildTop </> "Setup"
-      callProcess (ghcBin </> "ghc") $
+      callProcess (compilerGhc compilerPrograms) $
         ["--make", "-outputdir", buildTop </> "setup-objects", "-o", setupExecutable, setupSource]
           <> setupPackageArguments
       pure (callProcess setupExecutable . map T.unpack)
 
   if null unitConfigurationPath
-    then runSetup ("configure" : configureArguments)
+    then runSetup ("configure" : configureArguments <> systemDependencyConfigureArguments systemDependencies <> compilerConfigureArguments compilerPrograms)
     else takeConfiguredUnit configuredBuildDirectoryPath unitConfigurationPath installedPackageDatabasePath
   when isBuiltPerModule $ do
     createDirectoryIfMissing True outputDirectory
@@ -348,10 +357,13 @@ takeConfiguredUnit buildDirectory configurationDirectory packageDatabase = do
 
 -- | @Setup copy@ doesn't install test suites and benchmarks, so copy their
 -- executables to @bin@. A detailed test suite runs a stub executable. Read the
--- package description rather than setup-config, which an older Setup writes
--- with an incompatible Cabal.
+-- package description for their names. An older Setup can write setup-config
+-- with an incompatible Cabal, so retain the native extension default when it
+-- can't be read for the target platform.
 copyTestAndBenchmarkExecutables :: FilePath -> IO ()
 copyTestAndBenchmarkExecutables outputPath = do
+  configured <- tryGetPersistBuildConfig Nothing (makeSymbolicPath "dist")
+  let extension = either (const "") (BuildPaths.exeExtension . hostPlatform) configured
   packageFile <- tryFindPackageDesc builderVerbosity Nothing
   package <- readGenericPackageDescription builderVerbosity Nothing (relativeSymbolicPath packageFile)
   let packageDescription = flattenPackageDescription package
@@ -364,11 +376,11 @@ copyTestAndBenchmarkExecutables outputPath = do
           ]
           ++ [prettyShow benchmarkName | benchmarkName <- Map.keys (benchmarks components)]
   forM_ executableNames $ \name -> do
-    let built = "dist" </> "build" </> name </> name
+    let built = "dist" </> "build" </> name </> name <.> extension
     exists <- doesFileExist built
     when exists $ do
       createDirectoryIfMissing True (outputPath </> "bin")
-      callProcess "cp" [built, outputPath </> "bin" </> name]
+      callProcess "cp" [built, outputPath </> "bin" </> name <.> extension]
 
 -- | Replace every occurrence of a byte string in the regular files of
 -- a directory tree. The replacement has the same length, so offsets in

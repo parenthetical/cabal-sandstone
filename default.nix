@@ -287,4 +287,19 @@ rec {
   # The compiler that the tests pass to cabal-sandstone as a deriving path,
   # and the default of the cabal-sandstone package.
   testGhc = pkgs.haskell.compiler.ghc9141;
+
+  # A compiler environment whose extra package database only its wrappers
+  # name, exposed through target-prefixed executable names. The package is
+  # deliberately native: this tests executable discovery and preservation
+  # of compiler wrappers, not WebAssembly code generation.
+  testPrefixedGhc =
+    let compiler = pkgs.haskell.packages.ghc914.ghcWithPackages (packages: [packages.split]);
+    in pkgs.runCommand "prefixed-test-ghc" {} ''
+      mkdir -p $out/bin
+      for tool in ghc ghc-pkg hsc2hs haddock hpc runghc; do
+        if [ -e ${compiler}/bin/$tool ]; then
+          ln -s ${compiler}/bin/$tool $out/bin/test-target-$tool
+        fi
+      done
+    '';
 }

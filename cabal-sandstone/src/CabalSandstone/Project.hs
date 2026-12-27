@@ -457,7 +457,7 @@ projectBuilder = do
                           { installGhc = ghcText
                           , installSource = source
                           , installConfiguration = ConfigureWith $
-                              configureArgumentsFor unitName ghcText
+                              configureArgumentsFor unitName
                                 (planArguments $ case inLibraryBuildTypeOf spec of
                                   Just _ -> UnderstoodByThisProgram
                                   Nothing -> UnderstoodByCabalVersion (setupCabalVersionOf compilerCabalVersion spec))

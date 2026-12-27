@@ -30,6 +30,7 @@ import Sandstone.CompileModules
 import Sandstone.RemoteStore
 import Sandstone.WriteDerivation (StoreOperations (..), bad, bashBuilderScript, object, out, outputsFromList)
 
+import CabalSandstone.CompilerPrograms
 import CabalSandstone.Derivations
 import CabalSandstone.ExtraSourceObjects (extraSourceObjectsScript)
 import CabalSandstone.GhcArguments (callArguments)
@@ -76,6 +77,7 @@ extraSourcesPlanBuilder = do
       storePathsFromEnvironment variable =
         traverse (either fail pure . parseStorePath) . fromArgumentLines . T.pack =<< getEnv variable
   ghc <- storePathFromEnvironment "ghc"
+  compilerPrograms <- findCompilerPrograms (T.unpack (contextText (renderStorePath ghc)))
   skeletonDirectory <- T.pack <$> getEnv "skeleton"
   skeleton <- either fail pure (storeObjectOf skeletonDirectory)
   let skeletonSubpath = T.dropWhile (== '/') (T.drop (T.length (contextText (renderStorePath skeleton))) skeletonDirectory)
@@ -106,6 +108,7 @@ extraSourcesPlanBuilder = do
   indexOrError <- runBuilderRpc connection $ do
     let options = CompileOptions
           { ghcPath = opaque ghc
+          , ghcProgramName = T.pack (compilerGhcName compilerPrograms)
           , bashPath = opaque (bash tools)
           , coreutilsPath = opaque (coreutils tools)
           , buildPlatform = platform

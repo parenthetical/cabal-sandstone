@@ -5,7 +5,7 @@
   # instead, with their uncommitted changes, see default.nix.
   inputs = {
     sandstone-source = {
-      url = "git+https://github.com/obsidiansystems/sandstone?ref=cabal-sandstone-backend-wip";
+      url = "git+https://github.com/obsidiansystems/sandstone?ref=obelisk-wasm";
       flake = false;
     };
     cabal-source = {

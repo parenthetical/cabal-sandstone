@@ -605,10 +605,13 @@ planUnits installPlan =
 plannedGhc :: ElaboratedSharedConfig -> IO SingleDerivedPath
 plannedGhc sharedConfig = do
   compilerPath <- case lookupProgram ghcProgram (pkgConfigCompilerProgs sharedConfig) of
-    Just configured -> canonicalizePath (programPath configured)
+    Just configured -> pure (programPath configured)
     Nothing -> fail "cabal's plan doesn't name ghc"
-  either (\_ -> fail $ "the compiler is not in the Nix store: " <> compilerPath) (pure . opaque) $
-    storeObjectOf (T.pack compilerPath)
+  let fromStorePath path = either (\_ -> fail $ "the compiler is not in the Nix store: " <> path) (pure . opaque) $
+        storeObjectOf (T.pack path)
+  case storeObjectOf (T.pack compilerPath) of
+    Right compilerStoreObject -> pure (opaque compilerStoreObject)
+    Left _ -> fromStorePath =<< canonicalizePath compilerPath
 
 -- | The request that cabal writes to the standard input.
 readRequest :: (Binary.Binary request, Structured request) => IO request
