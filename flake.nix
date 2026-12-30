@@ -21,7 +21,7 @@
     # Our hnix-store fork. Its overlay reads test data from its submodule,
     # the Nix repository.
     hnix-store-source = {
-      url = "git+https://github.com/parenthetical/hnix-store?ref=input-addressed-derivations&submodules=1&shallow=1";
+      url = "git+https://github.com/parenthetical/hnix-store?ref=cabal-sandstone&submodules=1&shallow=1";
       flake = false;
     };
     # Our Nix fork, the daemon that the tests run.

@@ -41,7 +41,7 @@
       "locked": {
         "lastModified": 1798626877,
         "narHash": "sha256-3XRgRbADyS8N8fRdiI+luuPHKGyc8Wmgkfg7sX29lnc=",
-        "ref": "input-addressed-derivations",
+        "ref": "cabal-sandstone",
         "rev": "ff77d6f8bff6ecc8a45ab16cec20fe9c825c0f4d",
         "shallow": true,
         "submodules": true,
@@ -49,7 +49,7 @@
         "url": "https://github.com/parenthetical/hnix-store"
       },
       "original": {
-        "ref": "input-addressed-derivations",
+        "ref": "cabal-sandstone",
         "shallow": true,
         "submodules": true,
         "type": "git",
