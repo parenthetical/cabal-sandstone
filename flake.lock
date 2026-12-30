@@ -39,17 +39,17 @@
     "hnix-store-source": {
       "flake": false,
       "locked": {
-        "lastModified": 1795823665,
-        "narHash": "sha256-ztNR+JshI6oDiU+FIs4Zm58rGHm2Fo/Tc5JheTD9aHQ=",
-        "ref": "cabal-sandstone-to-upstream",
-        "rev": "028376e4d77adcb5b410f51cc5a7ff9ed7716815",
+        "lastModified": 1798626877,
+        "narHash": "sha256-3XRgRbADyS8N8fRdiI+luuPHKGyc8Wmgkfg7sX29lnc=",
+        "ref": "input-addressed-derivations",
+        "rev": "ff77d6f8bff6ecc8a45ab16cec20fe9c825c0f4d",
         "shallow": true,
         "submodules": true,
         "type": "git",
         "url": "https://github.com/parenthetical/hnix-store"
       },
       "original": {
-        "ref": "cabal-sandstone-to-upstream",
+        "ref": "input-addressed-derivations",
         "shallow": true,
         "submodules": true,
         "type": "git",

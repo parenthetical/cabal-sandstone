@@ -38,6 +38,7 @@ import System.IO.Temp (withSystemTempDirectory)
 import System.Process (readProcess)
 
 import Data.Binary qualified as Binary
+import Data.ByteString qualified as BS
 import Data.ByteString.Lazy qualified as LBS
 import Distribution.Client.InstallPlan qualified as InstallPlan
 import Distribution.Client.ProjectBuilding.BuildBackend (BuildBackendEnvironment (..), BuildBackendPkgConfigModules (..), BuildBackendPurpose (..), BuildUnitsAnswer (..), BuildUnitsRequest (..), InstallExecutableRequest (..), PackageDatabaseAnswer (..), PackageDatabaseRequest (..), UnitEnvironmentRequest (..))
@@ -577,7 +578,8 @@ keepResultForCommand daemon rootsDirectory buildResult = do
     Nothing -> pure ()
   command <- getParentProcessID
   storePath <- either fail pure (parseStorePath (T.pack buildResult))
-  runStoreRpc daemon (addPermRoot storePath (rootsDirectory </> show command))
+  commandRoot <- BS.fromFilePath (rootsDirectory </> show command)
+  runStoreRpc daemon (addPermRoot storePath commandRoot)
     >>= either (fail . show) (\_ -> pure ())
 
 processIsRunning :: ProcessID -> IO Bool
