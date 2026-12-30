@@ -46,18 +46,20 @@ that each can become a pull request to haskell-nix/hnix-store.
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::a204de30e6e2b68d26ae15293a6d1dafa4343d33][a204de3]]). It writes the same bytes as before for every derivation in
   the test store.
 - Deriving paths with =^= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::c26a9dbc8a35cb2bbe87a4da48d5545f71d9c1af][c26a9db]]): the swap of =^= and =!= in
-  =parseDerivingPath= is gone ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29490a6ca275dec9f367233643b442ee5ee15e1a][29490a6]]). =parseSingleDerivedPath= and
-  the other three keep their names and now mean =^=; upstream may want
-  new names instead, since code that used them for the daemon protocol
-  still compiles.
+  =parseDerivingPath= is gone ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::29490a6ca275dec9f367233643b442ee5ee15e1a][29490a6]]). Since
+  2026-12-30 hnix-store's parsers accept both separators, and
+  =singleDerivedPathToTextWithCaret= writes =^=, so that
+  =singleDerivedPathToText= can keep writing =!= for existing callers.
 - =sanitizeStorePathName= and an exported =validStorePathNameChar=
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::2fd25f230e8f6b4150f55472f0192c066e2ad24e][2fd25f2]]): =storeNameify= calls it, and compile derivations' names
   leave room for =-interface= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::6a74d727a55c55e8cc8d1dfeab5244a4e1dcc019][6a74d72]]).
+  Since 2026-12-30 sandstone has its own =makeStorePathName= instead
+  ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::e0f2da59459be3d7418753f1a4b193cf3d91f7b1][e0f2da5]]), because nothing else used the function.
 - =parsePathAndSubpathFromText= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::cb7397b6e851787f9ef613e171b3292ba1ed59db][cb7397b]]): =storeObjectOf= calls it
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::d8c228ee4f9b25ef829b74a29daf5c5ad6c1a2c7][d8c228e]]).
 - =runStoreConnectionWithVersion= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::4f00258a89a402a648d656d33b82ce93efd0998a][4f00258]]): =runRpcWith= is gone
   ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/sandstone/::a4948b292a90f412405df1ab12f1f75fa51a218c][a4948b2]]).
-- =addIndirectRoot= with the link's path, and =addPermRoot= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::85316be8c8486ecb929054b601c7aa353ca7d02f][85316be]]):
+- The =AddIndirectRoot= request with the link's path, and =addPermRoot= ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/hnix-store/::85316be8c8486ecb929054b601c7aa353ca7d02f][85316be]]):
   units' roots go over the open socket instead of a =nix-store --realise
   --add-root= per unit ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::e1d10bc0f1ff683a4738bfde76ee8683788c8bf9][e1d10bc]]), and [[file:test/cabal-build-backend.sh][test/cabal-build-backend.sh]]
   checks the roots.
@@ -70,6 +72,10 @@ fix, the 33 tests and the NixOS module's evaluation passed, and the
 self-build passed on its second run, after [[#signal-9-kills][a signal 9 kill]] in the
 first. The branch is pushed, and the flake's =hnix-store-source= names it
 ([[orgit-rev:/home/adriaan/mywork/cabal-build-with-sandstone/::51131b0b0db0be923e264715beec9d128cce84f1][51131b0]]).
+
+Since 2026-12-30 the commits to upstream are on the fork's
+=input-addressed-derivations= branch, which gets rewritten. The submodule
+and the flake use the fork's =cabal-sandstone= branch.
 
 - Text with string context: =Sandstone.StringContext=
   ([[file:sandstone/sandstone/src/Sandstone/StringContext.hs][StringContext.hs]]) has =StringContextElem=, which mirrors Nix's

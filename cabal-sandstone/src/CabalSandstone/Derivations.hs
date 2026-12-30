@@ -179,7 +179,7 @@ parseDerivingPath text =
     parseSingleDerivedPath storeDir text
 
 renderDerivingPath :: SingleDerivedPath -> Text
-renderDerivingPath = singleDerivedPathToText storeDir
+renderDerivingPath = singleDerivedPathToTextWithCaret storeDir
 
 -- | A deriving path as text, with its derivation's file as context, as
 -- Nix's @unsafeDiscardOutputDependency@ gives it: a builder that writes
